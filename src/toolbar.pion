@@ -228,6 +228,7 @@ fn toolbar(stage : view::View) -> Unit {
       col.show(fn() { is_up() && styling() && !cap_text_on() }, leave=115.0, fn(slot) {
         dropdown_unfold(slot, style_height, style_row, upward=true)
       })
+      cap_lang_slot(col, is_up, true)
       cap_text_error(col, is_up, true)
       bar_swap(col, fn(m) {
       let _ = m.box(fn(bar) {
@@ -373,6 +374,7 @@ fn toolbar(stage : view::View) -> Unit {
         tool_button(bar, "check", "复制", fn() { false }, copy_out, strong=true, keys=confirm_key_label)
       })
       })
+      cap_lang_slot(col, is_up, false)
       cap_text_error(col, is_up, false)
       col.show(fn() { !is_up() && styling() && !cap_text_on() }, leave=115.0, fn(slot) {
         dropdown_unfold(slot, style_height, style_row)
@@ -960,6 +962,7 @@ fn glyph(name : String) -> pixels::Vector {
     "save" => lines(["M9 3v8.5", "M5.5 8 9 11.5 12.5 8", "M3.5 13v1.7h11V13"])
     "folder" => lines(["M2.6 5.4a1.2 1.2 0 0 1 1.2-1.2h3.3l1.5 1.7h5.6a1.2 1.2 0 0 1 1.2 1.2v5.9a1.2 1.2 0 0 1-1.2 1.2H3.8a1.2 1.2 0 0 1-1.2-1.2z"])
     "close" => lines(["M4.5 4.5l9 9", "M13.5 4.5l-9 9"])
+    "back" => lines(["M11 4L6 9l5 5"])
     "check" => pixels::Vector::{ w: 18.0, h: 18.0, layers: [stroke_layer("M3.5 9.5 7.3 13.2 14.5 5", 0x000000FFL, 2.0)] }
     "chevron-down" => pixels::Vector::{ w: 18.0, h: 18.0, layers: [stroke_layer("M4.5 6.8 9 11.3 13.5 6.8", 0x000000FFL, 2.0)] }
     "copy" => lines(["M6.5 6.5h8v8h-8z", "M11.5 6.5V3.5h-8v8h3"])

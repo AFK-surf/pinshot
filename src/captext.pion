@@ -239,8 +239,6 @@ fn cap_text_layer(stage : view::View) -> Unit {
 /// The bar the capture's text is worked with, in the main bar's place: back to marking, which layer, copy the text,
 /// copy the picture, pin it, close.
 fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
-  let back_vec : pixels::Vector = { w: 12.0, h: 12.0, layers: [stroke_layer("M7.5 2.5L4 6l3.5 3.5", 0x000000FFL, 1.6)] }
-  let close_vec : pixels::Vector = { w: 12.0, h: 12.0, layers: [stroke_layer("M3 3l6 6M9 3l-6 6", 0x000000FFL, 1.5)] }
   let _ = slot.box(fn(bar) {
     bar_panel(bar, bar_corner, bare=true)
     let _ = bar
@@ -273,17 +271,7 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
         .ink(view::Live::By(ink))
       })
     }
-    let _ = bar.box(fn(b) {
-      let hov = ghost(b, cap_text_drop, fn() { tr("返回标注") })
-      let _ = b.box(fn(ic) {
-        let _ = ic
-        .width(view::Live::Is(Some(12.0)))
-        .height(view::Live::Is(Some(12.0)))
-        .picture(view::Live::Is(Some(back_vec)))
-        .tint(view::Live::By(fn() { mix_rgba(0xC8CDD8FFL, 0xFFFFFFFFL, hov()) }))
-      })
-      words(b, fn() { tr("标注") }, fn() { mix_rgba(0xC8CDD8FFL, 0xFFFFFFFFL, hov()) })
-    })
+    tool_button(bar, "back", "返回标注", fn() { false }, cap_text_drop, keys=fn() { "Ctrl+O" })
     bar_rule_node(bar)
     let _ = bar.box(fn(st) {
       let _ = st
@@ -307,7 +295,7 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
       words(b, fn() { tr("重试") }, fn() { mix_rgba(0xEDEEF0FFL, 0xFFFFFFFFL, hov()) })
     })
     tr_segment(bar, p, bar_button, while_reading=true)
-    tr_lang_button(bar, p, bar_button, fn() { 0 })
+    bar_rule_node(bar)
     let reading = fn() { p.ocr.get() is Reading || p.ocr.get() is Idle }
     let _ = bar.box(fn(b) {
       tactile_press(b, sink_px=1.0)
@@ -350,25 +338,43 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
       }))
       words(b, label, fn() { if busy() { 0xFFFFFFB0L } else { 0xFFFFFFFFL } })
     })
-    for item in [("复制图片", 0), ("贴到屏幕", 1)] {
-      let (name, which) = item
-      let _ = bar.box(fn(b) {
-        let act = fn() { if which == 0 { cap_copy_picture(p) } else { cap_text_pin(p) } }
-        let hov = ghost(b, act, fn() { tr(name) })
-        words(b, fn() { tr(name) }, fn() { mix_rgba(0xE4E6EAFFL, 0xFFFFFFFFL, hov()) })
-      })
-    }
-    let _ = bar.box(fn(b) {
-      let hov = ghost(b, close_capture, fn() { tr("关闭") })
-      let _ = b.padding(view::Live::Is((0.0, 0.0, 0.0, 0.0))).width(view::Live::Is(Some(bar_button)))
-      let _ = b.box(fn(ic) {
-        let _ = ic
-        .width(view::Live::Is(Some(12.5)))
-        .height(view::Live::Is(Some(12.5)))
-        .picture(view::Live::Is(Some(close_vec)))
-        .tint(view::Live::By(fn() { mix_rgba(0x9FA7B5FFL, 0xFFFFFFFFL, hov()) }))
-      })
-    })
+    tool_button(bar, "pin", "贴到屏幕", fn() { false }, fn() { cap_text_pin(p) }, keys=fn() { "Ctrl+T" })
+    tool_button(bar, "close", "关闭", fn() { false }, close_capture, keys=fn() { "Esc" })
+    tool_button(bar, "check", "复制图片", fn() { false }, fn() { cap_copy_picture(p) }, strong=true)
+  })
+}
+
+/// Whether the text's second row shows: while its translation is shown.
+fn cap_lang_shown() -> Bool {
+  match cap_text.get() {
+    Some(p) => p.tr_on.get()
+    None => false
+  }
+}
+
+/// The text bar's second row, under it while the translation is shown: the language it goes into.
+fn cap_lang_row(row : view::View) -> Unit {
+  bar_panel(row, style_corner)
+  let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(2.0)).height(view::Live::Is(Some(style_height)))
+  let _ = row.box(fn(l) {
+    let _ = l
+    .padding(view::Live::Is((8.0, 0.0, 2.0, 0.0)))
+    .words(view::Live::By(fn() { tr("翻译成") }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
+    .ink(view::Live::Is(0x8F95A1FFL))
+  })
+  match signals::untracked(fn() { cap_text.get() }) {
+    Some(p) => tr_lang_button(row, p, 28.0, fn() { 0 })
+    None => ()
+  }
+}
+
+/// The second row, kept to the right edge the bars share.
+fn cap_lang_slot(col : view::View, up : () -> Bool, here_up : Bool) -> Unit {
+  col.show(fn() { cap_lang_shown() && up() == here_up }, leave=115.0, fn(slot) {
+    dropdown_unfold(slot, style_height, fn(panel) {
+      let _ = panel.width(view::Live::By(fn() { Some(bar_width()) })).lines_up(view::Live::Is(Some(view::Along::End)))
+      let _ = panel.box(cap_lang_row)
+    }, upward=here_up)
   })
 }
 
