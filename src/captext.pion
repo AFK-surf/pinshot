@@ -300,48 +300,24 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
       tr_lang_button(lg, p, bar_button, fn() { 0 })
     })
     bar_rule_node(bar)
-    let reading = fn() { p.ocr.get() is Reading || p.ocr.get() is Idle }
-    let _ = bar.box(fn(b) {
-      tactile_press(b, sink_px=1.0)
-      let label = fn() {
-        if reading() {
-          tr("识别中…")
-        } else if p.tr.get() is TrWorking {
-          tr("翻译中…")
-        } else if p.ocr_sel.get().is_some() {
-          tr("复制选中")
+    let busy = fn() { p.ocr.get() is Reading || p.ocr.get() is Idle || p.ocr.get() is Failed(_) || p.tr.get() is TrWorking }
+    tool_group_button(
+      bar,
+      fn() { "copy" },
+      fn() {
+        if p.ocr_sel.get().is_some() {
+          "复制选中文字"
         } else if tr_shown(p) {
-          tr("复制译文")
+          "复制译文"
         } else {
-          tr("复制文字")
+          "复制文字"
         }
-      }
-      let _ = b
-      .height(view::Live::Is(Some(bar_button)))
-      .padding(view::Live::Is((12.0, 0.0, 12.0, 0.0)))
-      .radius(view::Live::Is(bar_btn_corner))
-      .lines_up(view::Live::Is(Some(view::Along::Middle)))
-      .lies_along(view::Live::Is(view::Lies::Middle))
-      let busy = fn() { reading() || p.tr.get() is TrWorking }
-      let _ = b
-      .presses(view::Live::By(fn() { !busy() }))
-      .cursor(view::Live::By(fn() { if busy() { None } else { Some(view::Cursor::Hand) } }))
-      .laid_nowhere(view::Live::By(fn() { p.ocr.get() is Failed(_) }))
-      .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=label())) }))
-      .on_press(fn() { if !busy() { cap_copy_text(p) } })
-      .ground(view::Live::By(fn() {
-        if busy() {
-          0x1472E066L
-        } else if b.pressed() {
-          0x0E5EC0FFL
-        } else if b.pointed() {
-          0x1E80F0FFL
-        } else {
-          0x1472E0FFL
-        }
-      }))
-      words(b, label, fn() { if busy() { 0xFFFFFFB0L } else { 0xFFFFFFFFL } })
-    })
+      },
+      fn() { false },
+      fn() { cap_copy_text(p) },
+      dim=busy,
+      keys=fn() { "Ctrl+C" },
+    )
     tool_button(bar, "pin", "贴到屏幕", fn() { false }, fn() { cap_text_pin(p) }, keys=fn() { "Ctrl+T" })
     tool_button(bar, "close", "关闭", fn() { false }, close_capture, keys=fn() { "Esc" })
     tool_button(bar, "check", "复制图片", fn() { false }, fn() { cap_copy_picture(p) }, strong=true)
