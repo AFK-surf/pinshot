@@ -518,8 +518,14 @@ fn ocr_bar_width(p : Pin) -> Double {
     parts.push(m("重试", 12.0) + 20.0)
   }
   if words {
-    parts.push(tr_segment_width())
-    parts.push(tr_lang_width())
+    if p.tr.get() is TrReady(_) {
+      parts.push(tr_segment_width())
+      if p.tr_on.get() {
+        parts.push(tr_lang_width())
+      }
+    } else {
+      parts.push(28.0)
+    }
   }
   if ready {
     let mut widest = 0.0
@@ -730,6 +736,7 @@ fn ocr_floating_bar(root : view::View, p : Pin, pad~ : Double = 6.0) -> Unit {
           .ink(view::Live::Is(0xFFFFFFFFL))
         })
       })
+      tr_button(bar, p, 28.0)
       tr_segment(bar, p, 28.0)
       tr_lang_button(bar, p, 28.0, fn() { p.bar_wid.v })
       let _ = bar.box(fn(ab) {
@@ -996,13 +1003,7 @@ fn tr_segment(row : view::View, p : Pin, h : Double, while_reading~ : Bool = fal
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .says(view::Live::Is(Some(view::said(view::Role::RadioGroup, label=tr("显示")))))
     .alpha(view::Live::By(fn() { if reading() { 0.45 } else { 1.0 } }))
-    .laid_nowhere(view::Live::By(fn() {
-      match p.ocr.get() {
-        Ready(ws, _) => ws.length() == 0
-        Reading | Idle => !while_reading
-        _ => true
-      }
-    }))
+    .laid_nowhere(view::Live::By(fn() { !(p.tr.get() is TrReady(_)) }))
     let views : Map[Int, view::View] = Map::new()
     sliding_thumb(
       sg,
@@ -1011,7 +1012,7 @@ fn tr_segment(row : view::View, p : Pin, h : Double, while_reading~ : Bool = fal
       6.0,
       fn() { 0x41454FFFL },
       edge=fn() { (1.0, 0xFFFFFF14L) },
-      snap_watch=fn() { if p.ocr.get() is Ready(_, _) { 1 } else { 0 } },
+      snap_watch=fn() { if p.tr.get() is TrReady(_) { 1 } else { 0 } },
     )
     for i, label in ["原文", "译文"] {
       let _ = sg.box(fn(b) {
@@ -1081,13 +1082,7 @@ fn tr_lang_button(row : view::View, p : Pin, h : Double, wid : () -> Int) -> Uni
     .says(view::Live::By(fn() { Some(view::said(view::Role::Combobox, label=tr("翻译成"), value=name())) }))
     .on_press(fn() { tr_pick_target(wid(), fn() { tr_retarget(p) }) })
     .ground(view::Live::By(fn() { if b.pressed() { 0xFFFFFF2CL } else { mix_rgba(0L, 0xFFFFFF20L, hov()) } }))
-    .laid_nowhere(view::Live::By(fn() {
-      match p.ocr.get() {
-        Ready(ws, _) => ws.length() == 0
-        Reading | Idle => false
-        _ => true
-      }
-    }))
+    .laid_nowhere(view::Live::By(fn() { !(p.tr_on.get() && p.tr.get() is TrReady(_)) }))
     let _ = b.box(fn(t) {
       let _ = t
       .words(view::Live::By(name), look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 500, line: 16.0, wrap: false })
@@ -1099,6 +1094,78 @@ fn tr_lang_button(row : view::View, p : Pin, h : Double, wid : () -> Int) -> Uni
       .height(view::Live::Is(Some(10.0)))
       .picture(view::Live::Is(Some(chev)))
       .tint(view::Live::By(fn() { mix_rgba(0x9FA7B5FFL, 0xFFFFFFFFL, hov()) }))
+    })
+  })
+}
+
+/// The translate glyph (a character and an A), 18 points square, drawn in black to be tinted.
+fn tr_glyph() -> pixels::Vector {
+  let layers : Array[pixels::VectorPath] = []
+  for d in ["M2.5 4.2h7.2", "M6.1 2.6v1.6", "M4.2 4.2c.6 2.5 2.3 4.4 4.9 5.4", "M8 4.2c-.6 2.5-2.3 4.4-5.1 5.4", "M9.8 15.6l2.9-7.1 2.9 7.1", "M10.8 13.2h3.8"] {
+    layers.push(stroke_layer(d, 0x000000FFL, 1.5))
+  }
+  { w: 18.0, h: 18.0, layers }
+}
+
+/// A ring with a gap turning, at moment `t` (ms), 18 points square: a translation being made.
+fn tr_spinner(t : Double) -> pixels::Vector {
+  let a0 = t / 700.0 * 2.0 * 3.141592653589793
+  let sb = StringBuilder::new()
+  let n = 24
+  for i in 0..=n {
+    let a = a0 + i.to_double() / n.to_double() * 4.4
+    let x = 9.0 + 6.0 * a.cos()
+    let y = 9.0 + 6.0 * a.sin()
+    sb.write_string((if i == 0 { "M" } else { "L" }) + num(x) + " " + num(y))
+  }
+  { w: 18.0, h: 18.0, layers: [stroke_layer(sb.to_string(), 0x000000FFL, 1.8)] }
+}
+
+/// Translate, `h` square, before pin `p` has a translation: pressed, it turns while the translation is made, and
+/// gives way to the Original | Translated switch (and the language) once it is.
+fn tr_button(row : view::View, p : Pin, h : Double, tips~ : Bool = false) -> Unit {
+  let _ = row.box(fn(b) {
+    let hov = smooth_hover(b, ms=100.0)
+    tactile_press(b, sink_px=1.0)
+    let working = fn() { p.tr.get() is TrWorking || (p.tr_wanted.v && p.ocr.get() is Reading) }
+    let _ = b
+    .width(view::Live::Is(Some(h)))
+    .height(view::Live::Is(Some(h)))
+    .shrink(view::Live::Is(0.0))
+    .radius(view::Live::Is(if h >= 32.0 { bar_btn_corner } else { 7.0 }))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .lies_along(view::Live::Is(view::Lies::Middle))
+    .presses(view::Live::Is(true))
+    .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=if working() { tr("翻译中…") } else { tr("翻译") })) }))
+    .on_press(fn() {
+      if p.tr.untracked() is TrWorking {
+        pin_tr_clear(p)
+      } else {
+        match p.tr.untracked() {
+          TrError(_) => p.tr.set(TrIdle)
+          _ => ()
+        }
+        pin_translate(p)
+      }
+    })
+    .ground(view::Live::By(fn() { if b.pressed() { 0xFFFFFF2CL } else { mix_rgba(0L, 0xFFFFFF20L, hov()) } }))
+    .laid_nowhere(view::Live::By(fn() {
+      match p.ocr.get() {
+        Failed(_) => true
+        Ready(ws, _) if ws.length() == 0 => true
+        _ => p.tr.get() is TrReady(_)
+      }
+    }))
+    if tips {
+      ps_tip_follow(bar_tips, b, fn() { if working() { "翻译中…" } else { "翻译" } }, view::Side::Top)
+    }
+    let _ = b.box(fn(g) {
+      let _ = g
+      .width(view::Live::Is(Some(18.0)))
+      .height(view::Live::Is(Some(18.0)))
+      .picture(view::Live::By(fn() { if working() { Some(tr_spinner(p.tr_tick.get())) } else { Some(tr_glyph()) } }))
+      .tint(view::Live::By(fn() { if working() { 0x8EC2FFFFL } else { mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, hov()) } }))
     })
   })
 }

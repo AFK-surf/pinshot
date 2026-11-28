@@ -294,11 +294,9 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
       let _ = b.laid_nowhere(view::Live::By(fn() { !(p.ocr.get() is Failed(_)) }))
       words(b, fn() { tr("重试") }, fn() { mix_rgba(0xEDEEF0FFL, 0xFFFFFFFFL, hov()) })
     })
-    tr_segment(bar, p, bar_button, while_reading=true)
-    let _ = bar.box(fn(lg) {
-      let _ = lg.laid_nowhere(view::Live::By(fn() { !p.tr_on.get() }))
-      tr_lang_button(lg, p, bar_button, fn() { 0 })
-    })
+    tr_button(bar, p, bar_button, tips=true)
+    tr_segment(bar, p, bar_button)
+    tr_lang_button(bar, p, bar_button, fn() { 0 })
     bar_rule_node(bar)
     let busy = fn() { p.ocr.get() is Reading || p.ocr.get() is Idle || p.ocr.get() is Failed(_) || p.tr.get() is TrWorking }
     tool_group_button(
