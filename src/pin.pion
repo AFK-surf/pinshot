@@ -47,7 +47,7 @@ struct Pin {
   tr_on : signals::Signal[Bool]
   tr : signals::Signal[PinTr]
   tr_req : signals::Ref[Int]
-  tr_wanted : signals::Ref[Bool]
+  tr_wanted : signals::Signal[Bool]
 }
 
 struct PinSizing {
@@ -182,7 +182,7 @@ fn new_pin(png : Bytes, w : Int, h : Int, zoom~ : Double = 1.0, start_ocr~ : Boo
     tr_on: signals::signal(false),
     tr: signals::signal_ref(TrIdle),
     tr_req: signals::ref_new(0),
-    tr_wanted: signals::ref_new(false),
+    tr_wanted: signals::signal(false),
   }
 }
 
@@ -287,7 +287,7 @@ fn pin_gone(wid : Int) -> Unit {
     close_window(bar)
   }
   pin_ocr_clear_pending(p)
-  pin_tr_forget(p)
+  pin_tr_clear(p)
   pins.remove(what)
   pin_roots.remove(wid)
   ui::forget_image(p.key.untracked())

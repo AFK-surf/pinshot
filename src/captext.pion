@@ -96,11 +96,16 @@ fn cap_copy_picture(p : Pin) -> Unit {
     return
   }
   let png = pin_out_picture(p)
+  shutter()
   let test_to = ui::env("PINSHOT_TEST_COPY")
   if test_to != "" {
     let _ = ps_write_file(cstr(test_to), png)
   } else {
     hostapi::clipboard_set_image(png)
+  }
+  log("copy translated \{p.w}x\{p.h}: \{png.length()} bytes")
+  if settings.untracked().keep_copies {
+    write_picture_file(file_in(settings.untracked().save_dir, file_name()), png)
   }
   close_capture()
 }
@@ -111,6 +116,9 @@ fn cap_text_pin(p : Pin) -> Unit {
   let m = mon.v
   cap_text.set(None)
   show_pin(p, m.x + r.x, m.y + r.y)
+  if p.wid.v > 0 && (p.tr.untracked() is TrWorking || p.tr_wanted.untracked()) {
+    tr_wave_start(p)
+  }
   close_capture()
 }
 
@@ -386,8 +394,39 @@ fn bar_swap(col : view::View, main : (view::View) -> Unit) -> Unit {
           let k = tw.shown(t)
           clamp((k - 0.35) / 0.65, 0.0, 1.0)
         }))
-        match signals::untracked(fn() { cap_text.get() }) {
-          Some(p) => {
+        t.pick(cap_text_shown_key, fn(b, _) {
+          match signals::untracked(cap_text_shown) {
+            Some(p) => cap_text_bar_measured(b, p)
+            None => ()
+          }
+        }, at_once=true)
+      })
+    })
+  })
+}
+
+/// The capture's text the bars show: the one there, or while it leaves, the last one there.
+let cap_text_last : signals::Ref[Option[Pin]] = signals::ref_new(None)
+
+fn cap_text_shown() -> Option[Pin] {
+  match cap_text.get() {
+    Some(p) => {
+      cap_text_last.v = Some(p)
+      Some(p)
+    }
+    None => cap_text_last.v
+  }
+}
+
+fn cap_text_shown_key() -> String {
+  match cap_text_shown() {
+    Some(p) => p.key_first
+    None => ""
+  }
+}
+
+/// The text bar for `p`, its own length measured whenever what it shows changes.
+fn cap_text_bar_measured(t : view::View, p : Pin) -> Unit {
             cap_text_bar(t, p)
             let measure = fn() {
               let _ = t.at_moment(t.cause_at(), fn() {
@@ -408,14 +447,13 @@ fn bar_swap(col : view::View, main : (view::View) -> Unit) -> Unit {
               let busy = if p.tr.get() is TrWorking { 1 } else { 0 }
               let sel = if p.ocr_sel.get().is_some() { 1 } else { 0 }
               let shown = if tr_shown(p) { 1 } else if p.tr_on.get() { 2 } else { 0 }
-              "\{st}\{busy}\{sel}\{shown}" + settings.get().tr_target + (if english.get() { "e" } else { "z" })
+              let why = match p.ocr.get() {
+                Failed(w) => w
+                _ => ""
+              }
+              let wanted = if p.tr_wanted.get() { 1 } else { 0 }
+              "\{st}\{busy}\{sel}\{shown}\{wanted}" + why + settings.get().tr_target + (if english.get() { "e" } else { "z" })
             }, fn(_) { measure() })
-          }
-          None => ()
-        }
-      })
-    })
-  })
 }
 
 /// The translation's failure under (or over) the text bar, told whole.
@@ -428,12 +466,14 @@ fn cap_text_error(col : view::View, up : () -> Bool, here_up : Bool) -> Unit {
   }, leave=115.0, fn(slot) {
     let _ = slot.lines_up(view::Live::Is(Some(view::Along::End))).width(view::Live::By(fn() { Some(bar_width()) }))
     enter_reveal(slot, dy=if here_up { 4.0 } else { -4.0 })
-    match signals::untracked(fn() { cap_text.get() }) {
-      Some(p) => ocr_error_box(slot, p, fn() { ocr_err_w }, fn() {
-        cap_text_pin(p)
-        open_settings(tab=3)
-      })
-      None => ()
-    }
+    slot.pick(cap_text_shown_key, fn(b, _) {
+      match signals::untracked(cap_text_shown) {
+        Some(p) => ocr_error_box(b, p, fn() { ocr_err_w }, fn() {
+          cap_text_pin(p)
+          open_settings(tab=3)
+        })
+        None => ()
+      }
+    }, at_once=true)
   })
 }

@@ -273,16 +273,16 @@ fn pin_start_ocr(p : Pin, from_capture~ : Bool = false) -> Unit {
 
 fn pin_retry_ocr(p : Pin) -> Unit {
   pin_ocr_clear_pending(p)
-  let wanted = p.tr_wanted.v
+  let wanted = p.tr_wanted.untracked()
   pin_tr_clear(p)
-  p.tr_wanted.v = wanted
+  p.tr_wanted.set(wanted)
   p.ocr.set(Idle)
   pin_start_ocr(p)
 }
 
 fn pin_exit_ocr(p : Pin) -> Unit {
   p.ocr_selecting.v = false
-  p.tr_wanted.v = false
+  p.tr_wanted.set(false)
   if p.tr.untracked() is TrWorking {
     pin_tr_clear(p)
   }
@@ -375,10 +375,10 @@ fn ocr_told(o : json::JsonObject, words : Option[Bytes]) -> Unit {
 }
 
 fn ocr_then_translate(p : Pin) -> Unit {
-  if !p.tr_wanted.v {
+  if !p.tr_wanted.untracked() {
     return
   }
-  p.tr_wanted.v = false
+  p.tr_wanted.set(false)
   match p.ocr.untracked() {
     PinOcr::Ready(ws, _) if ws.length() > 0 => pin_translate(p)
     _ => p.tr.set(TrError(tr("没有可以翻译的文字")))
@@ -947,6 +947,9 @@ fn pin_sel_state_get(p : Pin) -> PinOcr {
 }
 
 /// The lines read, each washed in light as the wave passes it, while their translation is waited for.
+/// The wave's lines, kept for the last pin and size they were made for: (pin, width, height, (line, path) each).
+let tr_wave_lines : signals::Ref[(String, Double, Double, Array[(Int, String)])] = signals::ref_new(("", 0.0, 0.0, []))
+
 fn tr_wave_picture(p : Pin) -> Option[pixels::Vector] {
   let t = p.tr_tick.get()
   let words = match p.ocr.untracked() {
@@ -956,7 +959,25 @@ fn tr_wave_picture(p : Pin) -> Option[pixels::Vector] {
   let vw = dmax(1.0, p.w.to_double() * p.zx.get())
   let vh = dmax(1.0, p.h.to_double() * p.zy.get())
   let n = words[words.length() - 1].line + 1
+  let (k, cw, ch, kept) = tr_wave_lines.v
+  let lines = if k == p.key_first && cw == vw && ch == vh {
+    kept
+  } else {
+    let made = tr_wave_paths(words, vw, vh)
+    tr_wave_lines.v = (p.key_first, vw, vh, made)
+    made
+  }
   let layers : Array[pixels::VectorPath] = []
+  for l in lines {
+    let a = (0.08 + 0.30 * tr_wave(t, l.0, n)) * 255.0
+    layers.push(fill_layer(l.1, 0x2F9BFF00L | a.round().to_int64()))
+  }
+  if layers.length() == 0 { None } else { Some({ w: vw, h: vh, layers }) }
+}
+
+/// Each line read, as the wave washes it: its line and the rounded box around it, `vw` x `vh`.
+fn tr_wave_paths(words : Array[OcrWord], vw : Double, vh : Double) -> Array[(Int, String)] {
+  let out : Array[(Int, String)] = []
   let mut i = 0
   while i < words.length() {
     let (lo, hi) = ocr_line_range(words, i)
@@ -974,12 +995,11 @@ fn tr_wave_picture(p : Pin) -> Option[pixels::Vector] {
     let lh = dmax(1.0, y1 - y0)
     let px = clamp(lh * 0.12, 1.5, 4.0)
     let py = clamp(lh * 0.1, 1.0, 3.0)
-    let a = (0.08 + 0.30 * tr_wave(t, words[lo].line, n)) * 255.0
     let r = clamp(lh * 0.24, 2.0, 5.0)
-    layers.push(fill_layer(superellipse_rect_path(x0 - px, y0 - py, x1 - x0 + px * 2.0, y1 - y0 + py * 2.0, r), 0x2F9BFF00L | a.round().to_int64()))
+    out.push((words[lo].line, superellipse_rect_path(x0 - px, y0 - py, x1 - x0 + px * 2.0, y1 - y0 + py * 2.0, r)))
     i = hi + 1
   }
-  if layers.length() == 0 { None } else { Some({ w: vw, h: vh, layers }) }
+  out
 }
 
 /// The 原文 | 译文 switch's width, in points.
@@ -1127,7 +1147,7 @@ fn tr_button(row : view::View, p : Pin, h : Double, tips~ : Bool = false) -> Uni
   let _ = row.box(fn(b) {
     let hov = smooth_hover(b, ms=100.0)
     tactile_press(b, sink_px=1.0)
-    let working = fn() { p.tr.get() is TrWorking || (p.tr_wanted.v && p.ocr.get() is Reading) }
+    let working = fn() { p.tr.get() is TrWorking || p.tr_wanted.get() }
     let _ = b
     .width(view::Live::Is(Some(h)))
     .height(view::Live::Is(Some(h)))
@@ -1139,7 +1159,7 @@ fn tr_button(row : view::View, p : Pin, h : Double, tips~ : Bool = false) -> Uni
     .cursor(view::Live::Is(Some(view::Cursor::Hand)))
     .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=if working() { tr("翻译中…") } else { tr("翻译") })) }))
     .on_press(fn() {
-      if p.tr.untracked() is TrWorking {
+      if p.tr.untracked() is TrWorking || p.tr_wanted.untracked() {
         pin_tr_clear(p)
       } else {
         match p.tr.untracked() {

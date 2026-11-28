@@ -221,8 +221,18 @@ fn tr_with_model(s : Settings, p : String, m : String) -> Settings {
 /// as the custom one; a service not known is Google.
 fn tr_settings_settled(s : Settings) -> Settings {
   let base = trim_ws(s.tr_base)
-  let s = if s.tr_provider == "openai" && base != "" && !str_contains(base, "api.openai.com") && s.tr_key_custom == "" {
-    Settings::{ ..s, tr_provider: "custom", tr_key_custom: s.tr_key_openai, tr_model_custom: s.tr_model_openai, tr_key_openai: "", tr_model_openai: "" }
+  // (an older file, before the services were split: its "OpenAI-compatible" key and model went to whatever base URL
+  // was set, so where that is not OpenAI's own they are the custom endpoint's, whichever service was chosen)
+  let older = s.tr_llm == ""
+  let s = if older && base != "" && url_host(base) != "api.openai.com" {
+    Settings::{
+      ..s,
+      tr_provider: if s.tr_provider == "openai" { "custom" } else { s.tr_provider },
+      tr_key_custom: s.tr_key_openai,
+      tr_model_custom: s.tr_model_openai,
+      tr_key_openai: "",
+      tr_model_openai: "",
+    }
   } else {
     s
   }
@@ -270,6 +280,38 @@ fn tr_target_for(text : String) -> String {
   } else {
     "zh-CN"
   }
+}
+
+/// The host of URL `u`, lower case ("" none): what is between the scheme and the path, port and user left out.
+fn url_host(u : String) -> String {
+  let cs = str_chars(trim_ws(u))
+  let mut i = 0
+  let mut k = 0
+  while k + 2 < cs.length() {
+    if cs[k] == ':' && cs[k + 1] == '/' && cs[k + 2] == '/' {
+      i = k + 3
+      break
+    }
+    k += 1
+  }
+  let mut host = ""
+  let mut port = false
+  while i < cs.length() {
+    let c = cs[i]
+    if c == '/' || c == '?' || c == '#' {
+      break
+    }
+    if c == '@' {
+      host = ""
+      port = false
+    } else if c == ':' {
+      port = true
+    } else if !port {
+      host = host + c.to_string()
+    }
+    i += 1
+  }
+  str_to_ascii_lower(host)
 }
 
 fn tr_lang_en(code : String) -> String {
@@ -977,8 +1019,13 @@ fn pin_tr_clear(p : Pin) -> Unit {
   if p.tr.untracked() is TrWorking {
     tr_wave_stop(p)
   }
+  if p.tr_req.v != 0 {
+    tr_drawing.remove(p.tr_req.v)
+    tr_words_got.remove(p.tr_req.v)
+  }
+  tr_wave_gen.remove(p.key_first)
   p.tr_req.v = 0
-  p.tr_wanted.v = false
+  p.tr_wanted.set(false)
   pin_tr_forget(p)
   signals::start_batch()
   p.tr_on.set(false)
@@ -1007,13 +1054,14 @@ fn pin_translate(p : Pin) -> Unit {
       return
     }
     _ => {
-      p.tr_wanted.v = true
+      p.tr_wanted.set(true)
       pin_start_ocr(p)
+      tr_wave_start(p)
       return
     }
   }
   guard p.ocr.untracked() is PinOcr::Ready(words, _) else { return }
-  p.tr_wanted.v = false
+  p.tr_wanted.set(false)
   if !p.ocr_on.untracked() {
     pin_start_ocr(p)
   }
@@ -1067,16 +1115,32 @@ fn pin_translate(p : Pin) -> Unit {
 
 /// The lines read washed over, one after another top to bottom, while the translation is waited for: frames asked
 /// of the pin as long as it lasts (Windows: its own timer; macOS: the tree's moments).
+/// Each pin's wave, by its first key: the one running (a newer start ends an older one).
+let tr_wave_gen : Map[String, Int] = Map::new()
+
+let tr_wave_n : signals::Ref[Int] = signals::ref_new(0)
+
 fn tr_wave_start(p : Pin) -> Unit {
   p.tr_tick.set(ps_now_ms())
   if hostapi::platform() == 0 || p.wid.v == 0 {
     match (if p.wid.v == 0 { overlay_root.v } else { pin_roots.get(p.wid.v) }) {
       Some(root) => {
+        tr_wave_n.v += 1
+        let gen = tr_wave_n.v
+        tr_wave_gen[p.key_first] = gen
+        let wid = p.wid.v
         let step : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
         step.v = fn() {
-          if p.tr.untracked() is TrWorking {
+          let mine = match tr_wave_gen.get(p.key_first) {
+            Some(g) => g == gen
+            None => false
+          }
+          if mine && p.wid.v == wid && pin_alive(p) && (p.tr.untracked() is TrWorking || p.tr_wanted.untracked()) {
             p.tr_tick.set(ps_now_ms())
-            let _ = root.at_moment(root.cause_at() + 16.0, step.v, later=true)
+            // (from now, not from when it was due: a window hidden a while is not caught up tick by tick)
+            let _ = root.at_moment(dmax(root.cause_at(), hostapi::now()) + 33.0, step.v, later=true)
+          } else if mine {
+            tr_wave_gen.remove(p.key_first)
           }
         }
         (step.v)()
@@ -1255,6 +1319,7 @@ fn translate_page(p : view::View) -> Unit {
   // (typed in without being written at each key: kept, then written once the typing stops)
   let quietly = fn(f : (Settings) -> Settings) {
     settings.set(f(settings.untracked()))
+    tr_tested.set(("", false, ""))
     tr_save_dirty.v = true
     tr_save_gen.v += 1
     let g = tr_save_gen.v
@@ -1412,7 +1477,10 @@ fn translate_page(p : view::View) -> Unit {
             "custom" => 3
             _ => 0
           }
-        }, fn(i) { change_settings(fn(s) { Settings::{ ..s, tr_provider: tr_llms[i], tr_llm: tr_llms[i] } }) })
+        }, fn(i) {
+          tr_tested.set(("", false, ""))
+          change_settings(fn(s) { Settings::{ ..s, tr_provider: tr_llms[i], tr_llm: tr_llms[i] } })
+        })
       })
       let _ = more.box(fn(cu) {
         let _ = cu.laid_nowhere(view::Live::By(fn() { llm() != "custom" }))
@@ -1452,6 +1520,7 @@ fn translate_page(p : view::View) -> Unit {
               }
               0
             }, fn(i) {
+              tr_tested.set(("", false, ""))
               if i < ms.length() {
                 other_model.set(false)
                 change_settings(fn(s) { tr_with_model(s, s.tr_llm, ms[i].0) })
@@ -1485,6 +1554,10 @@ fn translate_page(p : view::View) -> Unit {
 
 test "translation requests and answers" {
   assert_eq(url_encode("a b&中"), "a%20b%26%E4%B8%AD")
+  assert_eq(url_host("https://API.openai.com/v1"), "api.openai.com")
+  assert_eq(url_host("https://evil.test/api.openai.com"), "evil.test")
+  assert_eq(url_host("https://u:p@api.openai.com.evil.test:8443/v1"), "api.openai.com.evil.test")
+  assert_eq(url_host("api.deepseek.com/v1"), "api.deepseek.com")
   assert_eq(tr_target_for("Hello world"), "zh-CN")
   assert_eq(tr_target_for("你好，世界"), "en")
   assert_eq(tr_target_for("darksky 7:13 PM\n确实，感觉可以顺便把 bob 干掉"), "en")
