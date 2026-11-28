@@ -19,6 +19,7 @@ fn cap_text_on() -> Bool {
 /// The capture's text let go of: what is being read or translated for it no longer wanted.
 fn cap_text_drop() -> Unit {
   cap_text_asked.v = false
+  cap_bar_w.set(0.0)
   guard cap_text.untracked() is Some(p) else { return }
   cap_text.set(None)
   pin_ocr_clear_pending(p)
@@ -241,7 +242,7 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
   let back_vec : pixels::Vector = { w: 12.0, h: 12.0, layers: [stroke_layer("M7.5 2.5L4 6l3.5 3.5", 0x000000FFL, 1.6)] }
   let close_vec : pixels::Vector = { w: 12.0, h: 12.0, layers: [stroke_layer("M3 3l6 6M9 3l-6 6", 0x000000FFL, 1.5)] }
   let _ = slot.box(fn(bar) {
-    bar_panel(bar, bar_corner)
+    bar_panel(bar, bar_corner, bare=true)
     let _ = bar
     .row(view::Live::Is(true))
     .gap(view::Live::Is(bar_gap))
@@ -371,45 +372,95 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
   })
 }
 
-/// The main bar and the text bar in one place, one giving way to the other: the one leaving fades and shrinks a little
-/// toward the right edge they share, the one coming grows into it.
+/// The text bar's own width, in points, once it is laid (0 before).
+let cap_bar_w : signals::Signal[Double] = signals::signal(0.0)
+
+/// The main bar and the text bar as one panel that changes its length from one to the other, its right edge kept
+/// where it is: the one leaving fades out as the panel closes over it, the one coming fades in as it opens.
 fn bar_swap(col : view::View, main : (view::View) -> Unit) -> Unit {
   let _ = col.box(fn(swap) {
     let tw = motion::NodeWay::new(if signals::untracked(cap_text_on) { 1.0 } else { 0.0 })
+    let ww = motion::NodeWay::new(signals::untracked(bar_width))
+    let placed = signals::ref_new(false)
     swap.reacts(cap_text_on, at_start=false, fn(on) {
-      tw.go(swap, if on { 1.0 } else { 0.0 }, motion_tween(if on { 190.0 } else { 160.0 }))
+      tw.go(swap, if on { 1.0 } else { 0.0 }, motion_tween(if on { 200.0 } else { 170.0 }))
     })
+    swap.reacts(fn() {
+      let on = cap_text_on()
+      let tw_now = cap_bar_w.get()
+      (on, if on { tw_now } else { bar_width() })
+    }, fn(st) {
+      let (on, target) = st
+      if target <= 1.0 {
+        return
+      }
+      if !placed.v {
+        ww.put(target)
+        placed.v = true
+      } else {
+        ww.go(swap, target, motion_tween(if on { 240.0 } else { 200.0 }))
+      }
+    })
+    let wide = fn() { ww.shown(swap) }
     let _ = swap
-    .width(view::Live::By(fn() { Some(bar_width()) }))
+    .width(view::Live::By(fn() { Some(wide()) }))
+    .offset(view::Live::By(fn() { (bar_width() - wide(), 0.0) }))
     .height(view::Live::Is(Some(bar_height)))
     .shrink(view::Live::Is(0.0))
+    .radius(view::Live::Is(bar_corner))
+    .ground(view::Live::Is(0x18191DF7L))
+    .edge(view::Live::Is((1.0, 0xFFFFFF2EL)))
+    .shadow(view::Live::Is((18.0, 4.0, 0x00000073L)))
+    .clips(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::End)))
+    .lies_along(view::Live::Is(view::Lies::Middle))
     let _ = swap.box(fn(m) {
       let _ = m
-      .alpha(view::Live::By(fn() { 1.0 - tw.shown(m) }))
-      .scale(view::Live::By(fn() { 1.0 - 0.04 * tw.shown(m) }))
-      .drawn_off(view::Live::By(fn() { (0.0, 5.0 * tw.shown(m)) }))
+      .shrink(view::Live::Is(0.0))
+      .alpha(view::Live::By(fn() {
+        let t = tw.shown(m)
+        dmax(0.0, 1.0 - t * 1.6)
+      }))
       .laid_nowhere(view::Live::By(fn() { tw.shown(m) >= 0.999 }))
       main(m)
     })
-    swap.show(cap_text_on, leave=150.0 * motion_slow(), fn(slot) {
-      let pr = motion::presence_in(
-        slot,
-        motion_tween(210.0, ease=ui::Ease::Out),
-        exit=motion_tween(150.0, ease=ui::Ease::Leave),
-        carries=true,
-      )
+    swap.show(cap_text_on, leave=170.0 * motion_slow(), fn(slot) {
       let _ = slot
       .over(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::End)))
       .lies_along(view::Live::Is(view::Lies::Middle))
       let _ = slot.box(fn(t) {
         let _ = t
-        .alpha(view::Live::By(pr))
-        .scale(view::Live::By(fn() { 0.94 + 0.06 * pr() }))
-        .drawn_off(view::Live::By(fn() { (0.0, -5.0 * (1.0 - pr())) }))
+        .shrink(view::Live::Is(0.0))
+        .alpha(view::Live::By(fn() {
+          let k = tw.shown(t)
+          clamp((k - 0.35) / 0.65, 0.0, 1.0)
+        }))
         match signals::untracked(fn() { cap_text.get() }) {
-          Some(p) => cap_text_bar(t, p)
+          Some(p) => {
+            cap_text_bar(t, p)
+            let measure = fn() {
+              let _ = t.at_moment(t.cause_at(), fn() {
+                if t.alive() {
+                  let (_, _, w, _) = t.laid_window_now()
+                  if w > 1.0 {
+                    cap_bar_w.set(w)
+                  }
+                }
+              })
+            }
+            t.reacts(fn() {
+              let st = match p.ocr.get() {
+                Reading | Idle => 0
+                Ready(_, _) => 1
+                Failed(_) => 2
+              }
+              let busy = if p.tr.get() is TrWorking { 1 } else { 0 }
+              let sel = if p.ocr_sel.get().is_some() { 1 } else { 0 }
+              let shown = if tr_shown(p) { 1 } else { 0 }
+              "\{st}\{busy}\{sel}\{shown}" + settings.get().tr_target + (if english.get() { "e" } else { "z" })
+            }, fn(_) { measure() })
+          }
           None => ()
         }
       })

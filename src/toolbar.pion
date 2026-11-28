@@ -233,7 +233,7 @@ fn toolbar(stage : view::View) -> Unit {
       let _ = m.box(fn(bar) {
         toolbar_main_view.v = Some(bar)
         let _ = bar.owns(fn() { toolbar_main_view.v = None })
-        bar_panel(bar, bar_corner)
+        bar_panel(bar, bar_corner, bare=true)
         let _ = bar.row(view::Live::Is(true)).gap(view::Live::Is(bar_gap)).width(view::Live::Is(Some(bar_width())))
         let _ = bar.box(fn(tg) {
           let _ = tg.row(view::Live::Is(true)).gap(view::Live::Is(bar_gap)).lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -385,13 +385,18 @@ fn toolbar(stage : view::View) -> Unit {
   })
 }
 
-fn bar_panel(b : view::View, rad : Double) -> Unit {
+/// A bar's panel: its padding and shape, and (unless `bare`: the panel it sits in draws them) its ground, edge and
+/// shadow.
+fn bar_panel(b : view::View, rad : Double, bare~ : Bool = false) -> Unit {
+  if !bare {
+    let _ = b
+    .ground(view::Live::Is(0x18191DF7L))
+    .edge(view::Live::Is((1.0, 0xFFFFFF2EL)))
+    .shadow(view::Live::Is((18.0, 4.0, 0x00000073L)))
+  }
   let _ = b
   .pad(view::Live::Is(bar_pad))
   .radius(view::Live::Is(rad))
-  .ground(view::Live::Is(0x18191DF7L))
-  .edge(view::Live::Is((1.0, 0xFFFFFF2EL)))
-  .shadow(view::Live::Is((18.0, 4.0, 0x00000073L)))
   .lines_up(view::Live::Is(Some(view::Along::Middle)))
   .presses(view::Live::Is(true))
   .cursor(view::Live::Is(Some(view::Cursor::Arrow)))
