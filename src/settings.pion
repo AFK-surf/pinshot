@@ -26,6 +26,12 @@ struct Settings {
   tr_base : String
   tr_model_deepseek : String
   tr_model_openai : String
+  tr_llm : String
+  tr_key_openrouter : String
+  tr_key_custom : String
+  tr_model_openrouter : String
+  tr_model_custom : String
+  tr_target : String
 }
 
 let key_choices : Array[(String, Int, Int)] = if hostapi::platform() == 0 {
@@ -144,6 +150,12 @@ fn default_settings() -> Settings {
     tr_base: "",
     tr_model_deepseek: "",
     tr_model_openai: "",
+    tr_llm: "deepseek",
+    tr_key_openrouter: "",
+    tr_key_custom: "",
+    tr_model_openrouter: "",
+    tr_model_custom: "",
+    tr_target: "auto",
   }
 }
 
@@ -167,6 +179,12 @@ let settings : signals::Signal[Settings] = signals::signal_by(Settings::{
   tr_base: "",
   tr_model_deepseek: "",
   tr_model_openai: "",
+  tr_llm: "deepseek",
+  tr_key_openrouter: "",
+  tr_key_custom: "",
+  tr_model_openrouter: "",
+  tr_model_custom: "",
+  tr_target: "auto",
 }, same=fn(a, b) { a == b })
 
 let capture_key_ok : signals::Signal[Bool] = signals::signal(true)
@@ -232,7 +250,7 @@ fn load_settings() -> Unit {
           _ => hotkey_of(choices[choice_named(choices, text(older, choices[0].0))])
         }
       }
-      Settings::{
+      tr_settings_settled(Settings::{
         capture_key: hotkey("capture_key", "capture_keys", key_choices),
         pin_key: hotkey("pin_key", "pin_keys", pin_choices),
         confirm_key: hotkey("confirm_key", "confirm_keys", confirm_choices),
@@ -254,17 +272,19 @@ fn load_settings() -> Unit {
           "en" => 2
           _ => 0
         },
-        tr_provider: match text("tr_provider", "google") {
-          "deepseek" => "deepseek"
-          "openai" => "openai"
-          _ => "google"
-        },
+        tr_provider: text("tr_provider", "google"),
         tr_key_deepseek: jstr(o, "tr_key_deepseek", ""),
         tr_key_openai: jstr(o, "tr_key_openai", ""),
         tr_base: jstr(o, "tr_base", ""),
         tr_model_deepseek: jstr(o, "tr_model_deepseek", ""),
         tr_model_openai: jstr(o, "tr_model_openai", ""),
-      }
+        tr_llm: jstr(o, "tr_llm", ""),
+        tr_key_openrouter: jstr(o, "tr_key_openrouter", ""),
+        tr_key_custom: jstr(o, "tr_key_custom", ""),
+        tr_model_openrouter: jstr(o, "tr_model_openrouter", ""),
+        tr_model_custom: jstr(o, "tr_model_custom", ""),
+        tr_target: text("tr_target", "auto"),
+      })
     }
     _ => d
   }
@@ -322,6 +342,12 @@ fn save_settings() -> Unit {
   o["tr_base"] = json_str(s.tr_base)
   o["tr_model_deepseek"] = json_str(s.tr_model_deepseek)
   o["tr_model_openai"] = json_str(s.tr_model_openai)
+  o["tr_llm"] = json_str(s.tr_llm)
+  o["tr_key_openrouter"] = json_str(s.tr_key_openrouter)
+  o["tr_key_custom"] = json_str(s.tr_key_custom)
+  o["tr_model_openrouter"] = json_str(s.tr_model_openrouter)
+  o["tr_model_custom"] = json_str(s.tr_model_custom)
+  o["tr_target"] = json_str(s.tr_target)
   o["rec_fps"] = json_num(rec_fps.untracked().to_double())
   o["rec_cursor"] = json_bool(rec_cursor.untracked())
   o["rec_audio"] = json_bool(rec_audio.untracked())

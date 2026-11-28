@@ -43,7 +43,10 @@ enum PinTr {
   TrError(String)
 }
 
-let tr_providers : Array[String] = ["google", "deepseek", "openai"]
+/// The large-model services, all spoken to as OpenAI's API is.
+let tr_llms : Array[String] = ["deepseek", "openai", "openrouter", "custom"]
+
+let tr_targets : Array[String] = ["auto", "zh-CN", "en", "ja"]
 
 let tr_chunk_most : Int = 4000
 
@@ -55,29 +58,104 @@ fn tr_provider_name(p : String) -> String {
   match p {
     "google" => tr("Google 翻译")
     "deepseek" => "DeepSeek"
-    "openai" => tr("OpenAI 兼容接口")
+    "openai" => "OpenAI"
+    "openrouter" => "OpenRouter"
+    "custom" => tr("自定义接口")
     _ => p
   }
 }
 
 fn tr_default_base(p : String) -> String {
-  if p == "deepseek" { "https://api.deepseek.com/v1" } else { "https://api.openai.com/v1" }
+  match p {
+    "deepseek" => "https://api.deepseek.com/v1"
+    "openrouter" => "https://openrouter.ai/api/v1"
+    "custom" => ""
+    _ => "https://api.openai.com/v1"
+  }
+}
+
+/// The models offered for service `p`, the first the one used when none is chosen (a few, new and cheap; any other
+/// is typed in): (id, name shown).
+fn tr_models(p : String) -> Array[(String, String)] {
+  match p {
+    "deepseek" => [("deepseek-flash", "DeepSeek V4.1 Flash")]
+    "openai" => [("gpt-6-luna", "GPT-6 Luna")]
+    "openrouter" => [
+      ("deepseek/deepseek-v4.1-flash", "DeepSeek Flash"),
+      ("openai/gpt-6-luna", "GPT-6 Luna"),
+      ("anthropic/claude-haiku-5.5", "Haiku 5.5"),
+    ]
+    _ => []
+  }
 }
 
 fn tr_default_model(p : String) -> String {
-  if p == "deepseek" { "deepseek-flash" } else { "gpt-5.4-mini" }
+  let ms = tr_models(p)
+  if ms.length() > 0 { ms[0].0 } else { "" }
 }
 
 fn tr_key_env(p : String) -> String {
-  if p == "deepseek" { "DEEPSEEK_API_KEY" } else { "OPENAI_API_KEY" }
+  match p {
+    "deepseek" => "DEEPSEEK_API_KEY"
+    "openai" => "OPENAI_API_KEY"
+    "openrouter" => "OPENROUTER_API_KEY"
+    _ => ""
+  }
 }
 
 fn tr_key_of(s : Settings, p : String) -> String {
-  if p == "deepseek" { s.tr_key_deepseek } else { s.tr_key_openai }
+  match p {
+    "deepseek" => s.tr_key_deepseek
+    "openai" => s.tr_key_openai
+    "openrouter" => s.tr_key_openrouter
+    "custom" => s.tr_key_custom
+    _ => ""
+  }
 }
 
 fn tr_model_of(s : Settings, p : String) -> String {
-  if p == "deepseek" { s.tr_model_deepseek } else { s.tr_model_openai }
+  match p {
+    "deepseek" => s.tr_model_deepseek
+    "openai" => s.tr_model_openai
+    "openrouter" => s.tr_model_openrouter
+    "custom" => s.tr_model_custom
+    _ => ""
+  }
+}
+
+fn tr_with_key(s : Settings, p : String, k : String) -> Settings {
+  match p {
+    "deepseek" => Settings::{ ..s, tr_key_deepseek: k }
+    "openai" => Settings::{ ..s, tr_key_openai: k }
+    "openrouter" => Settings::{ ..s, tr_key_openrouter: k }
+    "custom" => Settings::{ ..s, tr_key_custom: k }
+    _ => s
+  }
+}
+
+fn tr_with_model(s : Settings, p : String, m : String) -> Settings {
+  match p {
+    "deepseek" => Settings::{ ..s, tr_model_deepseek: m }
+    "openai" => Settings::{ ..s, tr_model_openai: m }
+    "openrouter" => Settings::{ ..s, tr_model_openrouter: m }
+    "custom" => Settings::{ ..s, tr_model_custom: m }
+    _ => s
+  }
+}
+
+/// Settings as read, made whole: an older file's "openai" with a base URL of another service is that service, kept
+/// as the custom one; a service not known is Google.
+fn tr_settings_settled(s : Settings) -> Settings {
+  let base = trim_ws(s.tr_base)
+  let s = if s.tr_provider == "openai" && base != "" && !str_contains(base, "api.openai.com") && s.tr_key_custom == "" {
+    Settings::{ ..s, tr_provider: "custom", tr_key_custom: s.tr_key_openai, tr_model_custom: s.tr_model_openai, tr_key_openai: "", tr_model_openai: "" }
+  } else {
+    s
+  }
+  let p = if s.tr_provider == "google" || tr_llms.contains(s.tr_provider) { s.tr_provider } else { "google" }
+  let llm = if tr_llms.contains(s.tr_llm) { s.tr_llm } else if p != "google" { p } else { "deepseek" }
+  let target = if tr_targets.contains(s.tr_target) { s.tr_target } else { "auto" }
+  Settings::{ ..s, tr_provider: p, tr_llm: llm, tr_target: target }
 }
 
 fn is_han(n : Int) -> Bool {
@@ -121,7 +199,14 @@ fn tr_target_for(text : String) -> String {
 }
 
 fn tr_lang_en(code : String) -> String {
-  if str_has_prefix(code, "zh") { "Simplified Chinese" } else { "English" }
+  if str_has_prefix(code, "zh") { "Simplified Chinese" } else if code == "ja" { "Japanese" } else { "English" }
+}
+
+/// The language `text` is translated into: the one chosen in the settings, or (auto) English for Chinese and
+/// Chinese for the rest.
+fn tr_target_chosen(text : String) -> String {
+  let t = settings.untracked().tr_target
+  if t == "auto" || t == "" { tr_target_for(text) } else { t }
 }
 
 fn url_encode(s : String) -> String {
@@ -233,11 +318,16 @@ fn responses_request(base : String, model : String, key : String, text : String,
 }
 
 fn tr_api_key(s : Settings) -> String {
-  let own = trim_ws(tr_key_of(s, s.tr_provider))
-  if own != "" {
+  tr_key_for(s, s.tr_provider)
+}
+
+/// Service `p`'s key: the one typed in the settings, or else its environment variable's.
+fn tr_key_for(s : Settings, p : String) -> String {
+  let own = trim_ws(tr_key_of(s, p))
+  if own != "" || tr_key_env(p) == "" {
     own
   } else {
-    trim_ws(ui::env(tr_key_env(s.tr_provider)))
+    trim_ws(ui::env(tr_key_env(p)))
   }
 }
 
@@ -250,8 +340,14 @@ fn tr_request_for(s : Settings, text : String, target : String, source~ : String
   if key == "" {
     return Err(trn("还没填 {} 的 API Key：在设置 → 翻译里填写。", tr_provider_name(p)))
   }
-  let base = if p == "openai" && trim_ws(s.tr_base) != "" { s.tr_base } else { tr_default_base(p) }
+  let base = if p == "custom" { trim_ws(s.tr_base) } else { tr_default_base(p) }
+  if base == "" {
+    return Err(tr("还没填自定义接口的地址：在设置 → 翻译里填写。"))
+  }
   let model = if trim_ws(tr_model_of(s, p)) != "" { trim_ws(tr_model_of(s, p)) } else { tr_default_model(p) }
+  if model == "" {
+    return Err(tr("还没填自定义接口用的模型：在设置 → 翻译里填写。"))
+  }
   if p == "openai" && str_contains(base, "api.openai.com") {
     return Ok(responses_request(base, model, key, text, target, source~))
   }
@@ -364,7 +460,7 @@ fn tr_read_answer(p : String, status : Int, err : String, body : String) -> TrAn
   }
   if status == 429 {
     if p == "google" {
-      return TrFailed(tr("Google 的免费网页接口暂时把你限流了（429）。过一会儿再试，或在翻译设置里换成 DeepSeek / OpenAI 兼容接口。"))
+      return TrFailed(tr("Google 的免费网页接口暂时把你限流了（429）。过一会儿再试，或在翻译设置里换成大模型。"))
     }
     return TrFailed(named("{} 说请求太频繁或额度用完了（429），稍后再试。"))
   }
@@ -856,7 +952,7 @@ fn pin_translate(p : Pin) -> Unit {
   for b in blocks {
     lines.push(tr_one_line(b.src))
   }
-  let target = tr_target_for(lines.join("\n"))
+  let target = tr_target_chosen(lines.join("\n"))
   signals::start_batch()
   p.tr.set(TrWorking)
   p.tr_on.set(true)
@@ -878,7 +974,7 @@ fn pin_translate(p : Pin) -> Unit {
           filled.push({ ..b, text: if tr_keep(b.src) { b.src } else if i < parts.length() { parts[i] } else { "" } })
         }
         tr_drawing[req] = (p, filled)
-        if ps_tr_render(req, pic, tr_spec(filled), if str_has_prefix(target, "zh") { 1 } else { 0 }) == 0 {
+        if ps_tr_render(req, pic, tr_spec(filled), if str_has_prefix(target, "zh") || target == "ja" { 1 } else { 0 }) == 0 {
           tr_drawing.remove(req)
           pin_tr_failed(q, tr("译文没画出来。"))
         }
@@ -1028,19 +1124,55 @@ fn tr_settings_flush() -> Unit {
   }
 }
 
+/// The last test of a service: (service, ok, what it said); ("", ...) none yet.
+let tr_tested : signals::Signal[(String, Bool, String)] = signals::signal_by(("", false, ""), same=fn(a, b) {
+  a.0 == b.0 && a.1 == b.1 && a.2 == b.2
+})
+
+let tr_testing : signals::Signal[Bool] = signals::signal(false)
+
+/// The service chosen tried with one short line, and how it went told in the settings.
+fn tr_test() -> Unit {
+  if tr_testing.untracked() {
+    return
+  }
+  let p = settings.untracked().tr_provider
+  tr_testing.set(true)
+  let t0 = ps_now_ms()
+  tr_http("Hello, world", tr_target_chosen("Hello, world"), fn(ans) {
+    tr_testing.set(false)
+    let ms = ps_now_ms() - t0
+    match ans {
+      TrDone(_) => tr_tested.set((p, true, trn("能用 · {} 秒", num((ms / 100.0).round() / 10.0))))
+      TrFailed(why) => tr_tested.set((p, false, why))
+    }
+  })
+}
+
 fn translate_page(p : view::View) -> Unit {
   let key_field : ui::Field = ui::Field::new()
   let base_field : ui::Field = ui::Field::new()
   let model_field : ui::Field = ui::Field::new()
+  let other_model : signals::Signal[Bool] = signals::signal(false)
   let fill = fn() {
     let s = settings.untracked()
-    key_field.set(tr_key_of(s, s.tr_provider))
+    let llm = s.tr_llm
+    key_field.set(tr_key_of(s, llm))
     base_field.set(s.tr_base)
-    model_field.set(tr_model_of(s, s.tr_provider))
+    let m = trim_ws(tr_model_of(s, llm))
+    model_field.set(m)
+    let mut listed = false
+    for x in tr_models(llm) {
+      if x.0 == m {
+        listed = true
+      }
+    }
+    other_model.set(tr_models(llm).length() == 0 || (m != "" && !listed))
   }
   fill()
   let provider = fn() { settings.get().tr_provider }
-  p.reacts(fn() { settings.get().tr_provider }, at_start=false, fn(_) { fill() })
+  let llm = fn() { settings.get().tr_llm }
+  p.reacts(fn() { settings.get().tr_llm }, at_start=false, fn(_) { fill() })
   // (typed in without being written at each key: kept, then written once the typing stops)
   let quietly = fn(f : (Settings) -> Settings) {
     settings.set(f(settings.untracked()))
@@ -1056,7 +1188,7 @@ fn translate_page(p : view::View) -> Unit {
   let input = fn(r : view::View, f : ui::Field, hint : () -> String, secret : Bool, set : (String) -> Unit) {
     let _ = r.box(fn(wrap) {
       let _ = wrap
-      .width(view::Live::Is(Some(240.0)))
+      .width(view::Live::Is(Some(300.0)))
       .shrink(view::Live::Is(0.0))
       .padding(view::Live::Is((10.0, 6.0, 10.0, 6.0)))
       .radius(view::Live::Is(8.0))
@@ -1079,55 +1211,170 @@ fn translate_page(p : view::View) -> Unit {
       ignore(node)
     })
   }
+  let has_key = fn() { tr_key_for(settings.get(), llm()) != "" }
+  if ui::env("PINSHOT_TEST") != "" && ui::env("PINSHOT_TEST_TR_TEST") != "" {
+    tr_test()
+  }
   set_group(p, "", fn(g) {
-    set_row(g, "翻译服务", fn(r) {
-      choice(r, ["Google", "DeepSeek", "OpenAI 兼容"], fn() {
-        match provider() {
-          "deepseek" => 1
-          "openai" => 2
+    set_row(g, "翻译成", fn(r) {
+      choice(r, ["自动（中 ⇄ 英）", "简体中文", "English", "日本語"], fn() {
+        match settings.get().tr_target {
+          "zh-CN" => 1
+          "en" => 2
+          "ja" => 3
           _ => 0
         }
-      }, fn(i) { change_settings(fn(s) { Settings::{ ..s, tr_provider: tr_providers[i] } }) })
-    }, note=fn() {
-      match provider() {
-        "google" => tr("免费、不用 Key（Google 网页翻译接口，尽力而为）；点「翻译」时才把识别出的文字发给 Google")
-        _ => tr("用你自己的 API Key；点「翻译」时才把识别出的文字发给这个服务")
+      }, fn(i) { change_settings(fn(s) { Settings::{ ..s, tr_target: tr_targets[i] } }) })
+    })
+  })
+  set_group(p, "翻译服务", fn(g) {
+    let service = fn(name : String, note : () -> String, on : () -> Bool, status : () -> (String, Int64), pick : () -> Unit) {
+      if set_card_rows.v > 0 {
+        let _ = g.box(fn(sep) { let _ = sep.height(view::Live::Is(Some(1.0))).ground(view::Live::Is(0xFFFFFF14L)) })
       }
-    }, note_ink=fn() { set_muted })
-    let _ = g.box(fn(more) {
-      let _ = more.laid_nowhere(view::Live::By(fn() { provider() == "google" }))
-      set_row(more, "API Key", fn(r) {
-        input(r, key_field, fn() {
-          let env = tr_key_env(provider())
-          if trim_ws(ui::env(env)) != "" { trn("留空则用环境变量 {}", env) } else { "sk-…" }
-        }, true, fn(t) {
-          quietly(fn(s) {
-            if s.tr_provider == "deepseek" {
-              Settings::{ ..s, tr_key_deepseek: t }
+      set_card_rows.v += 1
+      let _ = g.box(fn(row) {
+        let hov = smooth_hover(row)
+        let _ = row
+        .row(view::Live::Is(true))
+        .min_height(view::Live::Is(Some(46.0)))
+        .padding(view::Live::Is((0.0, 6.0, 0.0, 6.0)))
+        .gap(view::Live::Is(12.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .presses(view::Live::Is(true))
+        .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+        .says(view::Live::By(fn() { Some(view::said(view::Role::Radio, label=tr(name), selected=on())) }))
+        .on_press(pick)
+        let _ = row.box(fn(rd) {
+          let _ = rd
+          .width(view::Live::Is(Some(18.0)))
+          .height(view::Live::Is(Some(18.0)))
+          .shrink(view::Live::Is(0.0))
+          .picture(view::Live::By(fn() {
+            let layers : Array[pixels::VectorPath] = if on() {
+              [fill_layer(circle_path(9.0, 9.0, 9.0), 0x2F9BFFFFL), fill_layer(circle_path(9.0, 9.0, 3.6), 0xFFFFFFFFL)]
             } else {
-              Settings::{ ..s, tr_key_openai: t }
+              [stroke_layer(circle_path(9.0, 9.0, 8.0), mix_rgba(0x6A6F7AFFL, 0x9AA0ABFFL, hov()), 1.8)]
             }
+            Some({ w: 18.0, h: 18.0, layers })
+          }))
+        })
+        let _ = row.box(fn(l) {
+          let _ = l.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(0.0))).gap(view::Live::Is(2.0))
+          set_words(l, fn() { tr(name) }, 13.5, set_ink, weight=600)
+          let _ = l.box(fn(n) {
+            let _ = n
+            .words(view::Live::By(note), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 16.0, wrap: true })
+            .ink(view::Live::Is(set_muted))
           })
         })
-      }, note=fn() { tr("只存在本机的设置文件里") }, note_ink=fn() { set_muted })
-      let _ = more.box(fn(oa) {
-        let _ = oa.laid_nowhere(view::Live::By(fn() { provider() != "openai" }))
-        set_row(oa, "接口地址", fn(r) {
-          input(r, base_field, fn() { tr_default_base("openai") }, false, fn(t) {
+        let _ = row.box(fn(st) {
+          let _ = st
+          .shrink(view::Live::Is(0.0))
+          .words(view::Live::By(fn() { status().0 }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
+          .ink(view::Live::By(fn() { status().1 }))
+        })
+      })
+    }
+    service("Google 翻译", fn() { tr("免费、不用 Key；偶尔会被限流") }, fn() { provider() == "google" }, fn() {
+      (tr("不用 Key"), set_muted)
+    }, fn() {
+      if provider() != "google" {
+        change_settings(fn(s) { Settings::{ ..s, tr_provider: "google" } })
+      }
+    })
+    service("大模型", fn() { tr("译得更顺，会结合截图来自哪个程序理解上下文") }, fn() { provider() != "google" }, fn() {
+      let (who, ok, _) = tr_tested.get()
+      if who == llm() && ok {
+        (tr("● 已连接"), 0x5FD08EFFL)
+      } else if has_key() {
+        (tr("已填 Key"), set_muted)
+      } else {
+        (tr("未填 Key"), 0xE5A545FFL)
+      }
+    }, fn() {
+      if provider() == "google" {
+        change_settings(fn(s) { Settings::{ ..s, tr_provider: s.tr_llm } })
+      }
+    })
+    let _ = g.box(fn(more) {
+      let _ = more
+      .laid_nowhere(view::Live::By(fn() { provider() == "google" }))
+      .padding(view::Live::Is((30.0, 0.0, 0.0, 6.0)))
+      set_row(more, "服务商", fn(r) {
+        choice(r, ["DeepSeek", "OpenAI", "OpenRouter", "自定义"], fn() {
+          match llm() {
+            "openai" => 1
+            "openrouter" => 2
+            "custom" => 3
+            _ => 0
+          }
+        }, fn(i) { change_settings(fn(s) { Settings::{ ..s, tr_provider: tr_llms[i], tr_llm: tr_llms[i] } }) })
+      })
+      let _ = more.box(fn(cu) {
+        let _ = cu.laid_nowhere(view::Live::By(fn() { llm() != "custom" }))
+        set_row(cu, "接口地址", fn(r) {
+          input(r, base_field, fn() { "https://…/v1" }, false, fn(t) {
             quietly(fn(s) { Settings::{ ..s, tr_base: t } })
           })
         })
       })
-      set_row(more, "模型", fn(r) {
-        input(r, model_field, fn() { tr_default_model(provider()) }, false, fn(t) {
-          quietly(fn(s) {
-            if s.tr_provider == "deepseek" {
-              Settings::{ ..s, tr_model_deepseek: t }
-            } else {
-              Settings::{ ..s, tr_model_openai: t }
+      set_row(more, "API Key", fn(r) {
+        input(r, key_field, fn() {
+          let env = tr_key_env(llm())
+          if env != "" && trim_ws(ui::env(env)) != "" { trn("留空则用环境变量 {}", env) } else { "sk-…" }
+        }, true, fn(t) {
+          quietly(fn(s) { tr_with_key(s, s.tr_llm, t) })
+        })
+      }, note=fn() { tr("只存在本机") }, note_ink=fn() { set_muted })
+      let _ = more.box(fn(ml) {
+        let _ = ml.laid_nowhere(view::Live::By(fn() { tr_models(llm()).length() == 0 }))
+        set_row(ml, "模型", fn(r) {
+          r.pick(fn() { llm() }, fn(slot, _) {
+            let ms = tr_models(signals::untracked(llm))
+            let names : Array[String] = []
+            for x in ms {
+              names.push(x.1)
             }
+            names.push("其他…")
+            choice(slot, names, fn() {
+              if other_model.get() {
+                return ms.length()
+              }
+              let m = trim_ws(tr_model_of(settings.get(), llm()))
+              for k, x in ms {
+                if x.0 == m {
+                  return k
+                }
+              }
+              0
+            }, fn(i) {
+              if i < ms.length() {
+                other_model.set(false)
+                change_settings(fn(s) { tr_with_model(s, s.tr_llm, ms[i].0) })
+              } else {
+                other_model.set(true)
+              }
+            })
           })
         })
+      })
+      let _ = more.box(fn(mo) {
+        let _ = mo.laid_nowhere(view::Live::By(fn() { !other_model.get() }))
+        set_row(mo, "模型名", fn(r) {
+          input(r, model_field, fn() { tr("输入模型名") }, false, fn(t) {
+            quietly(fn(s) { tr_with_model(s, s.tr_llm, t) })
+          })
+        })
+      })
+      set_row(more, "", fn(r) {
+        small_button(r, fn() { if tr_testing.get() { tr("测试中…") } else { tr("测试一下") } }, tr_test)
+      }, note=fn() {
+        let (who, _, said) = tr_tested.get()
+        if who == llm() { said } else { tr("用一句话试试 Key 和模型能不能用") }
+      }, note_ink=fn() {
+        let (who, ok, _) = tr_tested.get()
+        if who != llm() { set_muted } else if ok { 0x5FD08EFFL } else { 0xF07B74FFL }
       })
     })
   })
@@ -1158,7 +1405,7 @@ test "translation requests and answers" {
     TrFailed(_) => assert_true(false)
   }
   assert_true(tr_read_answer("openai", 401, "", "") is TrFailed(_))
-  let rr = responses_request("https://api.openai.com/v1", "gpt-5.4-mini", "sk-y", "Hi", "zh-CN", source="Chrome\tNews")
+  let rr = responses_request("https://api.openai.com/v1", "gpt-6-luna", "sk-y", "Hi", "zh-CN", source="Chrome\tNews")
   assert_eq(rr.url, "https://api.openai.com/v1/responses")
   assert_true(str_contains(rr.body, "\"effort\":\"none\"") && str_contains(rr.body, "\"store\":false") && str_contains(rr.body, "Chrome"))
   match tr_read_answer("openai", 200, "", "{\"output\":[{\"type\":\"reasoning\"},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"1. 你好\"}]}]}") {
