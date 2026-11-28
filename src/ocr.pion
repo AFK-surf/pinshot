@@ -283,7 +283,7 @@ fn pin_retry_ocr(p : Pin) -> Unit {
 fn pin_exit_ocr(p : Pin) -> Unit {
   p.ocr_selecting.v = false
   p.tr_wanted.set(false)
-  if p.tr.untracked() is TrWorking {
+  if p.tr.untracked() is TrWorking || p.tr_wanted.untracked() {
     pin_tr_clear(p)
   }
   signals::start_batch()
@@ -381,7 +381,7 @@ fn ocr_then_translate(p : Pin) -> Unit {
   p.tr_wanted.set(false)
   match p.ocr.untracked() {
     PinOcr::Ready(ws, _) if ws.length() > 0 => pin_translate(p)
-    _ => p.tr.set(TrError(tr("没有可以翻译的文字")))
+    _ => pin_tr_failed(p, tr("没有可以翻译的文字"))
   }
 }
 

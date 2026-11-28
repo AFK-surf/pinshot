@@ -1016,7 +1016,7 @@ fn pin_tr_forget(p : Pin) -> Unit {
 }
 
 fn pin_tr_clear(p : Pin) -> Unit {
-  if p.tr.untracked() is TrWorking {
+  if p.tr.untracked() is TrWorking || p.tr_wanted.untracked() {
     tr_wave_stop(p)
   }
   if p.tr_req.v != 0 {
@@ -1050,7 +1050,7 @@ fn pin_translate(p : Pin) -> Unit {
       if !p.ocr_on.untracked() {
         p.ocr_on.set(true)
       }
-      p.tr.set(TrError(tr("没有可以翻译的文字")))
+      pin_tr_failed(p, tr("没有可以翻译的文字"))
       return
     }
     _ => {
@@ -1072,7 +1072,7 @@ fn pin_translate(p : Pin) -> Unit {
   }
   let blocks = tr_blocks(words, pw.to_double(), ph.to_double())
   if blocks.length() == 0 {
-    p.tr.set(TrError(tr("没有可以翻译的文字")))
+    pin_tr_failed(p, tr("没有可以翻译的文字"))
     return
   }
   let lines : Array[String] = []
@@ -1170,6 +1170,7 @@ fn tr_wave(t : Double, i : Int, n : Int) -> Double {
 
 fn pin_tr_failed(p : Pin, why : String) -> Unit {
   p.tr_req.v = 0
+  p.tr_wanted.set(false)
   tr_wave_stop(p)
   signals::start_batch()
   p.tr.set(TrError(why))

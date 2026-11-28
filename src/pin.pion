@@ -1043,7 +1043,7 @@ fn pin_window(wid : Int, what : String) -> (view::View) -> Unit {
       ocr_bar_sync(p, what, w)
     })
     pin_actions(root, p)
-    if p.tr.untracked() is TrWorking {
+    if p.tr.untracked() is TrWorking || p.tr_wanted.untracked() {
       tr_wave_start(p)
     }
   }
@@ -1156,7 +1156,7 @@ fn pin_flash(_n : view::View, p : Pin) -> Double {
 
 fn pin_tick(wid : Int) -> Unit {
   guard pin_of_wid(wid) is Some((_, p)) else { return }
-  if p.tr.untracked() is TrWorking {
+  if p.tr.untracked() is TrWorking || p.tr_wanted.untracked() {
     p.tr_tick.set(ps_now_ms())
   }
   let x = clamp((ps_now_ms() - p.active_at.untracked()) / 360.0, 0.0, 1.0)
