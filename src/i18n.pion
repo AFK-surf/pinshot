@@ -300,6 +300,7 @@ fn make_en_words() -> Map[String, String] {
   m["测试中…"] = "Testing…"
   m["测试一下"] = "Test"
   m["用一句话试试 Key 和模型能不能用"] = "Tries one sentence to check the key and model"
+  m["自动"] = "Auto"
   m["原文"] = "Original"
   m["显示原文"] = "Show original"
   m["复制译文"] = "Copy translation"

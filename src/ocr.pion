@@ -519,6 +519,7 @@ fn ocr_bar_width(p : Pin) -> Double {
   }
   if words {
     parts.push(tr_segment_width())
+    parts.push(tr_lang_width())
   }
   if ready {
     let mut widest = 0.0
@@ -730,6 +731,7 @@ fn ocr_floating_bar(root : view::View, p : Pin, pad~ : Double = 6.0) -> Unit {
         })
       })
       tr_segment(bar, p, 28.0)
+      tr_lang_button(bar, p, 28.0, fn() { p.bar_wid.v })
       let _ = bar.box(fn(ab) {
         hig_focus(ab)
         let _ = ab
@@ -1045,5 +1047,58 @@ fn tr_segment(row : view::View, p : Pin, h : Double, while_reading~ : Bool = fal
         })
       })
     }
+  })
+}
+
+/// The language button's width, in points, as it shows now.
+fn tr_lang_width() -> Double {
+  (ui::measure_text_width(tr_lang_short(), 12.5, weight=500) + 10.0 + 6.0 + 20.0).ceil()
+}
+
+/// The language chosen, as the bar names it.
+fn tr_lang_short() -> String {
+  let t = settings.get().tr_target
+  if t == "auto" { tr("自动") } else { tr_lang_name(t) }
+}
+
+/// The language pin `p` is translated into, chosen from a menu over window `wid()` (`h` high); a translation it has
+/// already is made again into the one chosen.
+fn tr_lang_button(row : view::View, p : Pin, h : Double, wid : () -> Int) -> Unit {
+  let chev : pixels::Vector = { w: 10.0, h: 10.0, layers: [stroke_layer("M2 3.5l3 3 3-3", 0xFFFFFFFFL, 1.4)] }
+  let _ = row.box(fn(b) {
+    let hov = smooth_hover(b, ms=100.0)
+    let name = tr_lang_short
+    let _ = b
+    .height(view::Live::Is(Some(h)))
+    .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+    .gap(view::Live::Is(6.0))
+    .row(view::Live::Is(true))
+    .radius(view::Live::Is(8.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .lies_along(view::Live::Is(view::Lies::Middle))
+    .presses(view::Live::Is(true))
+    .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Combobox, label=tr("翻译成"), value=name())) }))
+    .on_press(fn() { tr_pick_target(wid(), fn() { tr_retarget(p) }) })
+    .ground(view::Live::By(fn() { if b.pressed() { 0xFFFFFF2CL } else { mix_rgba(0L, 0xFFFFFF20L, hov()) } }))
+    .laid_nowhere(view::Live::By(fn() {
+      match p.ocr.get() {
+        Ready(ws, _) => ws.length() == 0
+        Reading | Idle => false
+        _ => true
+      }
+    }))
+    let _ = b.box(fn(t) {
+      let _ = t
+      .words(view::Live::By(name), look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 500, line: 16.0, wrap: false })
+      .ink(view::Live::By(fn() { mix_rgba(0xC8CDD8FFL, 0xFFFFFFFFL, hov()) }))
+    })
+    let _ = b.box(fn(c) {
+      let _ = c
+      .width(view::Live::Is(Some(10.0)))
+      .height(view::Live::Is(Some(10.0)))
+      .picture(view::Live::Is(Some(chev)))
+      .tint(view::Live::By(fn() { mix_rgba(0x9FA7B5FFL, 0xFFFFFFFFL, hov()) }))
+    })
   })
 }

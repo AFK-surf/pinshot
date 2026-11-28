@@ -306,6 +306,7 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
       words(b, fn() { tr("重试") }, fn() { mix_rgba(0xEDEEF0FFL, 0xFFFFFFFFL, hov()) })
     })
     tr_segment(bar, p, bar_button, while_reading=true)
+    tr_lang_button(bar, p, bar_button, fn() { 0 })
     let reading = fn() { p.ocr.get() is Reading || p.ocr.get() is Idle }
     let _ = bar.box(fn(b) {
       tactile_press(b, sink_px=1.0)

@@ -46,7 +46,81 @@ enum PinTr {
 /// The large-model services, all spoken to as OpenAI's API is.
 let tr_llms : Array[String] = ["deepseek", "openai", "openrouter", "custom"]
 
-let tr_targets : Array[String] = ["auto", "zh-CN", "en", "ja"]
+/// The languages a translation can go into: (code, name in itself, name in English for a model's prompt).
+let tr_langs : Array[(String, String, String)] = [
+  ("auto", "自动（中 ⇄ 英）", ""),
+  ("zh-CN", "简体中文", "Simplified Chinese"),
+  ("zh-TW", "繁體中文", "Traditional Chinese"),
+  ("en", "English", "English"),
+  ("ja", "日本語", "Japanese"),
+  ("ko", "한국어", "Korean"),
+  ("fr", "Français", "French"),
+  ("de", "Deutsch", "German"),
+  ("es", "Español", "Spanish"),
+  ("ru", "Русский", "Russian"),
+  ("pt", "Português", "Portuguese"),
+  ("it", "Italiano", "Italian"),
+  ("vi", "Tiếng Việt", "Vietnamese"),
+]
+
+fn tr_lang_codes() -> Array[String] {
+  let out : Array[String] = []
+  for l in tr_langs {
+    out.push(l.0)
+  }
+  out
+}
+
+let tr_targets : Array[String] = tr_lang_codes()
+
+/// Language `code`'s name as the menus show it ("auto": the automatic choice, in the interface's language).
+fn tr_lang_name(code : String) -> String {
+  for l in tr_langs {
+    if l.0 == code {
+      return if code == "auto" { tr(l.1) } else { l.1 }
+    }
+  }
+  code
+}
+
+/// Whether a translation into `code` is drawn with the CJK face.
+fn tr_lang_cjk(code : String) -> Bool {
+  str_has_prefix(code, "zh") || code == "ja" || code == "ko"
+}
+
+/// The languages offered in a menu over window `wid`, the one chosen kept in the settings; `then()` once one is.
+fn tr_pick_target(wid : Int, then : () -> Unit) -> Unit {
+  let now = settings.untracked().tr_target
+  let lines : Array[String] = []
+  for i, l in tr_langs {
+    lines.push(l.0 + "\t" + tr_lang_name(l.0) + "\t" + (if l.0 == now { "c" } else { "" }))
+    if i == 0 {
+      lines.push("-")
+    }
+  }
+  let chose = text_of(ps_popup_menu(wid, utf8_encode(menu_lines(lines))))
+  if chose == "" || chose == now || !tr_targets.contains(chose) {
+    return
+  }
+  change_settings(fn(s) { Settings::{ ..s, tr_target: chose } })
+  then()
+}
+
+/// Pin `p`'s translation made again into the language now chosen, if it has one (shown, being made, or failed).
+fn tr_retarget(p : Pin) -> Unit {
+  let had = match p.tr.untracked() {
+    TrIdle => false
+    _ => true
+  }
+  if !had {
+    return
+  }
+  let on = p.tr_on.untracked() || p.tr.untracked() is TrWorking
+  pin_tr_clear(p)
+  if on {
+    pin_translate(p)
+  }
+}
 
 let tr_chunk_most : Int = 4000
 
@@ -199,7 +273,12 @@ fn tr_target_for(text : String) -> String {
 }
 
 fn tr_lang_en(code : String) -> String {
-  if str_has_prefix(code, "zh") { "Simplified Chinese" } else if code == "ja" { "Japanese" } else { "English" }
+  for l in tr_langs {
+    if l.0 == code && l.2 != "" {
+      return l.2
+    }
+  }
+  "English"
 }
 
 /// The language `text` is translated into: the one chosen in the settings, or (auto) English for Chinese and
@@ -974,7 +1053,7 @@ fn pin_translate(p : Pin) -> Unit {
           filled.push({ ..b, text: if tr_keep(b.src) { b.src } else if i < parts.length() { parts[i] } else { "" } })
         }
         tr_drawing[req] = (p, filled)
-        if ps_tr_render(req, pic, tr_spec(filled), if str_has_prefix(target, "zh") || target == "ja" { 1 } else { 0 }) == 0 {
+        if ps_tr_render(req, pic, tr_spec(filled), if tr_lang_cjk(target) { 1 } else { 0 }) == 0 {
           tr_drawing.remove(req)
           pin_tr_failed(q, tr("译文没画出来。"))
         }
@@ -1217,14 +1296,38 @@ fn translate_page(p : view::View) -> Unit {
   }
   set_group(p, "", fn(g) {
     set_row(g, "翻译成", fn(r) {
-      choice(r, ["自动（中 ⇄ 英）", "简体中文", "English", "日本語"], fn() {
-        match settings.get().tr_target {
-          "zh-CN" => 1
-          "en" => 2
-          "ja" => 3
-          _ => 0
-        }
-      }, fn(i) { change_settings(fn(s) { Settings::{ ..s, tr_target: tr_targets[i] } }) })
+      let _ = r.box(fn(dd) {
+        let hov = smooth_hover(dd)
+        hig_focus(dd)
+        let _ = dd
+        .width(view::Live::Is(Some(220.0)))
+        .shrink(view::Live::Is(0.0))
+        .height(view::Live::Is(Some(32.0)))
+        .padding(view::Live::Is((12.0, 0.0, 10.0, 0.0)))
+        .radius(view::Live::Is(8.0))
+        .row(view::Live::Is(true))
+        .gap(view::Live::Is(8.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .ground(view::Live::By(fn() { mix_rgba(0x141518FFL, 0x1C1E22FFL, hov()) }))
+        .edge(view::Live::Is((1.0, 0xFFFFFF24L)))
+        .presses(view::Live::Is(true))
+        .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+        .says(view::Live::By(fn() { Some(view::said(view::Role::Combobox, label=tr("翻译成"), value=tr_lang_name(settings.get().tr_target))) }))
+        .on_press(fn() { tr_pick_target(settings_wid.v, fn() { () }) })
+        let _ = dd.box(fn(t) {
+          let _ = t
+          .grow(view::Live::Is(1.0))
+          .words(view::Live::By(fn() { tr_lang_name(settings.get().tr_target) }), look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 500, line: 17.0, wrap: false })
+          .ink(view::Live::Is(set_ink))
+        })
+        let _ = dd.box(fn(c) {
+          let _ = c
+          .width(view::Live::Is(Some(10.0)))
+          .height(view::Live::Is(Some(10.0)))
+          .picture(view::Live::Is(Some({ w: 10.0, h: 10.0, layers: [stroke_layer("M2 3.5l3 3 3-3", 0xFFFFFFFFL, 1.4)] })))
+          .tint(view::Live::Is(set_muted))
+        })
+      })
     })
   })
   set_group(p, "翻译服务", fn(g) {
