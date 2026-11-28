@@ -134,6 +134,8 @@ fn cap_text_action(name : String, p : Pin) -> Unit {
     "close" =>
       if p.ocr_sel.untracked().is_some() {
         p.ocr_sel.set(None)
+      } else if capture_translating.untracked() {
+        close_capture()
       } else {
         cap_text_back()
       }
@@ -497,6 +499,17 @@ fn cap_text_error(col : view::View, up : () -> Bool, here_up : Bool) -> Unit {
 /// This capture is one to translate: the part picked is read and translated as soon as it is picked.
 let capture_translating : signals::Signal[Bool] = signals::signal(false)
 
+/// When a capture to translate was last asked for: the capture opening within a few seconds of it is that one (one
+/// that never opened leaves nothing behind for the next).
+let capture_translate_asked : signals::Ref[Double] = signals::ref_new(-1.0e9)
+
+/// The capture now opening: whether it is the one to translate, asked for just before.
+fn capture_translate_opening() -> Unit {
+  let asked = capture_translate_asked.v
+  capture_translate_asked.v = -1.0e9
+  capture_translating.set(ps_now_ms() - asked < 3000.0)
+}
+
 /// The capture-to-translate key or menu item: a capture as any other, its part translated once picked; pressed again
 /// while it is open, it closes.
 fn capture_to_translate() -> Unit {
@@ -506,7 +519,7 @@ fn capture_to_translate() -> Unit {
     }
     return
   }
-  capture_translating.set(true)
+  capture_translate_asked.v = ps_now_ms()
   ps_capture_ask()
 }
 

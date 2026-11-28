@@ -1191,6 +1191,7 @@ fn overlay_actions(root : view::View) -> Unit {
     if marks.untracked().length() == 0 {
       selected.set(None)
       sel.set(Some(Rect::{ x: 0, y: 0, w: mon.v.w, h: mon.v.h }))
+      capture_translate_picked()
     }
   })
   for step in [(1, ""), (10, "10")] {

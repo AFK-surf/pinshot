@@ -123,6 +123,7 @@ fn prepare_capture(
 ) -> Unit {
   let was = frozen_key.untracked()
   cap_text_drop()
+  capture_translate_opening()
   mon.v = Rect::{ x, y, w, h }
   mon_work.v = if ww > 0 && wh > 0 { Rect::{ x: wx, y: wy, w: ww, h: wh } } else { Rect::{ x: 0, y: 0, w, h } }
   signals::start_batch()
