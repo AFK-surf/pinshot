@@ -16,6 +16,12 @@ fn cap_text_on() -> Bool {
   cap_text.get().is_some()
 }
 
+/// Back from the text to marking the capture (a capture to translate becomes one to mark).
+fn cap_text_back() -> Unit {
+  capture_translating.set(false)
+  cap_text_drop()
+}
+
 /// The capture's text let go of: what is being read or translated for it no longer wanted.
 fn cap_text_drop() -> Unit {
   cap_text_asked.v = false
@@ -28,9 +34,9 @@ fn cap_text_drop() -> Unit {
 }
 
 /// Text of the part picked: read where it is (Ctrl+O; again, back to marking it).
-fn ocr_out() -> Unit {
+fn ocr_out(translate~ : Bool = false) -> Unit {
   if cap_text.untracked().is_some() {
-    cap_text_drop()
+    cap_text_back()
     return
   }
   if exporting.v != "" || cap_text_asked.v {
@@ -57,7 +63,7 @@ fn ocr_out() -> Unit {
     let p = new_pin(png, r.w, r.h, start_ocr=true, source=source)
     cap_text.set(Some(p))
     pin_start_ocr(p, from_capture=true)
-    if ui::env("PINSHOT_TEST") != "" && ui::env("PINSHOT_TEST_TRANSLATE") != "" {
+    if translate || (ui::env("PINSHOT_TEST") != "" && ui::env("PINSHOT_TEST_TRANSLATE") != "") {
       pin_translate(p)
     }
   })
@@ -129,11 +135,11 @@ fn cap_text_action(name : String, p : Pin) -> Unit {
       if p.ocr_sel.untracked().is_some() {
         p.ocr_sel.set(None)
       } else {
-        cap_text_drop()
+        cap_text_back()
       }
     "copy" => cap_copy_text(p)
     "pin" => cap_text_pin(p)
-    "ocr" => cap_text_drop()
+    "ocr" => cap_text_back()
     "whole" =>
       match pin_sel_state(p) {
         PinOcr::Ready(ws, _) if ws.length() > 0 => p.ocr_sel.set(Some((0, ws.length() - 1)))
@@ -279,7 +285,7 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
         .ink(view::Live::By(ink))
       })
     }
-    tool_button(bar, "back", "返回标注", fn() { false }, cap_text_drop, keys=fn() { "Ctrl+O" })
+    tool_button(bar, "back", "返回标注", fn() { false }, cap_text_back, keys=fn() { "Ctrl+O" })
     bar_rule_node(bar)
     let _ = bar.box(fn(st) {
       let _ = st
@@ -333,6 +339,9 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
 /// The text bar's own width, in points, once it is laid (0 before).
 let cap_bar_w : signals::Signal[Double] = signals::signal(0.0)
 
+/// The text bar's length taken at once, not grown into (a capture to translate shows it first).
+let cap_bar_snap : signals::Ref[Bool] = signals::ref_new(false)
+
 /// The main bar and the text bar as one panel that changes its length from one to the other, its right edge kept
 /// where it is: the one leaving fades out as the panel closes over it, the one coming fades in as it opens.
 fn bar_swap(col : view::View, main : (view::View) -> Unit) -> Unit {
@@ -341,7 +350,11 @@ fn bar_swap(col : view::View, main : (view::View) -> Unit) -> Unit {
     let ww = motion::NodeWay::new(signals::untracked(bar_width))
     let placed = signals::ref_new(false)
     swap.reacts(cap_text_on, at_start=false, fn(on) {
-      tw.go(swap, if on { 1.0 } else { 0.0 }, motion_tween(if on { 200.0 } else { 170.0 }))
+      if on && capture_translating.untracked() {
+        tw.put(1.0)
+      } else {
+        tw.go(swap, if on { 1.0 } else { 0.0 }, motion_tween(if on { 200.0 } else { 170.0 }))
+      }
     })
     swap.reacts(fn() {
       let on = cap_text_on()
@@ -352,9 +365,10 @@ fn bar_swap(col : view::View, main : (view::View) -> Unit) -> Unit {
       if target <= 1.0 {
         return
       }
-      if !placed.v {
+      if !placed.v || (on && capture_translating.untracked() && cap_bar_snap.v) {
         ww.put(target)
         placed.v = true
+        cap_bar_snap.v = false
       } else {
         ww.go(swap, target, motion_tween(if on { 240.0 } else { 200.0 }))
       }
@@ -475,5 +489,72 @@ fn cap_text_error(col : view::View, up : () -> Bool, here_up : Bool) -> Unit {
         None => ()
       }
     }, at_once=true)
+  })
+}
+
+// ---- the capture to translate ----
+
+/// This capture is one to translate: the part picked is read and translated as soon as it is picked.
+let capture_translating : signals::Signal[Bool] = signals::signal(false)
+
+/// The capture-to-translate key or menu item: a capture as any other, its part translated once picked; pressed again
+/// while it is open, it closes.
+fn capture_to_translate() -> Unit {
+  if capturing.untracked() {
+    if capture_translating.untracked() {
+      close_capture()
+    }
+    return
+  }
+  capture_translating.set(true)
+  ps_capture_ask()
+}
+
+/// The part just picked in a capture to translate: its text read and translated where it is.
+fn capture_translate_picked() -> Unit {
+  if !capture_translating.untracked() || cap_text.untracked().is_some() || cap_text_asked.v {
+    return
+  }
+  if sel.untracked().is_none() {
+    return
+  }
+  cap_bar_snap.v = true
+  ocr_out(translate=true)
+}
+
+/// While a capture to translate waits for its part: a word at the top of the screen that it is one.
+fn capture_translate_hint(stage : view::View) -> Unit {
+  let _ = stage.box(fn(o) {
+    let _ = o
+    .over(view::Live::Is(true))
+    .presses(view::Live::Is(false))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .padding(view::Live::Is((0.0, 28.0, 0.0, 0.0)))
+    .laid_nowhere(view::Live::By(fn() { !capture_translating.get() || sel.get().is_some() }))
+    let _ = o.box(fn(pill) {
+      enter_reveal(pill)
+      let _ = pill
+      .height(view::Live::Is(Some(34.0)))
+      .padding(view::Live::Is((14.0, 0.0, 14.0, 0.0)))
+      .gap(view::Live::Is(8.0))
+      .row(view::Live::Is(true))
+      .radius(view::Live::Is(17.0))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .ground(view::Live::Is(0x18191DF0L))
+      .edge(view::Live::Is((1.0, 0xFFFFFF2EL)))
+      .shadow(view::Live::Is((18.0, 4.0, 0x00000073L)))
+      let _ = pill.box(fn(g) {
+        let _ = g
+        .width(view::Live::Is(Some(18.0)))
+        .height(view::Live::Is(Some(18.0)))
+        .picture(view::Live::Is(Some(tr_glyph())))
+        .tint(view::Live::Is(0x8EC2FFFFL))
+      })
+      let _ = pill.box(fn(t) {
+        let _ = t
+        .words(view::Live::By(fn() { tr("选择要翻译的区域") }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 17.0, wrap: false })
+        .ink(view::Live::Is(0xEDEEF0FFL))
+      })
+    })
   })
 }
