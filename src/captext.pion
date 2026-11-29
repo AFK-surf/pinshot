@@ -261,7 +261,7 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
     .row(view::Live::Is(true))
     .gap(view::Live::Is(bar_gap))
     .height(view::Live::Is(Some(bar_height)))
-    .says(view::Live::Is(Some(view::said(view::Role::Toolbar, label=tr("文字")))))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Toolbar, label=tr("文字"))) }))
     let ghost = fn(b : view::View, act : () -> Unit, label : () -> String) {
       let hov = smooth_hover(b, ms=100.0)
       tactile_press(b, sink_px=1.0)

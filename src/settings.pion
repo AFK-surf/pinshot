@@ -1083,9 +1083,11 @@ fn sponsor_card(parent : view::View) -> Unit {
   let _ = parent.box(fn(card) {
     let hov = smooth_hover(card, ms=180.0)
     tactile_press(card, sink_px=0.6)
-    steam.go_from(card, 0.0, 1.0, motion::tween(2600.0, ease=ui::Ease::Linear))
-    glow.go_from(card, 0.0, 1.0, motion::tween(900.0, ease=ui::Ease::Out))
-    sheen.go_from(card, 0.0, 1.0, motion::tween(820.0, ease=ui::Ease::Out), at=card.cause_at() + 240.0)
+    signals::untracked(fn() {
+      steam.go_from(card, 0.0, 1.0, motion::tween(2600.0, ease=ui::Ease::Linear))
+      glow.go_from(card, 0.0, 1.0, motion::tween(900.0, ease=ui::Ease::Out))
+      sheen.go_from(card, 0.0, 1.0, motion::tween(820.0, ease=ui::Ease::Out), at=card.cause_at() + 240.0)
+    })
     let rise_again : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
     let keep_rising_fn : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
     keep_rising_fn.v = fn() {

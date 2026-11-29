@@ -1631,7 +1631,7 @@ fn rec_window(root : view::View) -> Unit {
           bar.show(fn() { rec_phase.get() >= 0 && rec_phase.get() <= 2 }, fn(r) {
             if rec_from_bar.v.is_some() {
               let fade = motion::NodeWay::new(0.0)
-              fade.go_from(r, 0.0, 1.0, motion::tween(150.0, ease=ui::Ease::Out))
+              signals::untracked(fn() { fade.go_from(r, 0.0, 1.0, motion::tween(150.0, ease=ui::Ease::Out)) })
               let _ = r.alpha(view::Live::By(fn() { 0.35 + 0.65 * fade.shown(r) }))
             }
             let _ = r.row(view::Live::Is(true)).grow(view::Live::Is(1.0)).gap(view::Live::Is(bar_gap)).shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
