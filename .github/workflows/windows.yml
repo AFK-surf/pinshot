@@ -111,6 +111,17 @@ jobs:
           chmod +x /usr/bin/python3
           sh pion/scripts/build-release.sh
 
+      # (kept as soon as it is built, not when the job ends: a cold run spends most of the 3 minutes bootstrapping, and a
+      # job cut off by the timeout saves nothing at its end, so every run after it would bootstrap again)
+      - name: Save pion toolchain
+        if: steps.pion-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            pion/out/pionc_release.exe
+            pion/out/qbe.exe
+          key: pion-windows-x86_64-868866e53b8530c9e198fc743a76619b6a1ab362
+
       # (WebView2's header and static loader, which Invar's Windows host is built with)
       - name: Fetch the WebView2 SDK
         shell: bash
