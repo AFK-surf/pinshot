@@ -1,0 +1,479 @@
+import "hostapi"
+import "motion"
+import "pixels"
+import "signals"
+import "ui"
+import "view"
+
+/// The capture's text: the part picked, read (and translated) where it is, held as a pin with no window yet; shown
+/// in its own window only when it is pinned.
+let cap_text : signals::Signal[Option[Pin]] = signals::signal_ref(None)
+
+/// A picture of the part asked for, to be read: the text shows once it comes.
+let cap_text_asked : signals::Ref[Bool] = signals::ref_new(false)
+
+fn cap_text_on() -> Bool {
+  cap_text.get().is_some()
+}
+
+/// The capture's text let go of: what is being read or translated for it no longer wanted.
+fn cap_text_drop() -> Unit {
+  cap_text_asked.v = false
+  cap_bar_w.set(0.0)
+  guard cap_text.untracked() is Some(p) else { return }
+  cap_text.set(None)
+  pin_ocr_clear_pending(p)
+  pin_tr_clear(p)
+  ui::forget_image(p.key_first)
+}
+
+/// Text of the part picked: read where it is (Ctrl+O; again, back to marking it).
+fn ocr_out() -> Unit {
+  if cap_text.untracked().is_some() {
+    cap_text_drop()
+    return
+  }
+  if exporting.v != "" || cap_text_asked.v {
+    return
+  }
+  let r = match sel.untracked() {
+    Some(_v) => _v
+    None => { return }
+  }
+  drop_held()
+  signals::start_batch()
+  selected.set(None)
+  tool.set(Move)
+  signals::end_batch()
+  cap_text_asked.v = true
+  let m = mon.v
+  let source = ps_window_label(m.x + r.x + r.w / 2, m.y + r.y + r.h / 2)
+  picture_of_part(framed=false, fn(png) {
+    if !cap_text_asked.v || !capturing.untracked() {
+      return
+    }
+    cap_text_asked.v = false
+    guard png is Some(png) else { return }
+    let p = new_pin(png, r.w, r.h, start_ocr=true, source=source)
+    cap_text.set(Some(p))
+    pin_start_ocr(p, from_capture=true)
+    if ui::env("PINSHOT_TEST") != "" && ui::env("PINSHOT_TEST_TRANSLATE") != "" {
+      pin_translate(p)
+    }
+  })
+}
+
+/// The text chosen, or all of it, of the layer shown ("" none).
+fn pin_ocr_text_now(p : Pin) -> String {
+  match (pin_sel_state(p), p.ocr_sel.untracked()) {
+    (PinOcr::Ready(words, _), Some((a, b))) if words.length() > 0 => ocr_text_range(words, a, b)
+    (PinOcr::Ready(_, full), _) => full
+    _ => ""
+  }
+}
+
+/// The text copied, and the capture done with.
+fn cap_copy_text(p : Pin) -> Unit {
+  let text = pin_ocr_text_now(p)
+  if text == "" {
+    return
+  }
+  let test_to = ui::env("PINSHOT_TEST_COPY")
+  if test_to != "" {
+    let _ = ps_write_file(cstr(test_to + ".txt"), utf8_encode(text))
+  } else {
+    hostapi::clipboard_set(text)
+  }
+  log("capture text copied: \{str_chars(text).length()} chars")
+  close_capture()
+}
+
+/// The picture copied as it shows (translated, while the translation is shown), and the capture done with.
+fn cap_copy_picture(p : Pin) -> Unit {
+  if !tr_shown_now(p) {
+    cap_text_drop()
+    copy_out()
+    return
+  }
+  let png = pin_out_picture(p)
+  shutter()
+  let test_to = ui::env("PINSHOT_TEST_COPY")
+  if test_to != "" {
+    let _ = ps_write_file(cstr(test_to), png)
+  } else {
+    hostapi::clipboard_set_image(png)
+  }
+  log("copy translated \{p.w}x\{p.h}: \{png.length()} bytes")
+  if settings.untracked().keep_copies {
+    write_picture_file(file_in(settings.untracked().save_dir, file_name()), png)
+  }
+  close_capture()
+}
+
+/// The capture's text shown as a pin where the part is, as it is (its layer, its reading and translation, carried on).
+fn cap_text_pin(p : Pin) -> Unit {
+  guard sel.untracked() is Some(r) else { return }
+  let m = mon.v
+  cap_text.set(None)
+  show_pin(p, m.x + r.x, m.y + r.y)
+  if p.wid.v > 0 && (p.tr.untracked() is TrWorking || p.tr_wanted.untracked()) {
+    tr_wave_start(p)
+  }
+  close_capture()
+}
+
+/// A capture key while the text is shown: its own meaning, or none (marking is put away until it is gone).
+fn cap_text_action(name : String, p : Pin) -> Unit {
+  match name {
+    "close" =>
+      if p.ocr_sel.untracked().is_some() {
+        p.ocr_sel.set(None)
+      } else {
+        cap_text_drop()
+      }
+    "copy" => cap_copy_text(p)
+    "pin" => cap_text_pin(p)
+    "ocr" => cap_text_drop()
+    "whole" =>
+      match pin_sel_state(p) {
+        PinOcr::Ready(ws, _) if ws.length() > 0 => p.ocr_sel.set(Some((0, ws.length() - 1)))
+        _ => ()
+      }
+    _ => ()
+  }
+}
+
+/// (`u`, `v`) of the part picked at `x`, `y` (pixels), and the part's size in points.
+fn cap_text_uv(r : Rect, x : Double, y : Double) -> (Double, Double, Double, Double) {
+  let k = mon_scale.untracked()
+  let w = dmax(1.0, r.w.to_double())
+  let h = dmax(1.0, r.h.to_double())
+  (clamp((x - r.x.to_double()) / w, 0.0, 1.0), clamp((y - r.y.to_double()) / h, 0.0, 1.0), w / k, h / k)
+}
+
+/// The pointer over the capture's text, at `x`, `y` (pixels): the word under it lit.
+fn cap_text_hover(p : Pin, x : Double, y : Double) -> Unit {
+  guard sel.untracked() is Some(r) else { return }
+  if !r.contains(x, y) {
+    p.ocr_hover.set(-1)
+    return
+  }
+  let (u, v, pw, ph) = cap_text_uv(r, x, y)
+  match pin_sel_state(p) {
+    Ready(ws, _) => p.ocr_hover.set(ocr_hit_word(ws, u, v, pw, ph))
+    _ => p.ocr_hover.set(-1)
+  }
+}
+
+/// A drag over the capture while its text is shown: words chosen, as on a pin.
+fn cap_text_drag(p : Pin, d : view::Drag, x : Double, y : Double) -> Unit {
+  guard sel.untracked() is Some(r) else { return }
+  let (u, v, pw, ph) = cap_text_uv(r, x, y)
+  match d.kind {
+    Down => {
+      p.ocr_selecting.v = false
+      if r.contains(x, y) {
+        let _ = ocr_sel_down(p, u, v, pw, ph, d.x, d.y)
+      } else {
+        p.ocr_sel.set(None)
+      }
+    }
+    Off => p.ocr_selecting.v = false
+    _ => if p.ocr_selecting.v { ocr_sel_drag(p, d, u, v) }
+  }
+}
+
+fn cap_text_cursor(p : Pin) -> view::Cursor {
+  let (x, y) = pointer_px.get()
+  match (sel.get(), pin_sel_state_get(p)) {
+    (Some(r), Ready(ws, _)) if ws.length() > 0 && r.contains(x, y) => view::Cursor::IBeam
+    _ => view::Cursor::Arrow
+  }
+}
+
+/// Over the part picked: the translation while it is shown, the words lit, chosen or washed over.
+fn cap_text_layer(stage : view::View) -> Unit {
+  let _ = stage.box(fn(o) {
+    let _ = o
+    .over(view::Live::Is(true))
+    .presses(view::Live::Is(false))
+    .lines_up(view::Live::Is(Some(view::Along::Start)))
+    .laid_nowhere(view::Live::By(fn() { !cap_text_on() }))
+    let _ = o.box(fn(b) {
+      let part = fn() {
+        match sel.get() {
+          Some(r) => r
+          None => Rect::{ x: 0, y: 0, w: 1, h: 1 }
+        }
+      }
+      let k = fn() { mon_scale.get() }
+      let _ = b
+      .width(view::Live::By(fn() { Some(part().w.to_double() / k()) }))
+      .height(view::Live::By(fn() { Some(part().h.to_double() / k()) }))
+      .shrink(view::Live::Is(0.0))
+      .offset(view::Live::By(fn() { (part().x.to_double() / k(), part().y.to_double() / k()) }))
+      .presses(view::Live::Is(false))
+      let _ = b.box(fn(i) {
+        let _ = i
+        .over(view::Live::Is(true))
+        .presses(view::Live::Is(false))
+        .image(view::Live::By(fn() {
+          match cap_text.get() {
+            Some(p) if tr_shown(p) => Some((pin_shown_key(p), "", clampi(if p.w > p.h { p.w } else { p.h }, 1, 16384)))
+            _ => None
+          }
+        }))
+      })
+      let _ = b.box(fn(l) {
+        let _ = l
+        .over(view::Live::Is(true))
+        .presses(view::Live::Is(false))
+        .picture(view::Live::By(fn() {
+          match cap_text.get() {
+            Some(p) => {
+              let (x, y) = pointer_px.get()
+              ocr_overlay_picture(p, part().contains(x, y))
+            }
+            None => None
+          }
+        }))
+      })
+    })
+  })
+}
+
+// ---- the capture's text bar ----
+
+/// The bar the capture's text is worked with, in the main bar's place: back to marking, which layer, copy the text,
+/// copy the picture, pin it, close.
+fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
+  let _ = slot.box(fn(bar) {
+    bar_panel(bar, bar_corner, bare=true)
+    let _ = bar
+    .row(view::Live::Is(true))
+    .gap(view::Live::Is(bar_gap))
+    .height(view::Live::Is(Some(bar_height)))
+    .says(view::Live::Is(Some(view::said(view::Role::Toolbar, label=tr("文字")))))
+    let ghost = fn(b : view::View, act : () -> Unit, label : () -> String) {
+      let hov = smooth_hover(b, ms=100.0)
+      tactile_press(b, sink_px=1.0)
+      let _ = b
+      .height(view::Live::Is(Some(bar_button)))
+      .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+      .gap(view::Live::Is(5.0))
+      .row(view::Live::Is(true))
+      .radius(view::Live::Is(bar_btn_corner))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .lies_along(view::Live::Is(view::Lies::Middle))
+      .presses(view::Live::Is(true))
+      .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+      .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=label())) }))
+      .on_press(act)
+      .ground(view::Live::By(fn() { if b.pressed() { 0xFFFFFF2CL } else { mix_rgba(0L, 0xFFFFFF20L, hov()) } }))
+      hov
+    }
+    let words = fn(b : view::View, s : () -> String, ink : () -> Int64) {
+      let _ = b.box(fn(t) {
+        let _ = t
+        .words(view::Live::By(s), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 17.0, wrap: false })
+        .ink(view::Live::By(ink))
+      })
+    }
+    tool_button(bar, "back", "返回标注", fn() { false }, cap_text_drop, keys=fn() { "Ctrl+O" })
+    bar_rule_node(bar)
+    let _ = bar.box(fn(st) {
+      let _ = st
+      .padding(view::Live::Is((4.0, 0.0, 4.0, 0.0)))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .laid_nowhere(view::Live::By(fn() { !(p.ocr.get() is Failed(_)) }))
+      let _ = st.box(fn(t) {
+        let _ = t
+        .words(view::Live::By(fn() {
+          match p.ocr.get() {
+            Failed(why) => ocr_failed_short(why)
+            _ => ""
+          }
+        }), look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 500, line: 16.0, wrap: false })
+        .ink(view::Live::Is(0xF2B8B5FFL))
+      })
+    })
+    let _ = bar.box(fn(b) {
+      let hov = ghost(b, fn() { pin_retry_ocr(p) }, fn() { tr("重试") })
+      let _ = b.laid_nowhere(view::Live::By(fn() { !(p.ocr.get() is Failed(_)) }))
+      words(b, fn() { tr("重试") }, fn() { mix_rgba(0xEDEEF0FFL, 0xFFFFFFFFL, hov()) })
+    })
+    tr_button(bar, p, bar_button, tips=true)
+    tr_segment(bar, p, bar_button)
+    tr_lang_button(bar, p, bar_button, fn() { 0 })
+    bar_rule_node(bar)
+    let busy = fn() { p.ocr.get() is Reading || p.ocr.get() is Idle || p.ocr.get() is Failed(_) || p.tr.get() is TrWorking }
+    tool_group_button(
+      bar,
+      fn() { "copy" },
+      fn() {
+        if p.ocr_sel.get().is_some() {
+          "复制选中文字"
+        } else if tr_shown(p) {
+          "复制译文"
+        } else {
+          "复制文字"
+        }
+      },
+      fn() { false },
+      fn() { cap_copy_text(p) },
+      dim=busy,
+      keys=fn() { "Ctrl+C" },
+    )
+    tool_button(bar, "pin", "贴到屏幕", fn() { false }, fn() { cap_text_pin(p) }, keys=fn() { "Ctrl+T" })
+    tool_button(bar, "close", "关闭", fn() { false }, close_capture, keys=fn() { "Esc" })
+    tool_button(bar, "check", "复制图片", fn() { false }, fn() { cap_copy_picture(p) }, strong=true)
+  })
+}
+
+/// The text bar's own width, in points, once it is laid (0 before).
+let cap_bar_w : signals::Signal[Double] = signals::signal(0.0)
+
+/// The main bar and the text bar as one panel that changes its length from one to the other, its right edge kept
+/// where it is: the one leaving fades out as the panel closes over it, the one coming fades in as it opens.
+fn bar_swap(col : view::View, main : (view::View) -> Unit) -> Unit {
+  let _ = col.box(fn(swap) {
+    let tw = motion::NodeWay::new(if signals::untracked(cap_text_on) { 1.0 } else { 0.0 })
+    let ww = motion::NodeWay::new(signals::untracked(bar_width))
+    let placed = signals::ref_new(false)
+    swap.reacts(cap_text_on, at_start=false, fn(on) {
+      tw.go(swap, if on { 1.0 } else { 0.0 }, motion_tween(if on { 200.0 } else { 170.0 }))
+    })
+    swap.reacts(fn() {
+      let on = cap_text_on()
+      let tw_now = cap_bar_w.get()
+      (on, if on { tw_now } else { bar_width() })
+    }, fn(st) {
+      let (on, target) = st
+      if target <= 1.0 {
+        return
+      }
+      if !placed.v {
+        ww.put(target)
+        placed.v = true
+      } else {
+        ww.go(swap, target, motion_tween(if on { 240.0 } else { 200.0 }))
+      }
+    })
+    let wide = fn() { ww.shown(swap) }
+    let _ = swap
+    .width(view::Live::By(fn() { Some(wide()) }))
+    .offset(view::Live::By(fn() { (bar_width() - wide(), 0.0) }))
+    .height(view::Live::Is(Some(bar_height)))
+    .shrink(view::Live::Is(0.0))
+    .radius(view::Live::Is(bar_corner))
+    .ground(view::Live::Is(0x18191DF7L))
+    .edge(view::Live::Is((1.0, 0xFFFFFF2EL)))
+    .shadow(view::Live::Is((18.0, 4.0, 0x00000073L)))
+    .clips(view::Live::Is(true))
+    .lines_up(view::Live::Is(Some(view::Along::End)))
+    .lies_along(view::Live::Is(view::Lies::Middle))
+    let _ = swap.box(fn(m) {
+      let _ = m
+      .shrink(view::Live::Is(0.0))
+      .alpha(view::Live::By(fn() {
+        let t = tw.shown(m)
+        dmax(0.0, 1.0 - t * 1.6)
+      }))
+      .laid_nowhere(view::Live::By(fn() { tw.shown(m) >= 0.999 }))
+      main(m)
+    })
+    swap.show(cap_text_on, leave=170.0 * motion_slow(), fn(slot) {
+      let _ = slot
+      .over(view::Live::Is(true))
+      .lines_up(view::Live::Is(Some(view::Along::End)))
+      .lies_along(view::Live::Is(view::Lies::Middle))
+      let _ = slot.box(fn(t) {
+        let _ = t
+        .shrink(view::Live::Is(0.0))
+        .alpha(view::Live::By(fn() {
+          let k = tw.shown(t)
+          clamp((k - 0.35) / 0.65, 0.0, 1.0)
+        }))
+        t.pick(cap_text_shown_key, fn(b, _) {
+          match signals::untracked(cap_text_shown) {
+            Some(p) => cap_text_bar_measured(b, p)
+            None => ()
+          }
+        }, at_once=true)
+      })
+    })
+  })
+}
+
+/// The capture's text the bars show: the one there, or while it leaves, the last one there.
+let cap_text_last : signals::Ref[Option[Pin]] = signals::ref_new(None)
+
+fn cap_text_shown() -> Option[Pin] {
+  match cap_text.get() {
+    Some(p) => {
+      cap_text_last.v = Some(p)
+      Some(p)
+    }
+    None => cap_text_last.v
+  }
+}
+
+fn cap_text_shown_key() -> String {
+  match cap_text_shown() {
+    Some(p) => p.key_first
+    None => ""
+  }
+}
+
+/// The text bar for `p`, its own length measured whenever what it shows changes.
+fn cap_text_bar_measured(t : view::View, p : Pin) -> Unit {
+            cap_text_bar(t, p)
+            let measure = fn() {
+              let _ = t.at_moment(t.cause_at(), fn() {
+                if t.alive() {
+                  let (_, _, w, _) = t.laid_window_now()
+                  if w > 1.0 {
+                    cap_bar_w.set(w)
+                  }
+                }
+              })
+            }
+            t.reacts(fn() {
+              let st = match p.ocr.get() {
+                Reading | Idle => 0
+                Ready(_, _) => 1
+                Failed(_) => 2
+              }
+              let busy = if p.tr.get() is TrWorking { 1 } else { 0 }
+              let sel = if p.ocr_sel.get().is_some() { 1 } else { 0 }
+              let shown = if tr_shown(p) { 1 } else if p.tr_on.get() { 2 } else { 0 }
+              let why = match p.ocr.get() {
+                Failed(w) => w
+                _ => ""
+              }
+              let wanted = if p.tr_wanted.get() { 1 } else { 0 }
+              "\{st}\{busy}\{sel}\{shown}\{wanted}" + why + settings.get().tr_target + (if english.get() { "e" } else { "z" })
+            }, fn(_) { measure() })
+}
+
+/// The translation's failure under (or over) the text bar, told whole.
+fn cap_text_error(col : view::View, up : () -> Bool, here_up : Bool) -> Unit {
+  col.show(fn() {
+    match cap_text.get() {
+      Some(p) => ocr_bar_error(p) != "" && up() == here_up
+      None => false
+    }
+  }, leave=115.0, fn(slot) {
+    let _ = slot.lines_up(view::Live::Is(Some(view::Along::End))).width(view::Live::By(fn() { Some(bar_width()) }))
+    enter_reveal(slot, dy=if here_up { 4.0 } else { -4.0 })
+    slot.pick(cap_text_shown_key, fn(b, _) {
+      match signals::untracked(cap_text_shown) {
+        Some(p) => ocr_error_box(b, p, fn() { ocr_err_w }, fn() {
+          cap_text_pin(p)
+          open_settings(tab=3)
+        })
+        None => ()
+      }
+    }, at_once=true)
+  })
+}
