@@ -399,6 +399,7 @@ fn overlay_window(root : view::View) -> Unit {
     cap_text_layer(stage)
     let _ = stage.box(fn(c) { let _ = c.over(view::Live::Is(true)).presses(view::Live::Is(false)).picture(view::Live::By(fn() { chrome_picture(c) })) })
     size_label(stage)
+    capture_translate_hint(stage)
     toolbar(stage)
     magnifier(stage)
   })
@@ -962,7 +963,7 @@ fn press_up(x : Double, y : Double) -> Unit {
     last_click_undo.v = false
   }
   match hand.untracked() {
-    Drawing(_, _) =>
+    Drawing(_, _) => {
       if !moved {
         sel.set(window_at(x, y))
       } else {
@@ -971,6 +972,9 @@ fn press_up(x : Double, y : Double) -> Unit {
           _ => ()
         }
       }
+      hand.set(Free)
+      capture_translate_picked()
+    }
     Dragging(x0, y0, m, before, i, hx, hy) => {
       signals::start_batch()
       draft.set(None)
@@ -1176,7 +1180,7 @@ fn overlay_actions(root : view::View) -> Unit {
   on("copy", copy_out)
   on("save", save_out)
   on("pin", pin_out)
-  on("ocr", ocr_out)
+  on("ocr", fn() { ocr_out() })
   on("long", long_out)
   on("record", rec_out)
   on("undo", fn() { let _ = undo() })
@@ -1187,6 +1191,7 @@ fn overlay_actions(root : view::View) -> Unit {
     if marks.untracked().length() == 0 {
       selected.set(None)
       sel.set(Some(Rect::{ x: 0, y: 0, w: mon.v.w, h: mon.v.h }))
+      capture_translate_picked()
     }
   })
   for step in [(1, ""), (10, "10")] {

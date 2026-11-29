@@ -145,6 +145,7 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
     "capture-failed" => toast(tr("截图失败，请重试。"))
     "pin-clipboard" => pin_clipboard()
     "pin-restore" => restore_pin()
+    "capture-translate" => capture_to_translate()
     "ocr" => ocr_told(o, bytes)
     "http" => http_told(o, bytes)
     "tr-words" => tr_words_told(o, bytes)
@@ -234,6 +235,7 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
     "menu" =>
       match jstr(o, "item", "") {
         "capture" => ps_capture_ask()
+        "capture-translate" => capture_to_translate()
         "pin-clip" => pin_clipboard()
         "pin-restore" => restore_pin()
         "pins" => pins_toggle()
