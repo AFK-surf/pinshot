@@ -1021,7 +1021,7 @@ fn tr_segment(row : view::View, p : Pin, h : Double, while_reading~ : Bool = fal
     .ground(view::Live::Is(0x0F1013FFL))
     .edge(view::Live::Is((1.0, 0xFFFFFF1CL)))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
-    .says(view::Live::Is(Some(view::said(view::Role::RadioGroup, label=tr("显示")))))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::RadioGroup, label=tr("显示"))) }))
     .alpha(view::Live::By(fn() { if reading() { 0.45 } else { 1.0 } }))
     .laid_nowhere(view::Live::By(fn() { !(p.tr.get() is TrReady(_)) }))
     let views : Map[Int, view::View] = Map::new()

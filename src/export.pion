@@ -55,6 +55,12 @@ fn picture_of_part(done : (Option[Bytes]) -> Unit, framed~ : Bool = true) -> Uni
   let w = r.w.to_double() / k
   let h = r.h.to_double() / k
   let (mw, mh) = (mon.v.w.to_double() / k, mon.v.h.to_double() / k)
+  let done_with_dpi = fn(res : Option[Bytes]) {
+    done(match res {
+      Some(raw) => Some(if dpi > 0.0 { pixels::png_with_dpi(raw, dpi) } else { raw })
+      None => None
+    })
+  }
   if use_beauty {
     let room = beauty_rooms[beauty.untracked().room]
     ui::take_picture("part", w + 2.0 * room, fn(b) {
@@ -73,7 +79,7 @@ fn picture_of_part(done : (Option[Bytes]) -> Unit, framed~ : Bool = true) -> Uni
           })
         }, overlay=false)
       })
-    }, done, scale=k, dpi=dpi)
+    }, done_with_dpi, scale=k)
     return
   }
   ui::take_picture("part", w, fn(b) {
@@ -87,7 +93,7 @@ fn picture_of_part(done : (Option[Bytes]) -> Unit, framed~ : Bool = true) -> Uni
       let _ = s.box(fn(p) { let _ = p.over(view::Live::Is(true)).image(view::Live::Is(Some((key, "", px)))) })
       marks_layer(s, editing=false)
     })
-  }, done, scale=k, dpi=dpi)
+  }, done_with_dpi, scale=k)
 }
 
 fn copy_out() -> Unit {

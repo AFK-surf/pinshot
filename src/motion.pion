@@ -99,7 +99,7 @@ fn enter_reveal(
     return
   }
   let w = motion::NodeWay::new(0.0)
-  w.go_from(v, 0.0, 1.0, motion::tween(ms, ease=ui::Ease::Out))
+  signals::untracked(fn() { w.go_from(v, 0.0, 1.0, motion::tween(ms, ease=ui::Ease::Out)) })
   let _ = v.alpha(view::Live::By(fn() { w.shown(v) }))
   if from_scale != 1.0 {
     let _ = v.scale(view::Live::By(fn() { from_scale + (1.0 - from_scale) * w.shown(v) }))
