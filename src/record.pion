@@ -356,9 +356,9 @@ fn rec_target_bps(codec_mode : Int, qual : Int, w : Int, h : Int, fps : Int) -> 
   let qi = clampi(qual, 0, 3)
   let hi_mul = if fps > 60 { 1.5 } else { 1.0 }
   if codec_mode == 3 {
-    let bpp = [0.056, 0.036, 0.018, 0.0085][qi]
-    let lo = [650000.0, 400000.0, 200000.0, 110000.0][qi]
-    let hi = [12000000.0, 6000000.0, 2600000.0, 1100000.0][qi] * hi_mul
+    let bpp = [0.060, 0.038, 0.025, 0.016][qi]
+    let lo = [700000.0, 450000.0, 300000.0, 200000.0][qi]
+    let hi = [16000000.0, 9000000.0, 5000000.0, 2800000.0][qi] * hi_mul
     clamp(px * bpp, lo, hi)
   } else if codec_mode == 0 {
     let bpp = [0.075, 0.048, 0.024, 0.011][qi]
