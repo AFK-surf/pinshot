@@ -1,6 +1,6 @@
 # PinShot
 
-[English](README.md) · **简体中文** · [官网下载](https://pin-shot.pages.dev) · [Releases](https://github.com/motion-space/pinshot/releases/latest)
+[English](README.md) · **简体中文** · [官网下载](https://pin-shot.pages.dev) · [Releases](https://github.com/AFK-surf/pinshot/releases/latest)
 
 轻量、快速、PixPin 风格的跨平台截图、标注、贴图与区域录屏工具，支持 Windows 与 macOS。使用 [Pion](https://github.com/AFK-surf/pion) 与 [Invar](https://github.com/AFK-surf/invar) 编写：界面与核心逻辑只写一份放在 `src/`，系统相关能力封装在 `native/` 下的薄原生层中（零本地框架补丁）。
 
@@ -25,7 +25,7 @@
 
 需要 Windows 10（2004 及以上）或 Windows 11，x64。
 
-- **单文件自安装**：前往 [pin-shot.pages.dev](https://pin-shot.pages.dev)（或 [Releases](https://github.com/motion-space/pinshot/releases/latest)）下载 `pinshot.exe`。在「下载」文件夹直接双击即自动安装到 `%LOCALAPPDATA%\Programs\PinShot`（无需管理员权限），自动添加开始菜单入口与「设置 › 应用」卸载项并立即启动。
+- **单文件自安装**：前往 [pin-shot.pages.dev](https://pin-shot.pages.dev)（或 [Releases](https://github.com/AFK-surf/pinshot/releases/latest)）下载 `pinshot.exe`。在「下载」文件夹直接双击即自动安装到 `%LOCALAPPDATA%\Programs\PinShot`（无需管理员权限），自动添加开始菜单入口与「设置 › 应用」卸载项并立即启动。
 - **绿色便携运行**：将 `pinshot.exe` 放到任意自定义目录（或带 `--portable` 参数）即可原地运行，不写入系统安装项。
 
 > 程序目前未做商业代码签名，首次运行若触发 Windows SmartScreen 提示「Windows 已保护你的电脑」，点击**更多信息 › 仍要运行**即可。

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PinShot — 截图 · 标注 · 贴图 · 长截图 · 原位 OCR · 区域录屏</title>
-<meta name="description" content="PinShot: lightweight native screenshot, markup, pin, scrolling capture, Live Text offline OCR, and hardware-accelerated H.265/AV1/H.264/GIF screen recording up to 120fps for Windows and macOS. Free and open source (MIT).">
+<title>PinShot — 截图 · 标注 · 贴图 · 长截图 · 原位 OCR 与翻译 · 区域录屏</title>
+<meta name="description" content="PinShot: lightweight native screenshot, markup, pin, scrolling capture, Live Text offline OCR &amp; in-place translation, and hardware-accelerated H.265/AV1/H.264/GIF screen recording up to 120fps for Windows and macOS. Free and open source (MIT).">
 <link rel="icon" href="/favicon.ico">
 <style>
   :root {
@@ -311,9 +311,9 @@
 <body>
 <div class="wrap">
   <nav class="topbar">
-    <a href="https://github.com/motion-space/pinshot/releases"><span data-l="zh">更新日志</span><span data-l="en">Releases</span></a>
+    <a href="https://github.com/AFK-surf/pinshot/releases"><span data-l="zh">更新日志</span><span data-l="en">Releases</span></a>
     <a href="/support"><span data-l="zh">赞助</span><span data-l="en">Sponsor</span></a>
-    <a href="https://github.com/motion-space/pinshot">GitHub</a>
+    <a href="https://github.com/AFK-surf/pinshot">GitHub</a>
     <button class="lang-btn" id="lang" type="button"><span data-l="zh">EN</span><span data-l="en">中文</span></button>
   </nav>
 
@@ -342,8 +342,8 @@
       <h1>PinShot</h1>
     </div>
     <p class="subtitle">
-      <span data-l="zh">双端原生轻量截屏工具：截图、标注、贴图、双向长截图、原位 OCR 与区域录屏</span>
-      <span data-l="en">Native lightweight capture for Windows &amp; macOS: screenshot, markup, pin, scrolling shot, Live Text OCR &amp; recording</span>
+      <span data-l="zh">双端原生轻量截屏工具：截图、标注、贴图、双向长截图、原位 OCR 与翻译、区域录屏</span>
+      <span data-l="en">Native lightweight capture for Windows &amp; macOS: screenshot, markup, pin, scrolling shot, Live Text OCR &amp; translation, and recording</span>
     </p>
 
     <div class="actions">
@@ -353,21 +353,31 @@
           <path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3 13.5h10"/>
         </svg>
         <span data-l="zh">下载 Windows 版</span><span data-l="en">Download for Windows</span>
-        <span class="meta"><span class="ver">1.0.41</span> · <span class="size-exe">8.6 MB</span></span>
+        <span class="meta"><span class="ver">1.0.41</span> · <span class="size-exe">7.1 MB</span></span>
       </a>
       <a class="btn btn-secondary" id="dl-mac" href="/dl/PinShot-mac.dmg">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3 13.5h10"/>
         </svg>
         <span data-l="zh">下载 macOS 版</span><span data-l="en">Download for macOS</span>
-        <span class="meta"><span data-l="zh" class="sans-in-meta">Apple 芯片</span><span data-l="en">Apple silicon</span> · <span class="size-mac">3.2 MB</span></span>
+        <span class="meta"><span data-l="zh" class="sans-in-meta">Apple 芯片</span><span data-l="en">Apple silicon</span> · <span class="size-mac">4.0 MB</span></span>
+      </a>
+      <a class="btn btn-secondary" id="dl-store" href="https://apps.microsoft.com/detail/9PG140MHXTBM" target="_blank" rel="noopener">
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+          <rect x="2" y="2" width="5.5" height="5.5" rx="1"/>
+          <rect x="8.5" y="2" width="5.5" height="5.5" rx="1"/>
+          <rect x="2" y="8.5" width="5.5" height="5.5" rx="1"/>
+          <rect x="8.5" y="8.5" width="5.5" height="5.5" rx="1"/>
+        </svg>
+        <span>Microsoft Store</span>
+        <span class="meta"><span data-l="zh" class="sans-in-meta">微软商店</span><span data-l="en">Windows 10/11</span></span>
       </a>
     </div>
 
-    <p class="fine" data-l="zh">免费、开源 (MIT)。Windows 单文件版从下载目录双击即自动安装（免管理员、带开始菜单与系统卸载项），放其他目录或加 <code>--portable</code> 可绿色运行；若 Windows 提示「已保护你的电脑」，点「更多信息 › 仍要运行」。</p>
-    <p class="fine" data-l="en">Free &amp; open source (MIT). Single Windows exe — double-click from Downloads to self-install per-user (Start Menu + Settings › Apps uninstall), or run from any folder / with <code>--portable</code>. If SmartScreen warns, choose More info › Run anyway.</p>
-    <p class="fine" data-l="zh">Mac 版已签名并经 Apple 公证，可直接打开并自动更新；首次截图时在「屏幕与系统音频录制」中允许 PinShot。Windows 与 macOS 均已原生支持截图、贴图、长截图、离线 OCR 与区域录屏。</p>
-    <p class="fine" data-l="en">The macOS build is signed and notarized by Apple: it opens directly and updates itself. Grant Screen &amp; System Audio Recording on the first capture. Capture, pins, scrolling shot, offline OCR, and recording are native on both Windows and macOS.</p>
+    <p class="fine" data-l="zh">免费、开源 (MIT)。Windows 单文件版从下载目录双击即自动安装（免管理员、带开始菜单与系统卸载项），放其他目录或加 <code>--portable</code> 可绿色运行，也可从 Microsoft Store 安装；若直装版触发「已保护你的电脑」，点「更多信息 › 仍要运行」。</p>
+    <p class="fine" data-l="en">Free &amp; open source (MIT). Single Windows exe — double-click from Downloads to self-install per-user (Start Menu + Settings › Apps uninstall), run with <code>--portable</code>, or install from Microsoft Store. If SmartScreen warns on the direct download, choose More info › Run anyway.</p>
+    <p class="fine" data-l="zh">Mac 版已签名并经 Apple 公证，可直接打开并自动更新；首次截图时在「屏幕与系统音频录制」中允许 PinShot。Windows 与 macOS 均已原生支持截图、贴图、长截图、离线 OCR 与覆盖翻译、区域录屏。</p>
+    <p class="fine" data-l="en">The macOS build is signed and notarized by Apple: it opens directly and updates itself. Grant Screen &amp; System Audio Recording on the first capture. Capture, pins, scrolling shot, offline OCR &amp; translation, and recording are native on both Windows and macOS.</p>
   </header>
 
   <div class="scene-bar">
@@ -383,7 +393,7 @@
         <span data-l="zh">双向长截图</span><span data-l="en">Scrolling Shot</span>
       </button>
       <button class="scene-tab" role="tab" aria-selected="false" data-scene="ocr" type="button">
-        <span data-l="zh">原位 OCR &amp; 美化</span><span data-l="en">Live Text &amp; Beautify</span>
+        <span data-l="zh">OCR 翻译 &amp; 美化</span><span data-l="en">OCR, Translate &amp; Beautify</span>
       </button>
     </div>
   </div>
@@ -981,39 +991,45 @@
               <line x1="300" y1="107" x2="300" y2="130" stroke="#1472e0" stroke-width="1.8" stroke-linecap="round"/>
 
               <g font-size="12" fill="#111214">
-                <text x="20" y="63" class="t-mono">POST /v1/releases/pinshot-1.0.23</text>
+                <text x="20" y="63" class="t-mono">POST /v1/releases/pinshot-1.0.41</text>
                 <text x="20" y="93" class="t-mono" font-weight="500">Codec: HEVC / AV1 · 120fps Hardware NV12</text>
                 <text x="20" y="123" class="t-mono" font-weight="500">OCR: Windows OCR / macOS Vision</text>
                 <text x="20" y="153" class="t-mono" fill="#686b72">Signature: ECDSA P-256 Verified OK</text>
-                <text x="20" y="183" fill="#686b72" data-l="zh">本地离线识别 · 图片绝不上传云端</text>
-                <text x="20" y="183" fill="#686b72" data-l="en">100% on-device · Images never leave your PC</text>
+                <text x="20" y="183" fill="#686b72" data-l="zh">本地离线识别 · 按需切换「译文」原位覆盖</text>
+                <text x="20" y="183" fill="#686b72" data-l="en">On-device OCR · Toggle Translated to overlay</text>
               </g>
             </g>
 
-            <!-- Compact whisper-quiet floating Live Text capsule anchored at bottom-right (matches app/ocr.mbt) -->
-            <g data-l="zh" transform="translate(292, 308)" filter="url(#pill-shadow)">
-              <rect width="180" height="32" rx="10" fill="#16181d" fill-opacity="0.94" stroke="#ffffff" stroke-opacity="0.16"/>
-              <rect x="5" y="5" width="84" height="22" rx="6.5" fill="#1472e0"/>
-              <text x="47" y="20" text-anchor="middle" font-size="11.5" font-weight="600" fill="#ffffff">复制选中</text>
-              <text x="118" y="20" text-anchor="middle" font-size="11.5" font-weight="500" fill="#c8cdd8">全选</text>
-              <path d="M156 11.5l9 9M165 11.5l-9 9" stroke="#9fa7b5" stroke-width="1.5" stroke-linecap="round"/>
+            <!-- Compact floating Live Text + Translate capsule anchored at bottom-right -->
+            <g data-l="zh" transform="translate(214, 308)" filter="url(#pill-shadow)">
+              <rect width="258" height="32" rx="10" fill="#16181d" fill-opacity="0.94" stroke="#ffffff" stroke-opacity="0.16"/>
+              <rect x="5" y="5" width="46" height="22" rx="6.5" fill="#1472e0"/>
+              <text x="28" y="20" text-anchor="middle" font-size="11.5" font-weight="600" fill="#ffffff">原文</text>
+              <text x="72" y="20" text-anchor="middle" font-size="11.5" font-weight="500" fill="#c8cdd8">译文</text>
+              <line x1="95" y1="8" x2="95" y2="24" stroke="#ffffff" stroke-opacity="0.14"/>
+              <text x="132" y="20" text-anchor="middle" font-size="11.5" font-weight="500" fill="#e6e8ec">复制选中</text>
+              <text x="190" y="20" text-anchor="middle" font-size="11.5" font-weight="500" fill="#c8cdd8">贴到屏幕</text>
+              <path d="M234 11.5l9 9M243 11.5l-9 9" stroke="#9fa7b5" stroke-width="1.5" stroke-linecap="round"/>
             </g>
-            <g data-l="en" transform="translate(256, 308)" filter="url(#pill-shadow)">
-              <rect width="216" height="32" rx="10" fill="#16181d" fill-opacity="0.94" stroke="#ffffff" stroke-opacity="0.16"/>
-              <rect x="5" y="5" width="106" height="22" rx="6.5" fill="#1472e0"/>
-              <text x="58" y="20" text-anchor="middle" font-size="11.5" font-weight="600" fill="#ffffff">Copy selection</text>
-              <text x="148" y="20" text-anchor="middle" font-size="11.5" font-weight="500" fill="#c8cdd8">Select all</text>
-              <path d="M192 11.5l9 9M201 11.5l-9 9" stroke="#9fa7b5" stroke-width="1.5" stroke-linecap="round"/>
+            <g data-l="en" transform="translate(180, 308)" filter="url(#pill-shadow)">
+              <rect width="292" height="32" rx="10" fill="#16181d" fill-opacity="0.94" stroke="#ffffff" stroke-opacity="0.16"/>
+              <rect x="5" y="5" width="60" height="22" rx="6.5" fill="#1472e0"/>
+              <text x="35" y="20" text-anchor="middle" font-size="11" font-weight="600" fill="#ffffff">Original</text>
+              <text x="98" y="20" text-anchor="middle" font-size="11" font-weight="500" fill="#c8cdd8">Translated</text>
+              <line x1="134" y1="8" x2="134" y2="24" stroke="#ffffff" stroke-opacity="0.14"/>
+              <text x="176" y="20" text-anchor="middle" font-size="11" font-weight="500" fill="#e6e8ec">Copy text</text>
+              <text x="234" y="20" text-anchor="middle" font-size="11" font-weight="500" fill="#c8cdd8">Pin</text>
+              <path d="M266 11.5l9 9M275 11.5l-9 9" stroke="#9fa7b5" stroke-width="1.5" stroke-linecap="round"/>
             </g>
           </g>
 
           <!-- Subtle gesture strip under the Live Text pin (balances the Beautify swatch strip on right) -->
-          <g transform="translate(72, 372)" filter="url(#pill-shadow)">
-            <rect width="340" height="40" rx="14" fill="#1e1f23" stroke="#ffffff" stroke-opacity="0.12"/>
+          <g transform="translate(32, 372)" filter="url(#pill-shadow)">
+            <rect width="420" height="40" rx="14" fill="#1e1f23" stroke="#ffffff" stroke-opacity="0.12"/>
             <rect x="12" y="10" width="54" height="20" rx="6" fill="#ffffff" fill-opacity="0.12"/>
             <text x="39" y="24" text-anchor="middle" class="t-mono" font-size="10.5" font-weight="600" fill="#eceef2">Ctrl+O</text>
-            <text x="78" y="24" font-size="11.5" fill="#d0d4dc" data-l="zh">拖选划词 · 双击选词 · 三击选行 · Ctrl+A/C</text>
-            <text x="78" y="24" font-size="11.5" fill="#d0d4dc" data-l="en">Drag select · 2x word · 3x line · Ctrl+A/C</text>
+            <text x="78" y="24" font-size="11.5" fill="#d0d4dc" data-l="zh">截图/贴图直接取字 · 原位译文覆盖 · Ctrl+3 恢复贴图</text>
+            <text x="78" y="24" font-size="11.5" fill="#d0d4dc" data-l="en">Capture/pin OCR · In-place translate · Ctrl+3 reopen pin</text>
           </g>
         </g>
 
@@ -1064,7 +1080,7 @@
     <div class="spec">
       <div class="spec-k">0 MB Idle Overhead</div>
       <p class="spec-t"><span data-l="zh">按需加载，不用零开销</span><span data-l="en">Zero idle overhead</span></p>
-      <p class="spec-d"><span data-l="zh">录屏、长截图与原位 Live Text OCR 均按需启动、用完即释放显存与线程，可选低显存模式。</span><span data-l="en">Recording, scrolling capture, and Live Text OCR allocate only while active and trim GPU pools immediately on close.</span></p>
+      <p class="spec-d"><span data-l="zh">录屏、长截图与原位 OCR 均按需启动、用完即释放显存与线程；关闭的贴图可用 Ctrl+3 原位恢复（最近 50 张），可选低显存模式。</span><span data-l="en">Recording, scrolling capture, and Live Text OCR allocate only while active and trim GPU pools on close; reopen closed pins with Ctrl+3.</span></p>
     </div>
     <div class="spec">
       <div class="spec-k">120fps · AV1 / HEVC / GIF</div>
@@ -1072,15 +1088,15 @@
       <p class="spec-d"><span data-l="zh">支持系统内录与按键/点击浮层；录后横向 Studio HUD 一键切 H.265/AV1/H.264/GIF、画质与比例缩放，同参数秒级复用。</span><span data-l="en">System audio &amp; click/keycap HUD; post-recording Studio HUD switches H.265/AV1/H.264/GIF, quality &amp; scale with instant preset reuse.</span></p>
     </div>
     <div class="spec">
-      <div class="spec-k">Live Text · MIT</div>
-      <p class="spec-t"><span data-l="zh">纯本地运行，开源透明</span><span data-l="en">Private &amp; open source</span></p>
-      <p class="spec-d"><span data-l="zh">无账号、无云端、无遥测；贴图原位离线选字（Windows OCR / Apple Vision），Windows 支持 ECDSA 签名自动更新。</span><span data-l="en">No accounts, cloud, or telemetry. On-device Live Text (Windows OCR / Apple Vision) and ECDSA-signed Windows updates.</span></p>
+      <div class="spec-k">Live Text · Translate · MIT</div>
+      <p class="spec-t"><span data-l="zh">纯本地取字，按需原位翻译</span><span data-l="en">Private OCR, on-demand translate</span></p>
+      <p class="spec-d"><span data-l="zh">无账号、无遥测；截图或贴图内 Ctrl+O 离线取字，切到「译文」才按需翻译并覆盖原段落；Windows 与 macOS 均支持签名自动更新。</span><span data-l="en">No accounts or telemetry. Ctrl+O reads text offline in capture or pin; translate in-place only on switch. Signed auto-updates on Windows &amp; macOS.</span></p>
     </div>
   </section>
 
   <footer>
     <span>© 2026 PinShot · MIT</span>
-    <span><a href="https://github.com/motion-space/pinshot/releases"><span data-l="zh">更新日志</span><span data-l="en">Releases</span></a> · <a href="/support"><span data-l="zh">赞助</span><span data-l="en">Sponsor</span></a> · <a href="https://github.com/motion-space/pinshot">GitHub</a></span>
+    <span><a href="https://github.com/AFK-surf/pinshot/releases"><span data-l="zh">更新日志</span><span data-l="en">Releases</span></a> · <a href="/support"><span data-l="zh">赞助</span><span data-l="en">Sponsor</span></a> · <a href="https://github.com/AFK-surf/pinshot">GitHub</a></span>
   </footer>
 </div>
 
