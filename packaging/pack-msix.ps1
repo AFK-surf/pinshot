@@ -4,6 +4,7 @@ param(
   [string]$Publisher = "CN=0A62AE73-FF5C-4B40-9E2B-F24486072C86",
   [string]$PublisherDisplayName = "pengx17",
   [string]$Version = "1.0.40.0",
+  [string]$Exe = "",
   [string]$Out = ""
 )
 # Makes PinShot's MSIX for the Microsoft Store: out\Release\pinshot.exe (scripts\build.ps1) as it is (one file, nothing
@@ -11,13 +12,14 @@ param(
 # signs what it is given; a local test signs it with signtool and a certificate whose subject is $Publisher.
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path "$PSScriptRoot\..").Path
+if (-not $Exe) { $Exe = "$repo\out\Release\pinshot.exe" }
 if (-not $Out) { $Out = "$repo\out\msix" }
 $Out = [IO.Path]::GetFullPath($Out)
 $stage = Join-Path $Out 'stage'
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force "$stage\Assets" | Out-Null
 
-Copy-Item "$repo\out\Release\pinshot.exe" $stage
+Copy-Item -LiteralPath $Exe (Join-Path $stage 'pinshot.exe')
 $git = (git -C $repo rev-parse --short HEAD).Trim()
 Set-Content -Path "$stage\build.txt" -Value "$Version $git" -Encoding ascii
 
