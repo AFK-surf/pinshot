@@ -2910,15 +2910,15 @@ static DWORD export_work(const ExportJob &job) {
 
     static const double kBppHevc[4] = {0.075, 0.048, 0.024, 0.011};
     static const double kBppH264[4] = {0.115, 0.072, 0.038, 0.018};
-    static const double kBppAv1[4]  = {0.060, 0.038, 0.025, 0.016};
-    static const int kQualAv1[4]    = {85, 70, 55, 35};
-    static const int kNvencCqAv1[4] = {30, 34, 38, 42};
+    static const double kBppAv1[4]  = {0.062, 0.038, 0.023, 0.011};
+    static const int kQualAv1[4]    = {88, 72, 56, 30};
+    static const int kNvencCqAv1[4] = {28, 34, 41, 50};
     static const double kLoHevc[4]  = {900000.0, 550000.0, 280000.0, 150000.0};
     static const double kHiHevc[4]  = {16000000.0, 8000000.0, 3500000.0, 1500000.0};
     static const double kLoH264[4]  = {1300000.0, 800000.0, 420000.0, 220000.0};
     static const double kHiH264[4]  = {24000000.0, 12000000.0, 5200000.0, 2200000.0};
-    static const double kLoAv1[4]   = {700000.0, 450000.0, 300000.0, 200000.0};
-    static const double kHiAv1[4]   = {16000000.0, 9000000.0, 5000000.0, 2800000.0};
+    static const double kLoAv1[4]   = {650000.0, 400000.0, 240000.0, 120000.0};
+    static const double kHiAv1[4]   = {15000000.0, 8000000.0, 4200000.0, 1800000.0};
     int qi = quality < 0 ? 2 : (quality > 3 ? 3 : quality);
     double ef = Mp4Encoder::eff_fps(src_fps);
     double hi_mul = src_fps > 60 ? 1.5 : 1.0;
