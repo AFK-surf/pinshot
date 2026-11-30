@@ -40,6 +40,7 @@
 extern "C" {
 #include "moonbit.h"
 }
+#include "nvenc_av1_win.h"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -1386,10 +1387,10 @@ struct Mp4Encoder {
     if (codec_mode == 3 && custom_bps_av1 > 0) return custom_bps_av1;
     if (codec_mode == 0 && custom_bps_hevc > 0) return custom_bps_hevc;
     if (codec_mode == 1 && custom_bps_h264 > 0) return custom_bps_h264;
-    double bpp = codec_mode == 3 ? 0.060 : (codec_mode == 0 ? 0.075 : 0.115);
+    double bpp = codec_mode == 3 ? 0.060 : (codec_mode == 0 ? 0.110 : 0.150);
     double raw = (double)out_w * (double)out_h * eff_fps(fps) * bpp;
-    double lo = codec_mode == 3 ? 700000.0 : (codec_mode == 0 ? 1000000.0 : 1400000.0);
-    double hi = codec_mode == 3 ? 16000000.0 : (codec_mode == 0 ? 18000000.0 : 26000000.0);
+    double lo = codec_mode == 3 ? 700000.0 : (codec_mode == 0 ? 1200000.0 : 1600000.0);
+    double hi = codec_mode == 3 ? 16000000.0 : (codec_mode == 0 ? 28000000.0 : 36000000.0);
     if (fps > 60) hi *= 1.5;
     if (raw < lo) raw = lo;
     if (raw > hi) raw = hi;
@@ -1499,9 +1500,9 @@ struct Mp4Encoder {
     set_sdr_color(in_mt.Get());
 
     UINT32 bps = pick_bitrate(codec_mode);
-    UINT32 max_bps = (UINT32)std::min<uint64_t>((uint64_t)bps * (export_mode ? 125ULL : 140ULL) / 100ULL, 40000000ULL);
+    UINT32 max_bps = (UINT32)std::min<uint64_t>((uint64_t)bps * (export_mode ? 125ULL : 160ULL) / 100ULL, 50000000ULL);
     UINT32 gop = (UINT32)(fps * (gop_secs > 0 ? gop_secs : 2));
-    UINT32 qvs = export_mode ? (codec_mode == 3 ? 75 : 35) : 25;
+    UINT32 qvs = export_mode ? (codec_mode == 3 ? 75 : 40) : 40;
     ComPtr<IMFAttributes> enc_params;
     if (SUCCEEDED(MFCreateAttributes(&enc_params, 8))) {
       enc_params->SetUINT32(CODECAPI_AVEncMPVGOPSize, gop);
@@ -1600,7 +1601,8 @@ struct Mp4Encoder {
     desc.OutputFrameRate = {(UINT)fps, 1};
     desc.OutputWidth = (UINT)out_w;
     desc.OutputHeight = (UINT)out_h;
-    desc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+    desc.Usage = (export_mode && (in_w != out_w || in_h != out_h)) ? D3D11_VIDEO_USAGE_OPTIMAL_QUALITY
+                                                                   : D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
     if (FAILED(vdev->CreateVideoProcessorEnumerator(&desc, &vpenum))) return false;
     if (FAILED(vdev->CreateVideoProcessor(vpenum.Get(), 0, &vp))) return false;
 
@@ -2906,13 +2908,11 @@ static DWORD export_work(const ExportJob &job) {
       }
     }
 
-    Mp4Encoder enc;
-    enc.gop_secs = 5;
-    enc.export_mode = true;
     static const double kBppHevc[4] = {0.075, 0.048, 0.024, 0.011};
     static const double kBppH264[4] = {0.115, 0.072, 0.038, 0.018};
     static const double kBppAv1[4]  = {0.060, 0.038, 0.025, 0.016};
     static const int kQualAv1[4]    = {85, 70, 55, 35};
+    static const int kNvencCqAv1[4] = {28, 34, 38, 44};
     static const double kLoHevc[4]  = {900000.0, 550000.0, 280000.0, 150000.0};
     static const double kHiHevc[4]  = {16000000.0, 8000000.0, 3500000.0, 1500000.0};
     static const double kLoH264[4]  = {1300000.0, 800000.0, 420000.0, 220000.0};
@@ -2925,19 +2925,34 @@ static DWORD export_work(const ExportJob &job) {
     double r_hevc = (double)out_w * out_h * ef * kBppHevc[qi];
     double r_h264 = (double)out_w * out_h * ef * kBppH264[qi];
     double r_av1  = (double)out_w * out_h * ef * kBppAv1[qi];
-    enc.custom_bps_hevc = (UINT32)(r_hevc < kLoHevc[qi] ? kLoHevc[qi] : (r_hevc > kHiHevc[qi] * hi_mul ? kHiHevc[qi] * hi_mul : r_hevc));
-    enc.custom_bps_h264 = (UINT32)(r_h264 < kLoH264[qi] ? kLoH264[qi] : (r_h264 > kHiH264[qi] * hi_mul ? kHiH264[qi] * hi_mul : r_h264));
-    enc.custom_bps_av1  = (UINT32)(r_av1  < kLoAv1[qi]  ? kLoAv1[qi]  : (r_av1  > kHiAv1[qi]  * hi_mul ? kHiAv1[qi]  * hi_mul : r_av1));
-    enc.custom_quality_av1 = kQualAv1[qi];
 
-    if (!enc.open(gpu_dec ? dev.Get() : NULL, gpu_dec ? mgr.Get() : NULL, dst, out_w, out_h, src_fps, has_src_audio,
-                  NULL, fmt)) {
-      reader.Reset();
-      InterlockedExchange(&R.exporting, 0);
-      if (SUCCEEDED(co)) CoUninitialize();
-      rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "无法启动压缩编码");
-      return 0;
+    NvEncAv1Exporter nvenc;
+    const char *no_nvenc = getenv("PINSHOT_NO_NVENC");
+    bool use_nvenc = (fmt == 3 && gpu_dec && (!no_nvenc || !no_nvenc[0] || strcmp(no_nvenc, "0") == 0)) &&
+                     nvenc.open(dev.Get(), ctx.Get(), dst, src_w, src_h, out_w, out_h, src_fps, kNvencCqAv1[qi],
+                                has_src_audio);
+
+    Mp4Encoder enc;
+    if (!use_nvenc) {
+      enc.gop_secs = 5;
+      enc.export_mode = true;
+      enc.custom_bps_hevc = (UINT32)(r_hevc < kLoHevc[qi] ? kLoHevc[qi] : (r_hevc > kHiHevc[qi] * hi_mul ? kHiHevc[qi] * hi_mul : r_hevc));
+      enc.custom_bps_h264 = (UINT32)(r_h264 < kLoH264[qi] ? kLoH264[qi] : (r_h264 > kHiH264[qi] * hi_mul ? kHiH264[qi] * hi_mul : r_h264));
+      enc.custom_bps_av1  = (UINT32)(r_av1  < kLoAv1[qi]  ? kLoAv1[qi]  : (r_av1  > kHiAv1[qi]  * hi_mul ? kHiAv1[qi]  * hi_mul : r_av1));
+      enc.custom_quality_av1 = kQualAv1[qi];
+
+      if (!enc.open(gpu_dec ? dev.Get() : NULL, gpu_dec ? mgr.Get() : NULL, dst, out_w, out_h, src_fps, has_src_audio,
+                    NULL, fmt)) {
+        reader.Reset();
+        InterlockedExchange(&R.exporting, 0);
+        if (SUCCEEDED(co)) CoUninitialize();
+        rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "无法启动压缩编码");
+        return 0;
+      }
     }
+
+    bool enc_has_audio = use_nvenc ? nvenc.has_audio() : enc.has_audio;
+    std::string enc_codec = use_nvenc ? std::string(nvenc.codec_name()) : enc.codec_name;
 
     int last_pct = -1;
     LONGLONG total_hns = total_ms * 10000LL;
@@ -2946,7 +2961,7 @@ static DWORD export_work(const ExportJob &job) {
     UINT single_w = 0, single_h = 0;
 
     bool video_done = false;
-    bool audio_done = !(has_src_audio && enc.has_audio);
+    bool audio_done = !(has_src_audio && enc_has_audio);
     uint8_t stream_kind[8] = {0};
 
     while (!(video_done && audio_done) && !export_called_off(job)) {
@@ -2978,7 +2993,17 @@ static DWORD export_work(const ExportJob &job) {
         sample->GetSampleDuration(&dur);
         if (dur <= 0) dur = 10000000LL / src_fps;
 
-        if (gpu_dec && enc.gpu_path) {
+        if (use_nvenc) {
+          ComPtr<IMFMediaBuffer> buf;
+          ComPtr<IMFDXGIBuffer> dxgi_buf;
+          ComPtr<ID3D11Texture2D> dtex;
+          UINT sub = 0;
+          if (SUCCEEDED(sample->GetBufferByIndex(0, &buf)) && SUCCEEDED(buf.As(&dxgi_buf)) &&
+              SUCCEEDED(dxgi_buf->GetResource(IID_PPV_ARGS(&dtex)))) {
+            dxgi_buf->GetSubresourceIndex(&sub);
+            nvenc.write_nv12(ctx.Get(), dtex.Get(), sub, src_w, src_h, ts, dur);
+          }
+        } else if (gpu_dec && enc.gpu_path) {
           ComPtr<IMFMediaBuffer> buf;
           ComPtr<IMFDXGIBuffer> dxgi_buf;
           ComPtr<ID3D11Texture2D> dtex;
@@ -3069,18 +3094,17 @@ static DWORD export_work(const ExportJob &job) {
         if (pct < 0) pct = 0;
         if (pct - last_pct >= 5) {
           last_pct = pct;
-          rec_post("exporting", total_ms, 0, 0, orig_bytes, pct, enc.has_audio ? 1 : 0, enc.codec_name.c_str(), dst, "");
+          rec_post("exporting", total_ms, 0, 0, orig_bytes, pct, enc_has_audio ? 1 : 0, enc_codec.c_str(), dst, "");
         }
-      } else if (enc.has_audio) {
-        enc.write_audio_sample(sample.Get());
+      } else if (enc_has_audio) {
+        if (use_nvenc) nvenc.write_audio_sample(sample.Get());
+        else enc.write_audio_sample(sample.Get());
       }
     }
     single_nv12.Reset();
 
     bool cancelled = export_called_off(job);
-    std::string cname = enc.codec_name;
-    bool out_audio = enc.has_audio;
-    uint64_t out_bytes = enc.finish(cancelled);
+    uint64_t out_bytes = use_nvenc ? nvenc.finish(cancelled) : enc.finish(cancelled);
     reader.Reset();
     mgr.Reset();
     if (ctx) {
@@ -3103,7 +3127,7 @@ static DWORD export_work(const ExportJob &job) {
     }
     if (out_bytes > 0) {
       copy_file_to_clipboard(dst);
-      rec_post("exported", total_ms, 0, out_bytes, orig_bytes, 100, out_audio ? 1 : 0, cname.c_str(), dst, "");
+      rec_post("exported", total_ms, 0, out_bytes, orig_bytes, 100, enc_has_audio ? 1 : 0, enc_codec.c_str(), dst, "");
     } else {
       rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "压缩编码失败");
     }
