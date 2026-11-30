@@ -1338,6 +1338,7 @@ struct Mp4Encoder {
   std::string codec_name;
   int out_w = 0, out_h = 0, fps = 30;
   UINT32 custom_bps_hevc = 0, custom_bps_h264 = 0, custom_bps_av1 = 0;
+  int custom_quality_av1 = 0;
   std::wstring out_path;
 
   ComPtr<IMFDXGIDeviceManager> dev_mgr;
@@ -1385,10 +1386,10 @@ struct Mp4Encoder {
     if (codec_mode == 3 && custom_bps_av1 > 0) return custom_bps_av1;
     if (codec_mode == 0 && custom_bps_hevc > 0) return custom_bps_hevc;
     if (codec_mode == 1 && custom_bps_h264 > 0) return custom_bps_h264;
-    double bpp = codec_mode == 3 ? 0.056 : (codec_mode == 0 ? 0.075 : 0.115);
+    double bpp = codec_mode == 3 ? 0.060 : (codec_mode == 0 ? 0.075 : 0.115);
     double raw = (double)out_w * (double)out_h * eff_fps(fps) * bpp;
-    double lo = codec_mode == 3 ? 650000.0 : (codec_mode == 0 ? 1000000.0 : 1400000.0);
-    double hi = codec_mode == 3 ? 12000000.0 : (codec_mode == 0 ? 18000000.0 : 26000000.0);
+    double lo = codec_mode == 3 ? 700000.0 : (codec_mode == 0 ? 1000000.0 : 1400000.0);
+    double hi = codec_mode == 3 ? 16000000.0 : (codec_mode == 0 ? 18000000.0 : 26000000.0);
     if (fps > 60) hi *= 1.5;
     if (raw < lo) raw = lo;
     if (raw > hi) raw = hi;
@@ -1462,12 +1463,15 @@ struct Mp4Encoder {
       return false;
     }
 
+    // NVIDIA AV1 PeakConstrainedVBR starves short clips during scrolls (min PSNR dips to ~23-25 dB);
+    // Quality mode keeps frame quality flat while shrinking static desktop frames naturally.
+    bool av1_cq = (codec_mode == 3 && export_mode && custom_quality_av1 > 0);
     ComPtr<IMFMediaType> out_mt;
     if (FAILED(MFCreateMediaType(&out_mt))) return false;
     out_mt->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
     out_mt->SetGUID(MF_MT_SUBTYPE,
                     codec_mode == 3 ? PS_MFVideoFormat_AV1 : (codec_mode == 0 ? MFVideoFormat_HEVC : MFVideoFormat_H264));
-    out_mt->SetUINT32(MF_MT_AVG_BITRATE, pick_bitrate(codec_mode));
+    if (!av1_cq) out_mt->SetUINT32(MF_MT_AVG_BITRATE, pick_bitrate(codec_mode));
     out_mt->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
     MFSetAttributeSize(out_mt.Get(), MF_MT_FRAME_SIZE, (UINT32)out_w, (UINT32)out_h);
     MFSetAttributeRatio(out_mt.Get(), MF_MT_FRAME_RATE, (UINT32)fps, 1);
@@ -1497,21 +1501,27 @@ struct Mp4Encoder {
     UINT32 bps = pick_bitrate(codec_mode);
     UINT32 max_bps = (UINT32)std::min<uint64_t>((uint64_t)bps * (export_mode ? 125ULL : 140ULL) / 100ULL, 40000000ULL);
     UINT32 gop = (UINT32)(fps * (gop_secs > 0 ? gop_secs : 2));
-    UINT32 qvs = export_mode ? (codec_mode == 3 ? 20 : 35) : 25;
+    UINT32 qvs = export_mode ? (codec_mode == 3 ? 75 : 35) : 25;
     ComPtr<IMFAttributes> enc_params;
     if (SUCCEEDED(MFCreateAttributes(&enc_params, 8))) {
-      enc_params->SetUINT32(CODECAPI_AVEncCommonMeanBitRate, bps);
       enc_params->SetUINT32(CODECAPI_AVEncMPVGOPSize, gop);
       enc_params->SetUINT32(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-      enc_params->SetUINT32(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_PeakConstrainedVBR);
-      enc_params->SetUINT32(CODECAPI_AVEncCommonMaxBitRate, max_bps);
-      enc_params->SetUINT32(CODECAPI_AVEncCommonBufferSize, max_bps);
       enc_params->SetUINT32(CODECAPI_AVEncCommonQualityVsSpeed, qvs);
-      // NVIDIA AV1 MFT pads static frames up to target bitrate unless a MinQP floor is set (ScreenReplay RTX 5080
-      // calibration: MinQP=14 shrinks 30s still desktop from ~15 MB to ~2.2 MB at 51 dB with dynamic scenes unchanged).
-      if (codec_mode == 3) enc_params->SetUINT32(CODECAPI_AVEncVideoMinQP, 14);
+      if (av1_cq) {
+        enc_params->SetUINT32(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality);
+        enc_params->SetUINT32(CODECAPI_AVEncCommonQuality, (UINT32)custom_quality_av1);
+      } else {
+        enc_params->SetUINT32(CODECAPI_AVEncCommonMeanBitRate, bps);
+        enc_params->SetUINT32(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_PeakConstrainedVBR);
+        enc_params->SetUINT32(CODECAPI_AVEncCommonMaxBitRate, max_bps);
+        enc_params->SetUINT32(CODECAPI_AVEncCommonBufferSize, max_bps);
+        // NVIDIA AV1 MFT pads static frames up to target bitrate unless a MinQP floor is set (ScreenReplay RTX 5080
+        // calibration: MinQP=14 shrinks 30s still desktop from ~15 MB to ~2.2 MB at 51 dB with dynamic scenes unchanged).
+        if (codec_mode == 3) enc_params->SetUINT32(CODECAPI_AVEncVideoMinQP, 14);
+      }
     }
     if (FAILED(writer->SetInputMediaType(video_stream, in_mt.Get(), enc_params.Get()))) {
+      av1_cq = false;
       ComPtr<IMFAttributes> basic_params;
       if (SUCCEEDED(MFCreateAttributes(&basic_params, 2))) {
         basic_params->SetUINT32(CODECAPI_AVEncMPVGOPSize, gop);
@@ -1526,20 +1536,27 @@ struct Mp4Encoder {
 
     ComPtr<ICodecAPI> codec_api;
     if (SUCCEEDED(writer->GetServiceForStream(video_stream, GUID_NULL, IID_PPV_ARGS(&codec_api)))) {
-      auto set_u32 = [&](const GUID &key, UINT32 val) {
+      auto set_u32 = [&](const GUID &key, UINT32 val) -> HRESULT {
         VARIANT v;
         VariantInit(&v);
         v.vt = VT_UI4;
         v.ulVal = val;
-        codec_api->SetValue(&key, &v);
+        return codec_api->SetValue(&key, &v);
       };
-      set_u32(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_PeakConstrainedVBR);
-      set_u32(CODECAPI_AVEncCommonMeanBitRate, bps);
-      set_u32(CODECAPI_AVEncCommonMaxBitRate, max_bps);
-      set_u32(CODECAPI_AVEncCommonBufferSize, max_bps);
       set_u32(CODECAPI_AVEncMPVGOPSize, gop);
       set_u32(CODECAPI_AVEncCommonQualityVsSpeed, qvs);
-      if (codec_mode == 3) set_u32(CODECAPI_AVEncVideoMinQP, 14);
+      bool cq_ok = false;
+      if (av1_cq) {
+        cq_ok = SUCCEEDED(set_u32(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality)) &&
+                SUCCEEDED(set_u32(CODECAPI_AVEncCommonQuality, (UINT32)custom_quality_av1));
+      }
+      if (!cq_ok) {
+        set_u32(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_PeakConstrainedVBR);
+        set_u32(CODECAPI_AVEncCommonMeanBitRate, bps);
+        set_u32(CODECAPI_AVEncCommonMaxBitRate, max_bps);
+        set_u32(CODECAPI_AVEncCommonBufferSize, max_bps);
+        if (codec_mode == 3) set_u32(CODECAPI_AVEncVideoMinQP, 14);
+      }
     }
 
     if (want_audio) add_aac_stream(passthrough_audio);
@@ -2894,13 +2911,14 @@ static DWORD export_work(const ExportJob &job) {
     enc.export_mode = true;
     static const double kBppHevc[4] = {0.075, 0.048, 0.024, 0.011};
     static const double kBppH264[4] = {0.115, 0.072, 0.038, 0.018};
-    static const double kBppAv1[4]  = {0.056, 0.036, 0.018, 0.0085};
+    static const double kBppAv1[4]  = {0.060, 0.038, 0.025, 0.016};
+    static const int kQualAv1[4]    = {85, 70, 55, 35};
     static const double kLoHevc[4]  = {900000.0, 550000.0, 280000.0, 150000.0};
     static const double kHiHevc[4]  = {16000000.0, 8000000.0, 3500000.0, 1500000.0};
     static const double kLoH264[4]  = {1300000.0, 800000.0, 420000.0, 220000.0};
     static const double kHiH264[4]  = {24000000.0, 12000000.0, 5200000.0, 2200000.0};
-    static const double kLoAv1[4]   = {650000.0, 400000.0, 200000.0, 110000.0};
-    static const double kHiAv1[4]   = {12000000.0, 6000000.0, 2600000.0, 1100000.0};
+    static const double kLoAv1[4]   = {700000.0, 450000.0, 300000.0, 200000.0};
+    static const double kHiAv1[4]   = {16000000.0, 9000000.0, 5000000.0, 2800000.0};
     int qi = quality < 0 ? 2 : (quality > 3 ? 3 : quality);
     double ef = Mp4Encoder::eff_fps(src_fps);
     double hi_mul = src_fps > 60 ? 1.5 : 1.0;
@@ -2910,6 +2928,7 @@ static DWORD export_work(const ExportJob &job) {
     enc.custom_bps_hevc = (UINT32)(r_hevc < kLoHevc[qi] ? kLoHevc[qi] : (r_hevc > kHiHevc[qi] * hi_mul ? kHiHevc[qi] * hi_mul : r_hevc));
     enc.custom_bps_h264 = (UINT32)(r_h264 < kLoH264[qi] ? kLoH264[qi] : (r_h264 > kHiH264[qi] * hi_mul ? kHiH264[qi] * hi_mul : r_h264));
     enc.custom_bps_av1  = (UINT32)(r_av1  < kLoAv1[qi]  ? kLoAv1[qi]  : (r_av1  > kHiAv1[qi]  * hi_mul ? kHiAv1[qi]  * hi_mul : r_av1));
+    enc.custom_quality_av1 = kQualAv1[qi];
 
     if (!enc.open(gpu_dec ? dev.Get() : NULL, gpu_dec ? mgr.Get() : NULL, dst, out_w, out_h, src_fps, has_src_audio,
                   NULL, fmt)) {
