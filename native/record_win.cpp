@@ -40,7 +40,7 @@
 extern "C" {
 #include "moonbit.h"
 }
-#include "nvenc_av1_win.h"
+#include "nvenc_win.h"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -1339,7 +1339,7 @@ struct Mp4Encoder {
   std::string codec_name;
   int out_w = 0, out_h = 0, fps = 30;
   UINT32 custom_bps_hevc = 0, custom_bps_h264 = 0, custom_bps_av1 = 0;
-  int custom_quality_av1 = 0;
+  int custom_quality = 0;
   std::wstring out_path;
 
   ComPtr<IMFDXGIDeviceManager> dev_mgr;
@@ -1464,15 +1464,15 @@ struct Mp4Encoder {
       return false;
     }
 
-    // NVIDIA AV1 PeakConstrainedVBR starves short clips during scrolls (min PSNR dips to ~23-25 dB);
+    // MF PeakConstrainedVBR starves short clips during scrolls (min PSNR dips to ~24-28 dB across AV1/HEVC/H.264);
     // Quality mode keeps frame quality flat while shrinking static desktop frames naturally.
-    bool av1_cq = (codec_mode == 3 && export_mode && custom_quality_av1 > 0);
+    bool export_cq = (export_mode && custom_quality > 0);
     ComPtr<IMFMediaType> out_mt;
     if (FAILED(MFCreateMediaType(&out_mt))) return false;
     out_mt->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
     out_mt->SetGUID(MF_MT_SUBTYPE,
                     codec_mode == 3 ? PS_MFVideoFormat_AV1 : (codec_mode == 0 ? MFVideoFormat_HEVC : MFVideoFormat_H264));
-    if (!av1_cq) out_mt->SetUINT32(MF_MT_AVG_BITRATE, pick_bitrate(codec_mode));
+    if (!export_cq) out_mt->SetUINT32(MF_MT_AVG_BITRATE, pick_bitrate(codec_mode));
     out_mt->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
     MFSetAttributeSize(out_mt.Get(), MF_MT_FRAME_SIZE, (UINT32)out_w, (UINT32)out_h);
     MFSetAttributeRatio(out_mt.Get(), MF_MT_FRAME_RATE, (UINT32)fps, 1);
@@ -1502,15 +1502,15 @@ struct Mp4Encoder {
     UINT32 bps = pick_bitrate(codec_mode);
     UINT32 max_bps = (UINT32)std::min<uint64_t>((uint64_t)bps * (export_mode ? 125ULL : 160ULL) / 100ULL, 50000000ULL);
     UINT32 gop = (UINT32)(fps * (gop_secs > 0 ? gop_secs : 2));
-    UINT32 qvs = export_mode ? (codec_mode == 3 ? 75 : 40) : 40;
+    UINT32 qvs = export_mode ? 75 : 40;
     ComPtr<IMFAttributes> enc_params;
     if (SUCCEEDED(MFCreateAttributes(&enc_params, 8))) {
       enc_params->SetUINT32(CODECAPI_AVEncMPVGOPSize, gop);
       enc_params->SetUINT32(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
       enc_params->SetUINT32(CODECAPI_AVEncCommonQualityVsSpeed, qvs);
-      if (av1_cq) {
+      if (export_cq) {
         enc_params->SetUINT32(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality);
-        enc_params->SetUINT32(CODECAPI_AVEncCommonQuality, (UINT32)custom_quality_av1);
+        enc_params->SetUINT32(CODECAPI_AVEncCommonQuality, (UINT32)custom_quality);
       } else {
         enc_params->SetUINT32(CODECAPI_AVEncCommonMeanBitRate, bps);
         enc_params->SetUINT32(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_PeakConstrainedVBR);
@@ -1522,7 +1522,7 @@ struct Mp4Encoder {
       }
     }
     if (FAILED(writer->SetInputMediaType(video_stream, in_mt.Get(), enc_params.Get()))) {
-      av1_cq = false;
+      export_cq = false;
       ComPtr<IMFAttributes> basic_params;
       if (SUCCEEDED(MFCreateAttributes(&basic_params, 2))) {
         basic_params->SetUINT32(CODECAPI_AVEncMPVGOPSize, gop);
@@ -1547,9 +1547,9 @@ struct Mp4Encoder {
       set_u32(CODECAPI_AVEncMPVGOPSize, gop);
       set_u32(CODECAPI_AVEncCommonQualityVsSpeed, qvs);
       bool cq_ok = false;
-      if (av1_cq) {
+      if (export_cq) {
         cq_ok = SUCCEEDED(set_u32(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality)) &&
-                SUCCEEDED(set_u32(CODECAPI_AVEncCommonQuality, (UINT32)custom_quality_av1));
+                SUCCEEDED(set_u32(CODECAPI_AVEncCommonQuality, (UINT32)custom_quality));
       }
       if (!cq_ok) {
         set_u32(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_PeakConstrainedVBR);
@@ -2908,17 +2908,21 @@ static DWORD export_work(const ExportJob &job) {
       }
     }
 
-    static const double kBppHevc[4] = {0.075, 0.048, 0.024, 0.011};
-    static const double kBppH264[4] = {0.115, 0.072, 0.038, 0.018};
-    static const double kBppAv1[4]  = {0.062, 0.038, 0.023, 0.011};
-    static const int kQualAv1[4]    = {88, 72, 56, 30};
-    static const int kNvencCqAv1[4] = {28, 34, 41, 50};
-    static const double kLoHevc[4]  = {900000.0, 550000.0, 280000.0, 150000.0};
-    static const double kHiHevc[4]  = {16000000.0, 8000000.0, 3500000.0, 1500000.0};
-    static const double kLoH264[4]  = {1300000.0, 800000.0, 420000.0, 220000.0};
-    static const double kHiH264[4]  = {24000000.0, 12000000.0, 5200000.0, 2200000.0};
-    static const double kLoAv1[4]   = {650000.0, 400000.0, 240000.0, 120000.0};
-    static const double kHiAv1[4]   = {15000000.0, 8000000.0, 4200000.0, 1800000.0};
+    static const double kBppHevc[4]  = {0.072, 0.042, 0.024, 0.012};
+    static const double kBppH264[4]  = {0.110, 0.062, 0.036, 0.018};
+    static const double kBppAv1[4]   = {0.062, 0.038, 0.023, 0.011};
+    static const int kQualHevc[4]    = {86, 70, 54, 34};
+    static const int kQualH264[4]    = {86, 72, 58, 38};
+    static const int kQualAv1[4]     = {88, 72, 56, 30};
+    static const int kNvencCqHevc[4] = {22, 27, 33, 40};
+    static const int kNvencCqH264[4] = {21, 26, 31, 38};
+    static const int kNvencCqAv1[4]  = {28, 34, 41, 50};
+    static const double kLoHevc[4]   = {800000.0, 450000.0, 260000.0, 130000.0};
+    static const double kHiHevc[4]   = {16000000.0, 8500000.0, 4500000.0, 2000000.0};
+    static const double kLoH264[4]   = {1200000.0, 680000.0, 380000.0, 200000.0};
+    static const double kHiH264[4]   = {24000000.0, 12000000.0, 6000000.0, 2600000.0};
+    static const double kLoAv1[4]    = {650000.0, 400000.0, 240000.0, 120000.0};
+    static const double kHiAv1[4]    = {15000000.0, 8000000.0, 4200000.0, 1800000.0};
     int qi = quality < 0 ? 2 : (quality > 3 ? 3 : quality);
     double ef = Mp4Encoder::eff_fps(src_fps);
     double hi_mul = src_fps > 60 ? 1.5 : 1.0;
@@ -2926,11 +2930,15 @@ static DWORD export_work(const ExportJob &job) {
     double r_h264 = (double)out_w * out_h * ef * kBppH264[qi];
     double r_av1  = (double)out_w * out_h * ef * kBppAv1[qi];
 
-    NvEncAv1Exporter nvenc;
+    NvEncExporter nvenc;
     const char *no_nvenc = getenv("PINSHOT_NO_NVENC");
-    bool use_nvenc = (fmt == 3 && gpu_dec && (!no_nvenc || !no_nvenc[0] || strcmp(no_nvenc, "0") == 0)) &&
-                     nvenc.open(dev.Get(), ctx.Get(), dst, src_w, src_h, out_w, out_h, src_fps, kNvencCqAv1[qi],
-                                has_src_audio);
+    bool allow_nvenc = gpu_dec && (!no_nvenc || !no_nvenc[0] || strcmp(no_nvenc, "0") == 0);
+    bool use_nvenc = false;
+    if (allow_nvenc && (fmt == 0 || fmt == 1 || fmt == 3)) {
+      NvEncCodec nc = (fmt == 0) ? NvEncCodec::Hevc : (fmt == 1 ? NvEncCodec::H264 : NvEncCodec::Av1);
+      int ncq = (fmt == 0) ? kNvencCqHevc[qi] : (fmt == 1 ? kNvencCqH264[qi] : kNvencCqAv1[qi]);
+      use_nvenc = nvenc.open(dev.Get(), ctx.Get(), dst, nc, src_w, src_h, out_w, out_h, src_fps, ncq, has_src_audio);
+    }
 
     Mp4Encoder enc;
     if (!use_nvenc) {
@@ -2939,7 +2947,7 @@ static DWORD export_work(const ExportJob &job) {
       enc.custom_bps_hevc = (UINT32)(r_hevc < kLoHevc[qi] ? kLoHevc[qi] : (r_hevc > kHiHevc[qi] * hi_mul ? kHiHevc[qi] * hi_mul : r_hevc));
       enc.custom_bps_h264 = (UINT32)(r_h264 < kLoH264[qi] ? kLoH264[qi] : (r_h264 > kHiH264[qi] * hi_mul ? kHiH264[qi] * hi_mul : r_h264));
       enc.custom_bps_av1  = (UINT32)(r_av1  < kLoAv1[qi]  ? kLoAv1[qi]  : (r_av1  > kHiAv1[qi]  * hi_mul ? kHiAv1[qi]  * hi_mul : r_av1));
-      enc.custom_quality_av1 = kQualAv1[qi];
+      enc.custom_quality  = (fmt == 0) ? kQualHevc[qi] : (fmt == 1 ? kQualH264[qi] : kQualAv1[qi]);
 
       if (!enc.open(gpu_dec ? dev.Get() : NULL, gpu_dec ? mgr.Get() : NULL, dst, out_w, out_h, src_fps, has_src_audio,
                     NULL, fmt)) {

@@ -8,17 +8,23 @@
 #include <memory>
 #include <string>
 
-struct NvEncAv1Exporter {
+enum class NvEncCodec {
+  Hevc = 0,
+  H264 = 1,
+  Av1 = 3,
+};
+
+struct NvEncExporter {
   struct Impl;
   std::unique_ptr<Impl> impl;
 
-  NvEncAv1Exporter();
-  ~NvEncAv1Exporter();
-  NvEncAv1Exporter(const NvEncAv1Exporter &) = delete;
-  NvEncAv1Exporter &operator=(const NvEncAv1Exporter &) = delete;
+  NvEncExporter();
+  ~NvEncExporter();
+  NvEncExporter(const NvEncExporter &) = delete;
+  NvEncExporter &operator=(const NvEncExporter &) = delete;
 
   bool open(ID3D11Device *dev, ID3D11DeviceContext *ctx, const std::wstring &out_path,
-            int src_w, int src_h, int out_w, int out_h, int fps, int cq, bool want_audio);
+            NvEncCodec codec, int src_w, int src_h, int out_w, int out_h, int fps, int cq, bool want_audio);
   bool write_nv12(ID3D11DeviceContext *ctx, ID3D11Texture2D *src_nv12, UINT src_sub,
                   int src_w, int src_h, LONGLONG pts, LONGLONG dur);
   bool write_audio_sample(IMFSample *sample);
