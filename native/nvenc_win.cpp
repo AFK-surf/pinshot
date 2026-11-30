@@ -1,7 +1,8 @@
-#include "nvenc_av1_win.h"
+#include "nvenc_win.h"
 
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
+#include <codecapi.h>
 #include <mfapi.h>
 #include <mfreadwrite.h>
 #include <mferror.h>
@@ -269,16 +270,22 @@ static const char kNv12ScaleHlsl[] =
     "  dst_uv[uint2(id.x, id.y)] = sample_uv(id.x, id.y);\n"
     "}\n";
 
-struct NvEncAv1Exporter::Impl {
+struct NvEncExporter::Impl {
   HMODULE dll = NULL;
   NV_ENCODE_API_FUNCTION_LIST fn = {};
   void *enc = NULL;
   std::wstring out_path;
   std::string codec = "AV1 (NVENC)";
+  NvEncCodec kind = NvEncCodec::Av1;
   int out_w = 0, out_h = 0, fps = 60;
   bool need_scale = false;
   bool use_cs = false;
   bool audio_ok = false;
+  bool use_dts = false;
+  LONGLONG pts_offset = 0;
+  LONGLONG last_dts = 0;
+  bool has_last_dts = false;
+  std::deque<LONGLONG> input_pts;
   HANDLE eos_evt = NULL;
 
   struct Slot {
@@ -351,6 +358,9 @@ struct NvEncAv1Exporter::Impl {
       enc = NULL;
     }
     inflight.clear();
+    input_pts.clear();
+    has_last_dts = false;
+    last_dts = 0;
     pool.clear();
     vp_in_view.Reset();
     vp.Reset();
@@ -387,7 +397,18 @@ struct NvEncAv1Exporter::Impl {
           ComPtr<IMFSample> sample;
           if (SUCCEEDED(MFCreateSample(&sample))) {
             sample->AddBuffer(buf.Get());
-            sample->SetSampleTime((LONGLONG)lb.outputTimeStamp);
+            LONGLONG out_pts = (LONGLONG)lb.outputTimeStamp + pts_offset;
+            if (use_dts) {
+              LONGLONG dts = !input_pts.empty() ? input_pts.front() : out_pts;
+              if (!input_pts.empty()) input_pts.pop_front();
+              if (dts > out_pts) dts = out_pts;
+              if (has_last_dts && dts <= last_dts) dts = last_dts + 1;
+              if (out_pts < dts) out_pts = dts;
+              last_dts = dts;
+              has_last_dts = true;
+              sample->SetUINT64(MFSampleExtension_DecodeTimestamp, (UINT64)dts);
+            }
+            sample->SetSampleTime(out_pts);
             sample->SetSampleDuration((LONGLONG)lb.outputDuration);
             if (lb.pictureType == NV_ENC_PIC_TYPE_IDR || lb.pictureType == NV_ENC_PIC_TYPE_I) {
               sample->SetUINT32(MFSampleExtension_CleanPoint, TRUE);
@@ -472,8 +493,14 @@ struct NvEncAv1Exporter::Impl {
   }
 
   bool open(ID3D11Device *dev, ID3D11DeviceContext *ctx, const std::wstring &path,
-            int src_w, int src_h, int w, int h, int target_fps, int cq, bool want_audio) {
+            NvEncCodec ckind, int src_w, int src_h, int w, int h, int target_fps, int cq, bool want_audio) {
     if (!dev || !ctx || w < 16 || h < 16) return false;
+    kind = ckind;
+    codec = (kind == NvEncCodec::Hevc) ? "HEVC (NVENC)" : (kind == NvEncCodec::H264 ? "H.264 (NVENC)" : "AV1 (NVENC)");
+    const GUID encode_guid = (kind == NvEncCodec::Hevc) ? NV_ENC_CODEC_HEVC_GUID
+                             : (kind == NvEncCodec::H264 ? NV_ENC_CODEC_H264_GUID : NV_ENC_CODEC_AV1_GUID);
+    const GUID profile_guid = (kind == NvEncCodec::Hevc) ? NV_ENC_HEVC_PROFILE_MAIN_GUID
+                              : (kind == NvEncCodec::H264 ? NV_ENC_H264_PROFILE_HIGH_GUID : NV_ENC_AV1_PROFILE_MAIN_GUID);
     out_path = path;
     out_w = w;
     out_h = h;
@@ -526,14 +553,14 @@ struct NvEncAv1Exporter::Impl {
       cleanup_nvenc();
       return false;
     }
-    bool has_av1 = false;
+    bool has_codec = false;
     for (uint32_t i = 0; i < ng; i++) {
-      if (memcmp(&guids[i], &NV_ENC_CODEC_AV1_GUID, sizeof(GUID)) == 0) {
-        has_av1 = true;
+      if (memcmp(&guids[i], &encode_guid, sizeof(GUID)) == 0) {
+        has_codec = true;
         break;
       }
     }
-    if (!has_av1) {
+    if (!has_codec) {
       cleanup_nvenc();
       return false;
     }
@@ -543,7 +570,7 @@ struct NvEncAv1Exporter::Impl {
       cp.version = NV_ENC_CAPS_PARAM_VER;
       cp.capsToQuery = c;
       int v = 0;
-      return fn.nvEncGetEncodeCaps(enc, NV_ENC_CODEC_AV1_GUID, &cp, &v) == NV_ENC_SUCCESS ? v : 0;
+      return fn.nvEncGetEncodeCaps(enc, encode_guid, &cp, &v) == NV_ENC_SUCCESS ? v : 0;
     };
     int cap_bf = cap(NV_ENC_CAPS_NUM_MAX_BFRAMES);
     int cap_bref = cap(NV_ENC_CAPS_SUPPORT_BFRAME_REF_MODE);
@@ -587,7 +614,7 @@ struct NvEncAv1Exporter::Impl {
     NV_ENC_PRESET_CONFIG pcfg = {};
     pcfg.version = NV_ENC_PRESET_CONFIG_VER;
     pcfg.presetCfg.version = NV_ENC_CONFIG_VER;
-    if (fn.nvEncGetEncodePresetConfigEx(enc, NV_ENC_CODEC_AV1_GUID, NV_ENC_PRESET_P7_GUID,
+    if (fn.nvEncGetEncodePresetConfigEx(enc, encode_guid, NV_ENC_PRESET_P7_GUID,
                                         NV_ENC_TUNING_INFO_HIGH_QUALITY, &pcfg) != NV_ENC_SUCCESS) {
       cleanup_nvenc();
       return false;
@@ -595,11 +622,14 @@ struct NvEncAv1Exporter::Impl {
 
     NV_ENC_CONFIG cfg = pcfg.presetCfg;
     cfg.version = NV_ENC_CONFIG_VER;
-    cfg.profileGUID = NV_ENC_AV1_PROFILE_MAIN_GUID;
+    cfg.profileGUID = profile_guid;
     uint32_t gop = (uint32_t)(fps * 5);
     cfg.gopLength = gop;
     int bf = std::min(4, cap_bf);
+    bool bref_mid = (bf >= 2 && cap_bref != 0);
     cfg.frameIntervalP = (uint32_t)(bf + 1);
+    use_dts = (kind != NvEncCodec::Av1 && bf > 0);
+    pts_offset = use_dts ? (LONGLONG)(bref_mid ? 2 : 1) * ((10000000LL + fps - 1) / fps) : 0;
 
     cfg.rcParams.version = NV_ENC_RC_PARAMS_VER;
     cfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_VBR;
@@ -621,23 +651,69 @@ struct NvEncAv1Exporter::Impl {
       cfg.rcParams.lookaheadDepth = (uint16_t)la_depth;
     }
 
-    auto &a1 = cfg.encodeCodecConfig.av1Config;
-    a1.idrPeriod = gop;
-    a1.chromaFormatIDC = 1;
-    a1.repeatSeqHdr = 1;
-    a1.outputAnnexBFormat = 0;
-    a1.inputBitDepth = NV_ENC_BIT_DEPTH_8;
-    a1.outputBitDepth = NV_ENC_BIT_DEPTH_8;
-    a1.colorPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
-    a1.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SRGB;
-    a1.matrixCoefficients = NV_ENC_VUI_MATRIX_COEFFS_BT709;
-    a1.colorRange = 0;
-    a1.chromaSamplePosition = 1;
-    if (bf >= 2 && cap_bref) a1.useBFramesAsRef = NV_ENC_BFRAME_REF_MODE_MIDDLE;
+    if (kind == NvEncCodec::Av1) {
+      auto &a1 = cfg.encodeCodecConfig.av1Config;
+      a1.idrPeriod = gop;
+      a1.chromaFormatIDC = 1;
+      a1.repeatSeqHdr = 1;
+      a1.outputAnnexBFormat = 0;
+      a1.inputBitDepth = NV_ENC_BIT_DEPTH_8;
+      a1.outputBitDepth = NV_ENC_BIT_DEPTH_8;
+      a1.colorPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
+      a1.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SRGB;
+      a1.matrixCoefficients = NV_ENC_VUI_MATRIX_COEFFS_BT709;
+      a1.colorRange = 0;
+      a1.chromaSamplePosition = 1;
+      if (bref_mid) a1.useBFramesAsRef = NV_ENC_BFRAME_REF_MODE_MIDDLE;
+    } else if (kind == NvEncCodec::Hevc) {
+      auto &h5 = cfg.encodeCodecConfig.hevcConfig;
+      h5.idrPeriod = gop;
+      h5.repeatSPSPPS = 1;
+      h5.chromaFormatIDC = 1;
+      h5.level = NV_ENC_LEVEL_AUTOSELECT;
+      h5.tier = NV_ENC_TIER_HEVC_MAIN;
+      h5.inputBitDepth = NV_ENC_BIT_DEPTH_8;
+      h5.outputBitDepth = NV_ENC_BIT_DEPTH_8;
+      auto &vui = h5.hevcVUIParameters;
+      vui.videoSignalTypePresentFlag = 1;
+      vui.videoFormat = NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED;
+      vui.videoFullRangeFlag = 0;
+      vui.colourDescriptionPresentFlag = 1;
+      vui.colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
+      vui.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SRGB;
+      vui.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT709;
+      vui.chromaSampleLocationFlag = 1;
+      vui.chromaSampleLocationTop = 0;
+      vui.chromaSampleLocationBot = 0;
+      if (bref_mid) h5.useBFramesAsRef = NV_ENC_BFRAME_REF_MODE_MIDDLE;
+    } else {
+      auto &h4 = cfg.encodeCodecConfig.h264Config;
+      h4.idrPeriod = gop;
+      h4.repeatSPSPPS = 1;
+      h4.chromaFormatIDC = 1;
+      h4.level = NV_ENC_LEVEL_AUTOSELECT;
+      h4.entropyCodingMode = NV_ENC_H264_ENTROPY_CODING_MODE_CABAC;
+      h4.adaptiveTransformMode = NV_ENC_H264_ADAPTIVE_TRANSFORM_AUTOSELECT;
+      h4.bdirectMode = NV_ENC_H264_BDIRECT_MODE_AUTOSELECT;
+      h4.inputBitDepth = NV_ENC_BIT_DEPTH_8;
+      h4.outputBitDepth = NV_ENC_BIT_DEPTH_8;
+      auto &vui = h4.h264VUIParameters;
+      vui.videoSignalTypePresentFlag = 1;
+      vui.videoFormat = NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED;
+      vui.videoFullRangeFlag = 0;
+      vui.colourDescriptionPresentFlag = 1;
+      vui.colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
+      vui.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SRGB;
+      vui.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT709;
+      vui.chromaSampleLocationFlag = 1;
+      vui.chromaSampleLocationTop = 0;
+      vui.chromaSampleLocationBot = 0;
+      if (bref_mid) h4.useBFramesAsRef = NV_ENC_BFRAME_REF_MODE_MIDDLE;
+    }
 
     NV_ENC_INITIALIZE_PARAMS ip = {};
     ip.version = NV_ENC_INITIALIZE_PARAMS_VER;
-    ip.encodeGUID = NV_ENC_CODEC_AV1_GUID;
+    ip.encodeGUID = encode_guid;
     ip.presetGUID = NV_ENC_PRESET_P7_GUID;
     ip.tuningInfo = NV_ENC_TUNING_INFO_HIGH_QUALITY;
     ip.encodeWidth = (uint32_t)w;
@@ -664,8 +740,11 @@ struct NvEncAv1Exporter::Impl {
     spp.spsppsBuffer = seq_buf;
     spp.outSPSPPSPayloadSize = &seq_sz;
     std::vector<uint8_t> av1c;
-    if (fn.nvEncGetSequenceParams(enc, &spp) != NV_ENC_SUCCESS || seq_sz == 0 ||
-        !build_av1c_record(seq_buf, seq_sz, av1c)) {
+    if (fn.nvEncGetSequenceParams(enc, &spp) != NV_ENC_SUCCESS || seq_sz == 0) {
+      cleanup_nvenc();
+      return false;
+    }
+    if (kind == NvEncCodec::Av1 && !build_av1c_record(seq_buf, seq_sz, av1c)) {
       cleanup_nvenc();
       return false;
     }
@@ -770,25 +849,32 @@ struct NvEncAv1Exporter::Impl {
       return false;
     }
 
-    ComPtr<IMFMediaType> av1_mt;
-    if (FAILED(MFCreateMediaType(&av1_mt))) {
+    ComPtr<IMFMediaType> vid_mt;
+    if (FAILED(MFCreateMediaType(&vid_mt))) {
       writer.Reset();
       cleanup_nvenc();
       return false;
     }
-    av1_mt->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    av1_mt->SetGUID(MF_MT_SUBTYPE, kMfAv1Subtype);
-    av1_mt->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-    MFSetAttributeSize(av1_mt.Get(), MF_MT_FRAME_SIZE, (UINT32)w, (UINT32)h);
-    MFSetAttributeRatio(av1_mt.Get(), MF_MT_FRAME_RATE, (UINT32)fps, 1);
-    MFSetAttributeRatio(av1_mt.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-    av1_mt->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
-    av1_mt->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_sRGB);
-    av1_mt->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
-    av1_mt->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
-    av1_mt->SetBlob(MF_MT_USER_DATA, av1c.data(), (UINT32)av1c.size());
-    if (FAILED(writer->AddStream(av1_mt.Get(), &video_stream)) ||
-        FAILED(writer->SetInputMediaType(video_stream, av1_mt.Get(), NULL))) {
+    vid_mt->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    vid_mt->SetGUID(MF_MT_SUBTYPE, kind == NvEncCodec::Hevc ? MFVideoFormat_HEVC
+                                   : (kind == NvEncCodec::H264 ? MFVideoFormat_H264 : kMfAv1Subtype));
+    vid_mt->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+    MFSetAttributeSize(vid_mt.Get(), MF_MT_FRAME_SIZE, (UINT32)w, (UINT32)h);
+    MFSetAttributeRatio(vid_mt.Get(), MF_MT_FRAME_RATE, (UINT32)fps, 1);
+    MFSetAttributeRatio(vid_mt.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+    vid_mt->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
+    vid_mt->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_sRGB);
+    vid_mt->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
+    vid_mt->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
+    if (kind == NvEncCodec::Av1) {
+      vid_mt->SetBlob(MF_MT_USER_DATA, av1c.data(), (UINT32)av1c.size());
+    } else {
+      vid_mt->SetUINT32(MF_MT_MPEG2_PROFILE,
+                        kind == NvEncCodec::Hevc ? eAVEncH265VProfile_Main_420_8 : eAVEncH264VProfile_High);
+      vid_mt->SetBlob(MF_MT_MPEG_SEQUENCE_HEADER, seq_buf, seq_sz);
+    }
+    if (FAILED(writer->AddStream(vid_mt.Get(), &video_stream)) ||
+        FAILED(writer->SetInputMediaType(video_stream, vid_mt.Get(), NULL))) {
       writer.Reset();
       DeleteFileW(out_path.c_str());
       cleanup_nvenc();
@@ -954,11 +1040,16 @@ struct NvEncAv1Exporter::Impl {
     }
     s.in_flight = true;
     inflight.push_back(idx);
+    if (use_dts) input_pts.push_back(pts);
     return true;
   }
 
   bool write_audio_sample(IMFSample *sample) {
     if (!audio_ok || !sample || !writer) return true;
+    if (pts_offset > 0) {
+      LONGLONG t = 0;
+      if (SUCCEEDED(sample->GetSampleTime(&t))) sample->SetSampleTime(t + pts_offset);
+    }
     return SUCCEEDED(writer->WriteSample(audio_stream, sample));
   }
 
@@ -992,23 +1083,24 @@ struct NvEncAv1Exporter::Impl {
   }
 };
 
-NvEncAv1Exporter::NvEncAv1Exporter() : impl(std::make_unique<Impl>()) {}
-NvEncAv1Exporter::~NvEncAv1Exporter() = default;
+NvEncExporter::NvEncExporter() : impl(std::make_unique<Impl>()) {}
+NvEncExporter::~NvEncExporter() = default;
 
-bool NvEncAv1Exporter::open(ID3D11Device *dev, ID3D11DeviceContext *ctx, const std::wstring &out_path,
-                            int src_w, int src_h, int out_w, int out_h, int fps, int cq, bool want_audio) {
-  return impl->open(dev, ctx, out_path, src_w, src_h, out_w, out_h, fps, cq, want_audio);
+bool NvEncExporter::open(ID3D11Device *dev, ID3D11DeviceContext *ctx, const std::wstring &out_path,
+                         NvEncCodec codec, int src_w, int src_h, int out_w, int out_h, int fps, int cq,
+                         bool want_audio) {
+  return impl->open(dev, ctx, out_path, codec, src_w, src_h, out_w, out_h, fps, cq, want_audio);
 }
 
-bool NvEncAv1Exporter::write_nv12(ID3D11DeviceContext *ctx, ID3D11Texture2D *src_nv12, UINT src_sub,
-                                  int src_w, int src_h, LONGLONG pts, LONGLONG dur) {
+bool NvEncExporter::write_nv12(ID3D11DeviceContext *ctx, ID3D11Texture2D *src_nv12, UINT src_sub,
+                               int src_w, int src_h, LONGLONG pts, LONGLONG dur) {
   return impl->write_nv12(ctx, src_nv12, src_sub, src_w, src_h, pts, dur);
 }
 
-bool NvEncAv1Exporter::write_audio_sample(IMFSample *sample) { return impl->write_audio_sample(sample); }
+bool NvEncExporter::write_audio_sample(IMFSample *sample) { return impl->write_audio_sample(sample); }
 
-uint64_t NvEncAv1Exporter::finish(bool cancel) { return impl->finish(cancel); }
+uint64_t NvEncExporter::finish(bool cancel) { return impl->finish(cancel); }
 
-bool NvEncAv1Exporter::has_audio() const { return impl->audio_ok; }
+bool NvEncExporter::has_audio() const { return impl->audio_ok; }
 
-const char *NvEncAv1Exporter::codec_name() const { return impl->codec.c_str(); }
+const char *NvEncExporter::codec_name() const { return impl->codec.c_str(); }

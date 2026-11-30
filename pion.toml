@@ -30,7 +30,7 @@ c_sources = [
   "native/ocr_win.cpp",
   "native/longshot_win.c",
   "native/record_win.cpp",
-  "native/nvenc_av1_win.cpp",
+  "native/nvenc_win.cpp",
   "native/record_draw_win.cpp",
   "native/picture_win.c",
 ]
