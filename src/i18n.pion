@@ -85,6 +85,7 @@ fn make_en_words() -> Map[String, String] {
   m["正在编码 "] = "Encoding "
   m["编码中…"] = "Encoding…"
   m["已保存 · "] = "Saved · "
+  m["已导出"] = "Exported"
   m["已导出 · "] = "Exported · "
   m["已复制 · "] = "Copied · "
   m["较原文件 "] = "vs source "

@@ -356,9 +356,9 @@ fn rec_target_bps(codec_mode : Int, qual : Int, w : Int, h : Int, fps : Int) -> 
   let qi = clampi(qual, 0, 3)
   let hi_mul = if fps > 60 { 1.5 } else { 1.0 }
   if codec_mode == 3 {
-    let bpp = [0.060, 0.038, 0.025, 0.016][qi]
-    let lo = [700000.0, 450000.0, 300000.0, 200000.0][qi]
-    let hi = [16000000.0, 9000000.0, 5000000.0, 2800000.0][qi] * hi_mul
+    let bpp = [0.062, 0.038, 0.023, 0.011][qi]
+    let lo = [650000.0, 400000.0, 240000.0, 120000.0][qi]
+    let hi = [15000000.0, 8000000.0, 4200000.0, 1800000.0][qi] * hi_mul
     clamp(px * bpp, lo, hi)
   } else if codec_mode == 0 {
     let bpp = [0.075, 0.048, 0.024, 0.011][qi]
@@ -1459,7 +1459,7 @@ fn rec_window(root : view::View) -> Unit {
   let _ = root.on_action("save", fn(_) {
     match rec_phase.untracked() {
       4 | 6 | 7 => {
-        rec_run_export(true)
+        rec_run_export(false)
         true
       }
       _ => false
@@ -2398,35 +2398,10 @@ fn rec_window(root : view::View) -> Unit {
                     let _ = t
                     .shrink(view::Live::Is(0.0))
                     .words(
-                      view::Live::By(fn() { if rec_copied_note.get() { tr("已复制 · ") } else { tr("已导出 · ") } }),
+                      view::Live::By(fn() { if rec_copied_note.get() { tr("已复制") } else { tr("已导出") } }),
                       look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 400, line: 13.0, wrap: false },
                     )
                     .ink(view::Live::Is(0x9FA6B5FFL))
-                  })
-                  let _ = sub.box(fn(op) {
-                    let hov = smooth_hover(op)
-                    let _ = op
-                    .shrink(view::Live::Is(0.0))
-                    .presses(view::Live::Is(true))
-                    .cursor(view::Live::Is(Some(view::Cursor::Hand)))
-                    .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("打开位置"))) }))
-                    .on_press(fn() {
-                      let p = rec_path.untracked()
-                      if p != "" {
-                        ps_reveal(cstr(p))
-                      }
-                    })
-                    let _ = op.box(fn(t) {
-                      let _ = t
-                      .shrink(view::Live::Is(0.0))
-                      .words(view::Live::By(fn() { tr("打开位置") + " ↗" }), look=view::WordsLook::{ ..view::words_plain,
-                        size: 10.5,
-                        weight: 500,
-                        line: 13.0,
-                        wrap: false,
-                      })
-                      .ink(view::Live::By(fn() { mix_rgba(0xC4CBD9FFL, 0xFFFFFFFFL, hov()) }))
-                    })
                   })
                 })
               }, at_once=true)
@@ -2448,13 +2423,13 @@ fn rec_window(root : view::View) -> Unit {
             let _ = foot.box(fn(btns) {
               let _ = btns.row(view::Live::Is(true)).gap(view::Live::Is(6.0)).shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
 
-              let _ = btns.box(fn(sa) {
+              let _ = btns.box(fn(sh) {
                 let live = fn() { rec_phase.get() != 5 }
-                let hov = smooth_hover(sa, live=live)
-                tactile_press(sa, live=live)
-                hig_focus(sa)
-                rec_tip_follow(sa, fn() { "另存为" }, keys=fn() { "Ctrl+S" }, live=live)
-                let _ = sa
+                let hov = smooth_hover(sh, live=live)
+                tactile_press(sh, live=live)
+                hig_focus(sh)
+                rec_tip_follow(sh, fn() { "打开位置" }, live=live)
+                let _ = sh
                 .width(view::Live::Is(Some(32.0)))
                 .height(view::Live::Is(Some(32.0)))
                 .shrink(view::Live::Is(0.0))
@@ -2463,19 +2438,27 @@ fn rec_window(root : view::View) -> Unit {
                 .lies_along(view::Live::Is(view::Lies::Middle))
                 .presses(view::Live::Is(true))
                 .cursor(view::Live::By(fn() { if rec_phase.get() == 5 { None } else { Some(view::Cursor::Hand) } }))
-                .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("另存为"))) }))
-                .on_press(fn() { if rec_phase.untracked() != 5 { rec_run_export(true) } })
+                .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("打开位置"))) }))
+                .on_press(fn() {
+                  if rec_phase.untracked() != 5 {
+                    let p = if rec_phase.untracked() == 6 { rec_path.untracked() } else { "" }
+                    let target = if p != "" { p } else { settings.untracked().save_dir }
+                    if target != "" {
+                      ps_reveal(cstr(target))
+                    }
+                  }
+                })
                 .ground(view::Live::By(fn() {
                   if rec_phase.get() == 5 {
                     0xFFFFFF0AL
-                  } else if sa.pressed() {
+                  } else if sh.pressed() {
                     0xFFFFFF2CL
                   } else {
                     mix_rgba(0xFFFFFF18L, 0xFFFFFF26L, hov())
                   }
                 }))
                 .edge(view::Live::Is((1.0, 0xFFFFFF24L)))
-                let _ = sa.box(fn(g) {
+                let _ = sh.box(fn(g) {
                   let _ = g
                   .width(view::Live::Is(Some(14.5)))
                   .height(view::Live::Is(Some(14.5)))
