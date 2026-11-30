@@ -2912,7 +2912,7 @@ static DWORD export_work(const ExportJob &job) {
     static const double kBppH264[4] = {0.115, 0.072, 0.038, 0.018};
     static const double kBppAv1[4]  = {0.060, 0.038, 0.025, 0.016};
     static const int kQualAv1[4]    = {85, 70, 55, 35};
-    static const int kNvencCqAv1[4] = {28, 34, 38, 44};
+    static const int kNvencCqAv1[4] = {30, 34, 38, 42};
     static const double kLoHevc[4]  = {900000.0, 550000.0, 280000.0, 150000.0};
     static const double kHiHevc[4]  = {16000000.0, 8000000.0, 3500000.0, 1500000.0};
     static const double kLoH264[4]  = {1300000.0, 800000.0, 420000.0, 220000.0};

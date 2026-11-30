@@ -1459,7 +1459,7 @@ fn rec_window(root : view::View) -> Unit {
   let _ = root.on_action("save", fn(_) {
     match rec_phase.untracked() {
       4 | 6 | 7 => {
-        rec_run_export(true)
+        rec_run_export(false)
         true
       }
       _ => false
@@ -2447,48 +2447,6 @@ fn rec_window(root : view::View) -> Unit {
 
             let _ = foot.box(fn(btns) {
               let _ = btns.row(view::Live::Is(true)).gap(view::Live::Is(6.0)).shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-
-              let _ = btns.box(fn(sa) {
-                let live = fn() { rec_phase.get() != 5 }
-                let hov = smooth_hover(sa, live=live)
-                tactile_press(sa, live=live)
-                hig_focus(sa)
-                rec_tip_follow(sa, fn() { "另存为" }, keys=fn() { "Ctrl+S" }, live=live)
-                let _ = sa
-                .width(view::Live::Is(Some(32.0)))
-                .height(view::Live::Is(Some(32.0)))
-                .shrink(view::Live::Is(0.0))
-                .radius(view::Live::Is(9.0))
-                .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                .lies_along(view::Live::Is(view::Lies::Middle))
-                .presses(view::Live::Is(true))
-                .cursor(view::Live::By(fn() { if rec_phase.get() == 5 { None } else { Some(view::Cursor::Hand) } }))
-                .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("另存为"))) }))
-                .on_press(fn() { if rec_phase.untracked() != 5 { rec_run_export(true) } })
-                .ground(view::Live::By(fn() {
-                  if rec_phase.get() == 5 {
-                    0xFFFFFF0AL
-                  } else if sa.pressed() {
-                    0xFFFFFF2CL
-                  } else {
-                    mix_rgba(0xFFFFFF18L, 0xFFFFFF26L, hov())
-                  }
-                }))
-                .edge(view::Live::Is((1.0, 0xFFFFFF24L)))
-                let _ = sa.box(fn(g) {
-                  let _ = g
-                  .width(view::Live::Is(Some(14.5)))
-                  .height(view::Live::Is(Some(14.5)))
-                  .picture(view::Live::Is(Some(glyph("folder"))))
-                  .tint(view::Live::By(fn() {
-                    if rec_phase.get() == 5 {
-                      0xFFFFFF66L
-                    } else {
-                      mix_rgba(0xE2E6F0FFL, 0xFFFFFFFFL, hov())
-                    }
-                  }))
-                })
-              })
 
               let _ = btns.box(fn(pri) {
                 let live = fn() { rec_phase.get() != 5 }

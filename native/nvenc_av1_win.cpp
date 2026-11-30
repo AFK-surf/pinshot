@@ -195,7 +195,7 @@ static bool build_av1c_record(const uint8_t *seq_obus, size_t seq_len, std::vect
   return true;
 }
 
-static const char kNv12ToP010Hlsl[] =
+static const char kNv12ScaleHlsl[] =
     "Texture2D<unorm float> src_y : register(t0);\n"
     "Texture2D<unorm float2> src_uv : register(t1);\n"
     "RWTexture2D<unorm float> dst_y : register(u0);\n"
@@ -208,11 +208,6 @@ static const char kNv12ToP010Hlsl[] =
     "  return 0.0;\n"
     "}\n"
     "float sample_y(uint ox, uint oy) {\n"
-    "  if (in_w == out_w && in_h == out_h) {\n"
-    "    float v = src_y.Load(int3(int(ox), int(oy), 0));\n"
-    "    float y10 = clamp(round(v * 255.0) * 4.0, 64.0, 940.0);\n"
-    "    return (y10 * 64.0) / 65535.0;\n"
-    "  }\n"
     "  float sx = max(1.0, float(in_w) / float(out_w));\n"
     "  float sy = max(1.0, float(in_h) / float(out_h));\n"
     "  int rx = min(6, int(ceil(2.0 * sx)));\n"
@@ -234,17 +229,11 @@ static const char kNv12ToP010Hlsl[] =
     "    }\n"
     "  }\n"
     "  float v = wsum > 0.0 ? acc / wsum : 0.0;\n"
-    "  float y10 = clamp(round(v * 1020.0), 64.0, 940.0);\n"
-    "  return (y10 * 64.0) / 65535.0;\n"
+    "  return clamp(round(v * 255.0), 16.0, 235.0) / 255.0;\n"
     "}\n"
     "float2 sample_uv(uint cx_o, uint cy_o) {\n"
     "  uint iw2 = in_w / 2, ih2 = in_h / 2;\n"
     "  uint ow2 = out_w / 2, oh2 = out_h / 2;\n"
-    "  if (iw2 == ow2 && ih2 == oh2) {\n"
-    "    float2 v = src_uv.Load(int3(int(cx_o), int(cy_o), 0));\n"
-    "    float2 uv10 = clamp(round(v * 255.0) * 4.0, 64.0, 960.0);\n"
-    "    return (uv10 * 64.0) / 65535.0;\n"
-    "  }\n"
     "  float sx = max(1.0, float(iw2) / float(ow2));\n"
     "  float sy = max(1.0, float(ih2) / float(oh2));\n"
     "  int rx = min(6, int(ceil(2.0 * sx)));\n"
@@ -267,8 +256,7 @@ static const char kNv12ToP010Hlsl[] =
     "    }\n"
     "  }\n"
     "  float2 v = wsum > 0.0 ? acc / wsum : float2(0.5, 0.5);\n"
-    "  float2 uv10 = clamp(round(v * 1020.0), 64.0, 960.0);\n"
-    "  return (uv10 * 64.0) / 65535.0;\n"
+    "  return clamp(round(v * 255.0), 16.0, 240.0) / 255.0;\n"
     "}\n"
     "[numthreads(16, 16, 1)] void main(uint3 id : SV_DispatchThreadID) {\n"
     "  uint ox = id.x * 2;\n"
@@ -288,12 +276,9 @@ struct NvEncAv1Exporter::Impl {
   std::wstring out_path;
   std::string codec = "AV1 (NVENC)";
   int out_w = 0, out_h = 0, fps = 60;
-  bool use_10bit = false;
+  bool need_scale = false;
   bool use_cs = false;
-  bool async_mode = false;
   bool audio_ok = false;
-  DXGI_FORMAT surf_fmt = DXGI_FORMAT_NV12;
-  NV_ENC_BUFFER_FORMAT nv_fmt = NV_ENC_BUFFER_FORMAT_NV12;
   HANDLE eos_evt = NULL;
 
   struct Slot {
@@ -441,7 +426,7 @@ struct NvEncAv1Exporter::Impl {
 
   bool init_cs(ID3D11Device *dev) {
     ComPtr<ID3DBlob> code, errs;
-    if (FAILED(D3DCompile(kNv12ToP010Hlsl, sizeof kNv12ToP010Hlsl - 1, "nv12_p010", NULL, NULL, "main", "cs_5_0",
+    if (FAILED(D3DCompile(kNv12ScaleHlsl, sizeof kNv12ScaleHlsl - 1, "nv12_scale", NULL, NULL, "main", "cs_5_0",
                           D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errs))) {
       return false;
     }
@@ -493,6 +478,7 @@ struct NvEncAv1Exporter::Impl {
     out_w = w;
     out_h = h;
     fps = target_fps > 0 ? target_fps : 60;
+    need_scale = (w != src_w || h != src_h);
     dev_ref = dev;
 
     dll = LoadLibraryW(L"nvEncodeAPI64.dll");
@@ -559,7 +545,6 @@ struct NvEncAv1Exporter::Impl {
       int v = 0;
       return fn.nvEncGetEncodeCaps(enc, NV_ENC_CODEC_AV1_GUID, &cp, &v) == NV_ENC_SUCCESS ? v : 0;
     };
-    int cap_10b = cap(NV_ENC_CAPS_SUPPORT_10BIT_ENCODE);
     int cap_bf = cap(NV_ENC_CAPS_NUM_MAX_BFRAMES);
     int cap_bref = cap(NV_ENC_CAPS_SUPPORT_BFRAME_REF_MODE);
     int cap_la = cap(NV_ENC_CAPS_SUPPORT_LOOKAHEAD);
@@ -569,17 +554,16 @@ struct NvEncAv1Exporter::Impl {
       cleanup_nvenc();
       return false;
     }
-    async_mode = true;
 
-    use_10bit = (cap_10b != 0);
+    // Keep SDR output 8-bit NV12: Windows 11 HDR displays/players misroute 10-bit P010 SDR through HDR tone-mapping.
     use_cs = false;
-    if (use_10bit && init_cs(dev)) {
+    if (need_scale && init_cs(dev)) {
       D3D11_TEXTURE2D_DESC probe = {};
       probe.Width = (UINT)w;
       probe.Height = (UINT)h;
       probe.MipLevels = 1;
       probe.ArraySize = 1;
-      probe.Format = DXGI_FORMAT_P010;
+      probe.Format = DXGI_FORMAT_NV12;
       probe.SampleDesc.Count = 1;
       probe.Usage = D3D11_USAGE_DEFAULT;
       probe.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
@@ -587,24 +571,18 @@ struct NvEncAv1Exporter::Impl {
       ComPtr<ID3D11UnorderedAccessView> py, puv;
       D3D11_UNORDERED_ACCESS_VIEW_DESC uy = {}, uuv = {};
       uy.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-      uy.Format = DXGI_FORMAT_R16_UNORM;
+      uy.Format = DXGI_FORMAT_R8_UNORM;
       uuv.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-      uuv.Format = DXGI_FORMAT_R16G16_UNORM;
+      uuv.Format = DXGI_FORMAT_R8G8_UNORM;
       if (SUCCEEDED(dev->CreateTexture2D(&probe, NULL, &pt)) &&
           SUCCEEDED(dev->CreateUnorderedAccessView(pt.Get(), &uy, &py)) &&
           SUCCEEDED(dev->CreateUnorderedAccessView(pt.Get(), &uuv, &puv))) {
         use_cs = true;
+      } else {
+        cs.Reset();
+        cs_cb.Reset();
       }
     }
-    if (!use_cs) {
-      cs.Reset();
-      cs_cb.Reset();
-      use_10bit = false;
-    }
-
-    surf_fmt = use_10bit ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
-    nv_fmt = use_10bit ? NV_ENC_BUFFER_FORMAT_YUV420_10BIT : NV_ENC_BUFFER_FORMAT_NV12;
-    codec = use_10bit ? "AV1 (NVENC 10-bit)" : "AV1 (NVENC)";
 
     NV_ENC_PRESET_CONFIG pcfg = {};
     pcfg.version = NV_ENC_PRESET_CONFIG_VER;
@@ -648,8 +626,8 @@ struct NvEncAv1Exporter::Impl {
     a1.chromaFormatIDC = 1;
     a1.repeatSeqHdr = 1;
     a1.outputAnnexBFormat = 0;
-    a1.inputBitDepth = use_10bit ? NV_ENC_BIT_DEPTH_10 : NV_ENC_BIT_DEPTH_8;
-    a1.outputBitDepth = use_10bit ? NV_ENC_BIT_DEPTH_10 : NV_ENC_BIT_DEPTH_8;
+    a1.inputBitDepth = NV_ENC_BIT_DEPTH_8;
+    a1.outputBitDepth = NV_ENC_BIT_DEPTH_8;
     a1.colorPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
     a1.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SRGB;
     a1.matrixCoefficients = NV_ENC_VUI_MATRIX_COEFFS_BT709;
@@ -671,7 +649,7 @@ struct NvEncAv1Exporter::Impl {
     ip.enablePTD = 1;
     ip.enableEncodeAsync = 1;
     ip.encodeConfig = &cfg;
-    ip.bufferFormat = nv_fmt;
+    ip.bufferFormat = NV_ENC_BUFFER_FORMAT_NV12;
 
     if (fn.nvEncInitializeEncoder(enc, &ip) != NV_ENC_SUCCESS) {
       cleanup_nvenc();
@@ -714,7 +692,7 @@ struct NvEncAv1Exporter::Impl {
     td.Height = (UINT)h;
     td.MipLevels = 1;
     td.ArraySize = 1;
-    td.Format = surf_fmt;
+    td.Format = DXGI_FORMAT_NV12;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = (use_cs ? D3D11_BIND_UNORDERED_ACCESS : D3D11_BIND_RENDER_TARGET) | D3D11_BIND_SHADER_RESOURCE;
@@ -727,9 +705,9 @@ struct NvEncAv1Exporter::Impl {
       if (use_cs) {
         D3D11_UNORDERED_ACCESS_VIEW_DESC uy = {}, uuv = {};
         uy.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-        uy.Format = DXGI_FORMAT_R16_UNORM;
+        uy.Format = DXGI_FORMAT_R8_UNORM;
         uuv.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-        uuv.Format = DXGI_FORMAT_R16G16_UNORM;
+        uuv.Format = DXGI_FORMAT_R8G8_UNORM;
         if (FAILED(dev->CreateUnorderedAccessView(pool[i].tex.Get(), &uy, &pool[i].uav_y)) ||
             FAILED(dev->CreateUnorderedAccessView(pool[i].tex.Get(), &uuv, &pool[i].uav_uv))) {
           cleanup_nvenc();
@@ -742,7 +720,7 @@ struct NvEncAv1Exporter::Impl {
       rr.width = (uint32_t)w;
       rr.height = (uint32_t)h;
       rr.resourceToRegister = pool[i].tex.Get();
-      rr.bufferFormat = nv_fmt;
+      rr.bufferFormat = NV_ENC_BUFFER_FORMAT_NV12;
       rr.bufferUsage = NV_ENC_INPUT_IMAGE;
       if (fn.nvEncRegisterResource(enc, &rr) != NV_ENC_SUCCESS) {
         cleanup_nvenc();
@@ -774,7 +752,7 @@ struct NvEncAv1Exporter::Impl {
       }
     }
 
-    if (!use_cs && (w != src_w || h != src_h)) {
+    if (need_scale && !use_cs) {
       if (!init_vp(dev, ctx, src_w, src_h)) {
         cleanup_nvenc();
         return false;
@@ -902,7 +880,10 @@ struct NvEncAv1Exporter::Impl {
     D3D11_TEXTURE2D_DESC sd = {};
     src_nv12->GetDesc(&sd);
 
-    if (use_cs) {
+    if (!need_scale && (int)sd.Width >= out_w && (int)sd.Height >= out_h) {
+      D3D11_BOX cbox = {0, 0, 0, (UINT)out_w, (UINT)out_h, 1};
+      ctx->CopySubresourceRegion(s.tex.Get(), 0, 0, 0, 0, src_nv12, src_sub, &cbox);
+    } else if (use_cs) {
       if (!ensure_src_copy(sd.Width, sd.Height, true)) return false;
       D3D11_BOX cbox = {0, 0, 0, sd.Width, sd.Height, 1};
       ctx->CopySubresourceRegion(src_copy.Get(), 0, 0, 0, 0, src_nv12, src_sub, &cbox);
@@ -926,9 +907,6 @@ struct NvEncAv1Exporter::Impl {
       ctx->CSSetShaderResources(0, 2, ns);
       ctx->CSSetUnorderedAccessViews(0, 2, nu, NULL);
       ctx->CSSetShader(NULL, NULL, 0);
-    } else if (out_w == src_w && out_h == src_h && (int)sd.Width >= out_w && (int)sd.Height >= out_h) {
-      D3D11_BOX cbox = {0, 0, 0, (UINT)out_w, (UINT)out_h, 1};
-      ctx->CopySubresourceRegion(s.tex.Get(), 0, 0, 0, 0, src_nv12, src_sub, &cbox);
     } else {
       if (!init_vp(dev_ref.Get(), ctx, (int)sd.Width, (int)sd.Height)) return false;
       if (!ensure_src_copy(sd.Width, sd.Height, false)) return false;
@@ -961,7 +939,7 @@ struct NvEncAv1Exporter::Impl {
     pp.inputWidth = (uint32_t)out_w;
     pp.inputHeight = (uint32_t)out_h;
     pp.inputBuffer = s.mapped;
-    pp.bufferFmt = nv_fmt;
+    pp.bufferFmt = NV_ENC_BUFFER_FORMAT_NV12;
     pp.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
     pp.outputBitstream = s.bs;
     pp.completionEvent = s.evt;
