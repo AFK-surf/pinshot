@@ -14,8 +14,11 @@ concurrency:
 jobs:
   version:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
+      - name: Record job start
+        shell: bash
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - name: The tag is the app's version
         run: |
@@ -37,6 +40,15 @@ jobs:
             foreach ($e in $errors) { "::error file=$($file.Name),line=$($e.Extent.StartLineNumber)::$($e.Message)"; $bad++ }
           }
           if ($bad) { exit 1 }
+      - name: Check 60s duration target
+        if: always()
+        shell: bash
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job version duration: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::version took ${ELAPSED}s (target <= 60s, hard timeout 180s)"
+          fi
 
   windows:
     needs: version
@@ -50,10 +62,13 @@ jobs:
   release:
     needs: [windows, macos]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 3
     permissions:
       contents: write
     steps:
+      - name: Record job start
+        shell: bash
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           path: assets
@@ -71,6 +86,15 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes \
               assets/pinshot.exe assets/PinShot-mac.dmg assets/PinShot-mac.zip
           fi
+      - name: Check 60s duration target
+        if: always()
+        shell: bash
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job release duration: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::release took ${ELAPSED}s (target <= 60s, hard timeout 180s)"
+          fi
 
   # The download site and the updates: latest.json signed with the release key, pinshot.exe and the Mac build put in
   # the R2 bucket, the site deployed (packaging/publish.ps1, which takes the Mac build from the release made above).
@@ -79,9 +103,12 @@ jobs:
   publish:
     needs: release
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 3
     environment: release
     steps:
+      - name: Record job start
+        shell: bash
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
@@ -115,3 +142,12 @@ jobs:
           done
           echo "::error::pin-shot.pages.dev/dl/latest.json says '$got', not $want"
           exit 1
+      - name: Check 60s duration target
+        if: always()
+        shell: bash
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job publish duration: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::publish took ${ELAPSED}s (target <= 60s, hard timeout 180s)"
+          fi
