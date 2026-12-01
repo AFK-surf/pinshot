@@ -93,6 +93,7 @@ jobs:
 
       - name: Bootstrap pionc2
         if: steps.pion-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 3
         run: |
           set -eu
           OUT_DIR="$PWD/pion/out"

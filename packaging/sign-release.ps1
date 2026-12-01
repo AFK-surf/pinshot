@@ -7,7 +7,7 @@ param(
 # "pinshot-update\n<version>\n<setup_sha256>\n<exe_sha256>\n" signed with the release key (ECDSA P-256, SHA-256), which
 # app/update_win.c checks with the public half it holds. The key's PEM file is at $env:PINSHOT_SIGN_KEY: kept in the
 # owner's still.fail vault (「PinShot 更新签名私钥（ECDSA P-256）」), given to the command that publishes as a file of its
-# own, never kept in the repository or on a machine. OpenSSL is Git for Windows' own.
+# own, never kept in the repository or on a machine. Uses `openssl` from PATH (or Git for Windows on Windows).
 $ErrorActionPreference = 'Stop'
 if (-not $env:PINSHOT_SIGN_KEY -or -not (Test-Path $env:PINSHOT_SIGN_KEY)) {
   throw "PINSHOT_SIGN_KEY names no key file: run this with the release key from the vault"
@@ -15,9 +15,10 @@ if (-not $env:PINSHOT_SIGN_KEY -or -not (Test-Path $env:PINSHOT_SIGN_KEY)) {
 $openssl = @((Get-Command openssl -ErrorAction SilentlyContinue).Source,
   "$env:ProgramFiles\Git\mingw64\bin\openssl.exe", "$env:ProgramFiles\Git\usr\bin\openssl.exe") |
   Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-if (-not $openssl) { throw "openssl not found (Git for Windows has it)" }
-$msg = Join-Path $env:TEMP "pinshot-release-$PID.txt"
-$der = Join-Path $env:TEMP "pinshot-release-$PID.sig"
+if (-not $openssl) { throw "openssl not found on PATH (or Git for Windows)" }
+$tmpDir = if ($env:TEMP) { $env:TEMP } else { [IO.Path]::GetTempPath() }
+$msg = Join-Path $tmpDir "pinshot-release-$PID.txt"
+$der = Join-Path $tmpDir "pinshot-release-$PID.sig"
 try {
   $text = "pinshot-update`n$Version`n$($SetupSha.ToLower())`n$($ExeSha.ToLower())`n"
   [IO.File]::WriteAllBytes($msg, [Text.Encoding]::ASCII.GetBytes($text))
