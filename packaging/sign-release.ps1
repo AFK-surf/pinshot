@@ -16,8 +16,9 @@ $openssl = @((Get-Command openssl -ErrorAction SilentlyContinue).Source,
   "$env:ProgramFiles\Git\mingw64\bin\openssl.exe", "$env:ProgramFiles\Git\usr\bin\openssl.exe") |
   Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 if (-not $openssl) { throw "openssl not found (Git for Windows has it)" }
-$msg = Join-Path $env:TEMP "pinshot-release-$PID.txt"
-$der = Join-Path $env:TEMP "pinshot-release-$PID.sig"
+$tmpDir = if ($env:TEMP) { $env:TEMP } else { [IO.Path]::GetTempPath() }
+$msg = Join-Path $tmpDir "pinshot-release-$PID.txt"
+$der = Join-Path $tmpDir "pinshot-release-$PID.sig"
 try {
   $text = "pinshot-update`n$Version`n$($SetupSha.ToLower())`n$($ExeSha.ToLower())`n"
   [IO.File]::WriteAllBytes($msg, [Text.Encoding]::ASCII.GetBytes($text))

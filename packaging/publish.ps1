@@ -9,17 +9,19 @@ param([string]$Version = "", [switch]$NoMac)
 # attached to the GitHub release v<version> (gh, logged in), waited for here, uploaded to R2 and recorded in latest.json
 # with mac_sha256 / mac_signature (for the zip) and mac_dmg / mac_dmg_sha256 (for the dmg) (-NoMac: Windows alone).
 $ErrorActionPreference = 'Stop'
-$repo = (Resolve-Path "$PSScriptRoot\..").Path
-$appVersion = (Select-String -Path "$repo\src\main.pion" -Pattern '^let app_version : String = "([^"]+)"').Matches[0].Groups[1].Value
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$mainPion = Join-Path (Join-Path $repo 'src') 'main.pion'
+$appVersion = (Select-String -Path $mainPion -Pattern '^let app_version : String = "([^"]+)"').Matches[0].Groups[1].Value
 if (-not $Version) { $Version = $appVersion }
 if ($Version -ne $appVersion) { throw "version $Version is not app_version $appVersion (src/main.pion)" }
-$exe = "$repo\out\Release\pinshot.exe"
+$exe = Join-Path (Join-Path (Join-Path $repo 'out') 'Release') 'pinshot.exe'
 if (-not (Test-Path $exe)) { throw "missing $exe" }
+$tmpDir = if ($env:TEMP) { $env:TEMP } else { [IO.Path]::GetTempPath() }
 $mac = $null
 $macDmg = $null
 if (-not $NoMac) {
-  $mac = Join-Path $env:TEMP "PinShot-mac-$Version.zip"
-  $macDmg = Join-Path $env:TEMP "PinShot-mac-$Version.dmg"
+  $mac = Join-Path $tmpDir "PinShot-mac-$Version.zip"
+  $macDmg = Join-Path $tmpDir "PinShot-mac-$Version.dmg"
   Remove-Item -Force -ErrorAction SilentlyContinue $mac, $macDmg
   # (the workflow takes some 10 minutes from the tag: notarizing is Apple's queue)
   for ($i = 0; $i -lt 90; $i++) {
@@ -36,12 +38,22 @@ if (-not $NoMac) {
   if (-not (Test-Path $mac) -or -not (Test-Path $macDmg)) { throw "missing PinShot-mac.dmg or PinShot-mac.zip on release v${Version}: see the macOS package workflow, or -NoMac" }
 }
 
+$wranglerCmd = Get-Command wrangler -ErrorAction SilentlyContinue
+function Invoke-Wrangler([string[]]$WranglerArgs) {
+  if ($wranglerCmd) {
+    & $wranglerCmd.Source @WranglerArgs
+  } else {
+    npx wrangler @WranglerArgs
+  }
+}
+
 function Put([string]$file, [string]$key, [string]$type) {
-  npx wrangler r2 object put "pinshot/$key" --file $file --content-type $type --remote
+  Invoke-Wrangler @('r2', 'object', 'put', "pinshot/$key", '--file', $file, '--content-type', $type, '--remote')
   if ($LASTEXITCODE) { throw "upload failed: $key" }
 }
 # (signed first: with no key at hand, nothing is put anywhere)
-$json = Join-Path $env:TEMP "pinshot-latest.json"
+$json = Join-Path $tmpDir "pinshot-latest.json"
+$signScript = Join-Path $PSScriptRoot 'sign-release.ps1'
 $exeSize = (Get-Item $exe).Length
 $exeSha = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
 $latest = @{
@@ -50,14 +62,14 @@ $latest = @{
   exe = $exeSize
   setup_sha256 = $exeSha
   exe_sha256 = $exeSha
-  signature = & "$PSScriptRoot\sign-release.ps1" -Version $Version -SetupSha $exeSha -ExeSha $exeSha
+  signature = & $signScript -Version $Version -SetupSha $exeSha -ExeSha $exeSha
 }
 if ($mac) {
   # (the zip named as both files Windows names: what update_mac.m checks the signature of)
   $macSha = (Get-FileHash -Algorithm SHA256 $mac).Hash.ToLower()
   $latest.mac = (Get-Item $mac).Length
   $latest.mac_sha256 = $macSha
-  $latest.mac_signature = & "$PSScriptRoot\sign-release.ps1" -Version $Version -SetupSha $macSha -ExeSha $macSha
+  $latest.mac_signature = & $signScript -Version $Version -SetupSha $macSha -ExeSha $macSha
 }
 if ($macDmg) {
   $latest.mac_dmg = (Get-Item $macDmg).Length
@@ -80,8 +92,8 @@ if ($macDmg) {
 }
 Put $json "latest.json" "application/json"
 
-Push-Location "$repo\site"
+Push-Location (Join-Path $repo 'site')
 try {
-  npx wrangler pages deploy --project-name pin-shot --branch main --commit-dirty=true
+  Invoke-Wrangler @('pages', 'deploy', '--project-name', 'pin-shot', '--branch', 'main', '--commit-dirty=true')
   if ($LASTEXITCODE) { throw "pages deploy failed" }
 } finally { Pop-Location }

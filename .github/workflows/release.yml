@@ -102,7 +102,7 @@ jobs:
   # approved it.
   publish:
     needs: release
-    runs-on: windows-2022
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     environment: release
     steps:
@@ -114,6 +114,20 @@ jobs:
         with:
           name: PinShot-windows
           path: out/Release
+      - name: Cache wrangler CLI
+        id: wrangler-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.wrangler-tools
+          key: wrangler-linux-4.169.0
+      - name: Install wrangler CLI
+        shell: bash
+        run: |
+          set -eu
+          if [ "${{ steps.wrangler-cache.outputs.cache-hit }}" != "true" ]; then
+            npm install --prefix "$HOME/.wrangler-tools" --no-audit --no-fund wrangler@4.169.0
+          fi
+          echo "$HOME/.wrangler-tools/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Sign, put in R2, deploy the site
         shell: pwsh
         env:
