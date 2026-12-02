@@ -22,144 +22,8 @@
 #pragma comment(lib, "runtimeobject.lib")
 
 // Precompiled cs_5_0 bytecodes (fxc /T cs_5_0 /O3 /E main) so HDR capture never loads d3dcompiler_47.dll at runtime.
-// Pass 1 (hdr_tile_max_bc): 8x8 tile max (R32_FLOAT), has_hdr flag, and 64-bit per-pixel HDR bitmask (R32G32_UINT).
-// Pass 2 (to_srgb_bc): negative gamut clamp + 1-pixel masked per-island Extended Reinhard (peak_map, pixel_mask) + sRGB.
-static const uint8_t hdr_tile_max_bc[] = { // 3212 bytes
-  68,88,66,67,223,231,202,57,120,107,126,170,16,103,235,101,169,113,109,161,1,0,0,0,
-  140,12,0,0,5,0,0,0,52,0,0,0,168,3,0,0,184,3,0,0,200,3,0,0,
-  240,11,0,0,82,68,69,70,108,3,0,0,2,0,0,0,0,1,0,0,5,0,0,0,
-  60,0,0,0,0,5,83,67,0,129,0,0,68,3,0,0,82,68,49,49,60,0,0,0,
-  24,0,0,0,32,0,0,0,40,0,0,0,36,0,0,0,12,0,0,0,0,0,0,0,
-  220,0,0,0,2,0,0,0,5,0,0,0,4,0,0,0,255,255,255,255,0,0,0,0,
-  1,0,0,0,13,0,0,0,224,0,0,0,4,0,0,0,5,0,0,0,4,0,0,0,
-  255,255,255,255,0,0,0,0,1,0,0,0,1,0,0,0,233,0,0,0,6,0,0,0,
-  6,0,0,0,1,0,0,0,4,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0,
-  241,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,255,255,255,255,2,0,0,0,
-  1,0,0,0,5,0,0,0,251,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-  0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0,115,114,99,0,116,105,108,101,
-  95,109,97,120,0,104,97,115,95,104,100,114,0,116,105,108,101,95,109,97,115,107,0,75,
-  0,171,171,171,251,0,0,0,8,0,0,0,48,1,0,0,32,0,0,0,0,0,0,0,
-  0,0,0,0,233,0,0,0,1,0,0,0,236,2,0,0,4,0,0,0,0,0,0,0,
-  3,0,0,0,112,2,0,0,0,0,0,0,4,0,0,0,2,0,0,0,128,2,0,0,
-  0,0,0,0,255,255,255,255,0,0,0,0,255,255,255,255,0,0,0,0,164,2,0,0,
-  4,0,0,0,4,0,0,0,2,0,0,0,176,2,0,0,0,0,0,0,255,255,255,255,
-  0,0,0,0,255,255,255,255,0,0,0,0,212,2,0,0,8,0,0,0,4,0,0,0,
-  2,0,0,0,176,2,0,0,0,0,0,0,255,255,255,255,0,0,0,0,255,255,255,255,
-  0,0,0,0,215,2,0,0,12,0,0,0,4,0,0,0,2,0,0,0,176,2,0,0,
-  0,0,0,0,255,255,255,255,0,0,0,0,255,255,255,255,0,0,0,0,217,2,0,0,
-  16,0,0,0,4,0,0,0,2,0,0,0,176,2,0,0,0,0,0,0,255,255,255,255,
-  0,0,0,0,255,255,255,255,0,0,0,0,219,2,0,0,20,0,0,0,4,0,0,0,
-  0,0,0,0,176,2,0,0,0,0,0,0,255,255,255,255,0,0,0,0,255,255,255,255,
-  0,0,0,0,224,2,0,0,24,0,0,0,4,0,0,0,0,0,0,0,176,2,0,0,
-  0,0,0,0,255,255,255,255,0,0,0,0,255,255,255,255,0,0,0,0,229,2,0,0,
-  28,0,0,0,4,0,0,0,0,0,0,0,176,2,0,0,0,0,0,0,255,255,255,255,
-  0,0,0,0,255,255,255,255,0,0,0,0,105,110,118,95,119,104,105,116,101,0,102,108,
-  111,97,116,0,0,0,3,0,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,
-  0,0,0,0,0,0,0,0,0,0,0,0,122,2,0,0,111,120,0,100,119,111,114,100,
-  0,171,171,171,0,0,19,0,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,
-  0,0,0,0,0,0,0,0,0,0,0,0,167,2,0,0,111,121,0,119,0,104,0,112,
-  97,100,48,0,112,97,100,49,0,112,97,100,50,0,171,171,20,3,0,0,0,0,0,0,
-  4,0,0,0,2,0,0,0,32,3,0,0,0,0,0,0,255,255,255,255,0,0,0,0,
-  255,255,255,255,0,0,0,0,36,69,108,101,109,101,110,116,0,171,171,171,0,0,19,0,
-  1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-  0,0,0,0,167,2,0,0,77,105,99,114,111,115,111,102,116,32,40,82,41,32,72,76,
-  83,76,32,83,104,97,100,101,114,32,67,111,109,112,105,108,101,114,32,49,48,46,49,0,
-  73,83,71,78,8,0,0,0,0,0,0,0,8,0,0,0,79,83,71,78,8,0,0,0,
-  0,0,0,0,8,0,0,0,83,72,69,88,32,8,0,0,80,0,5,0,8,2,0,0,
-  106,8,0,1,89,0,0,4,70,142,32,0,0,0,0,0,2,0,0,0,88,24,0,4,
-  0,112,16,0,0,0,0,0,85,85,0,0,156,24,0,4,0,224,17,0,0,0,0,0,
-  85,85,0,0,158,0,0,4,0,224,17,0,1,0,0,0,4,0,0,0,156,24,0,4,
-  0,224,17,0,2,0,0,0,68,68,0,0,95,0,0,2,0,64,2,0,95,0,0,2,
-  50,16,2,0,95,0,0,2,50,32,2,0,104,0,0,2,2,0,0,0,160,0,0,5,
-  0,240,17,0,0,0,0,0,4,0,0,0,64,0,0,0,159,0,0,4,0,240,17,0,
-  1,0,0,0,4,0,0,0,159,0,0,4,0,240,17,0,2,0,0,0,4,0,0,0,
-  155,0,0,4,8,0,0,0,8,0,0,0,1,0,0,0,31,0,0,2,10,64,2,0,
-  166,0,0,7,18,240,17,0,1,0,0,0,1,64,0,0,0,0,0,0,1,64,0,0,
-  0,0,0,0,166,0,0,7,18,240,17,0,2,0,0,0,1,64,0,0,0,0,0,0,
-  1,64,0,0,0,0,0,0,21,0,0,1,190,24,0,1,35,0,0,10,50,0,16,0,
-  0,0,0,0,70,16,2,0,2,64,0,0,8,0,0,0,8,0,0,0,0,0,0,0,
-  0,0,0,0,70,32,2,0,79,0,0,8,66,0,16,0,0,0,0,0,10,0,16,0,
-  0,0,0,0,58,128,32,0,0,0,0,0,0,0,0,0,79,0,0,8,130,0,16,0,
-  0,0,0,0,26,0,16,0,0,0,0,0,10,128,32,0,0,0,0,0,1,0,0,0,
-  1,0,0,7,66,0,16,0,0,0,0,0,58,0,16,0,0,0,0,0,42,0,16,0,
-  0,0,0,0,31,0,4,3,42,0,16,0,0,0,0,0,30,0,0,8,50,0,16,0,
-  0,0,0,0,70,0,16,0,0,0,0,0,150,133,32,0,0,0,0,0,0,0,0,0,
-  54,0,0,8,194,0,16,0,0,0,0,0,2,64,0,0,0,0,0,0,0,0,0,0,
-  0,0,0,0,0,0,0,0,45,0,0,137,194,0,0,128,67,85,21,0,114,0,16,0,
-  0,0,0,0,70,14,16,0,0,0,0,0,70,126,16,0,0,0,0,0,56,0,0,8,
-  114,0,16,0,0,0,0,0,70,2,16,0,0,0,0,0,6,128,32,0,0,0,0,0,
-  0,0,0,0,52,0,0,7,34,0,16,0,0,0,0,0,42,0,16,0,0,0,0,0,
-  26,0,16,0,0,0,0,0,52,0,0,7,18,0,16,0,0,0,0,0,26,0,16,0,
-  0,0,0,0,10,0,16,0,0,0,0,0,18,0,0,1,54,0,0,5,18,0,16,0,
-  0,0,0,0,1,64,0,0,0,0,0,0,21,0,0,1,168,0,0,8,18,240,17,0,
-  0,0,0,0,10,64,2,0,1,64,0,0,0,0,0,0,10,0,16,0,0,0,0,0,
-  49,0,0,7,34,0,16,0,0,0,0,0,1,64,0,0,92,143,130,63,10,0,16,0,
-  0,0,0,0,31,0,4,3,26,0,16,0,0,0,0,0,35,0,0,7,34,0,16,0,
-  0,0,0,0,26,32,2,0,1,64,0,0,8,0,0,0,10,32,2,0,79,0,0,7,
-  66,0,16,0,0,0,0,0,26,0,16,0,0,0,0,0,1,64,0,0,32,0,0,0,
-  31,0,4,3,42,0,16,0,0,0,0,0,41,0,0,7,66,0,16,0,0,0,0,0,
-  1,64,0,0,1,0,0,0,26,0,16,0,0,0,0,0,170,0,0,7,0,240,17,0,
-  1,0,0,0,1,64,0,0,0,0,0,0,42,0,16,0,0,0,0,0,18,0,0,1,
-  41,0,0,7,34,0,16,0,0,0,0,0,1,64,0,0,1,0,0,0,26,0,16,0,
-  0,0,0,0,170,0,0,7,0,240,17,0,2,0,0,0,1,64,0,0,0,0,0,0,
-  26,0,16,0,0,0,0,0,21,0,0,1,21,0,0,1,190,24,0,1,79,0,0,9,
-  242,0,16,0,1,0,0,0,6,64,2,0,2,64,0,0,32,0,0,0,16,0,0,0,
-  8,0,0,0,4,0,0,0,31,0,4,3,10,0,16,0,1,0,0,0,30,0,0,6,
-  34,0,16,0,0,0,0,0,10,64,2,0,1,64,0,0,32,0,0,0,167,0,0,9,
-  34,0,16,0,0,0,0,0,26,0,16,0,0,0,0,0,1,64,0,0,0,0,0,0,
-  6,240,17,0,0,0,0,0,52,0,0,7,18,0,16,0,0,0,0,0,26,0,16,0,
-  0,0,0,0,10,0,16,0,0,0,0,0,168,0,0,8,18,240,17,0,0,0,0,0,
-  10,64,2,0,1,64,0,0,0,0,0,0,10,0,16,0,0,0,0,0,21,0,0,1,
-  190,24,0,1,31,0,4,3,26,0,16,0,1,0,0,0,167,0,0,8,18,0,16,0,
-  0,0,0,0,10,64,2,0,1,64,0,0,0,0,0,0,6,240,17,0,0,0,0,0,
-  30,0,0,6,34,0,16,0,0,0,0,0,10,64,2,0,1,64,0,0,16,0,0,0,
-  167,0,0,9,34,0,16,0,0,0,0,0,26,0,16,0,0,0,0,0,1,64,0,0,
-  0,0,0,0,6,240,17,0,0,0,0,0,52,0,0,7,18,0,16,0,0,0,0,0,
-  26,0,16,0,0,0,0,0,10,0,16,0,0,0,0,0,168,0,0,8,18,240,17,0,
-  0,0,0,0,10,64,2,0,1,64,0,0,0,0,0,0,10,0,16,0,0,0,0,0,
-  21,0,0,1,190,24,0,1,31,0,4,3,42,0,16,0,1,0,0,0,167,0,0,8,
-  18,0,16,0,0,0,0,0,10,64,2,0,1,64,0,0,0,0,0,0,6,240,17,0,
-  0,0,0,0,30,0,0,6,34,0,16,0,0,0,0,0,10,64,2,0,1,64,0,0,
-  8,0,0,0,167,0,0,9,34,0,16,0,0,0,0,0,26,0,16,0,0,0,0,0,
-  1,64,0,0,0,0,0,0,6,240,17,0,0,0,0,0,52,0,0,7,18,0,16,0,
-  0,0,0,0,26,0,16,0,0,0,0,0,10,0,16,0,0,0,0,0,168,0,0,8,
-  18,240,17,0,0,0,0,0,10,64,2,0,1,64,0,0,0,0,0,0,10,0,16,0,
-  0,0,0,0,21,0,0,1,190,24,0,1,31,0,4,3,58,0,16,0,1,0,0,0,
-  167,0,0,8,18,0,16,0,0,0,0,0,10,64,2,0,1,64,0,0,0,0,0,0,
-  6,240,17,0,0,0,0,0,30,0,0,6,34,0,16,0,0,0,0,0,10,64,2,0,
-  1,64,0,0,4,0,0,0,167,0,0,9,34,0,16,0,0,0,0,0,26,0,16,0,
-  0,0,0,0,1,64,0,0,0,0,0,0,6,240,17,0,0,0,0,0,52,0,0,7,
-  18,0,16,0,0,0,0,0,26,0,16,0,0,0,0,0,10,0,16,0,0,0,0,0,
-  168,0,0,8,18,240,17,0,0,0,0,0,10,64,2,0,1,64,0,0,0,0,0,0,
-  10,0,16,0,0,0,0,0,21,0,0,1,190,24,0,1,79,0,0,6,18,0,16,0,
-  0,0,0,0,10,64,2,0,1,64,0,0,2,0,0,0,31,0,4,3,10,0,16,0,
-  0,0,0,0,167,0,0,8,18,0,16,0,0,0,0,0,10,64,2,0,1,64,0,0,
-  0,0,0,0,6,240,17,0,0,0,0,0,30,0,0,6,34,0,16,0,0,0,0,0,
-  10,64,2,0,1,64,0,0,2,0,0,0,167,0,0,9,34,0,16,0,0,0,0,0,
-  26,0,16,0,0,0,0,0,1,64,0,0,0,0,0,0,6,240,17,0,0,0,0,0,
-  52,0,0,7,18,0,16,0,0,0,0,0,26,0,16,0,0,0,0,0,10,0,16,0,
-  0,0,0,0,168,0,0,8,18,240,17,0,0,0,0,0,10,64,2,0,1,64,0,0,
-  0,0,0,0,10,0,16,0,0,0,0,0,21,0,0,1,190,24,0,1,31,0,0,2,
-  10,64,2,0,167,0,0,9,18,0,16,0,0,0,0,0,1,64,0,0,0,0,0,0,
-  1,64,0,0,0,0,0,0,6,240,17,0,0,0,0,0,167,0,0,9,34,0,16,0,
-  0,0,0,0,1,64,0,0,1,0,0,0,1,64,0,0,0,0,0,0,6,240,17,0,
-  0,0,0,0,52,0,0,7,18,0,16,0,0,0,0,0,26,0,16,0,0,0,0,0,
-  10,0,16,0,0,0,0,0,164,0,0,6,242,224,17,0,0,0,0,0,70,21,2,0,
-  6,0,16,0,0,0,0,0,165,0,0,7,18,0,16,0,1,0,0,0,1,64,0,0,
-  0,0,0,0,6,240,17,0,1,0,0,0,165,0,0,7,34,0,16,0,1,0,0,0,
-  1,64,0,0,0,0,0,0,6,240,17,0,2,0,0,0,164,0,0,6,242,224,17,0,
-  2,0,0,0,70,21,2,0,70,0,16,0,1,0,0,0,49,0,0,7,18,0,16,0,
-  0,0,0,0,1,64,0,0,92,143,130,63,10,0,16,0,0,0,0,0,31,0,4,3,
-  10,0,16,0,0,0,0,0,168,0,0,9,18,224,17,0,1,0,0,0,1,64,0,0,
-  0,0,0,0,1,64,0,0,0,0,0,0,1,64,0,0,1,0,0,0,21,0,0,1,
-  21,0,0,1,62,0,0,1,83,84,65,84,148,0,0,0,88,0,0,0,2,0,0,0,
-  0,0,0,0,3,0,0,0,11,0,0,0,10,0,0,0,6,0,0,0,3,0,0,0,
-  11,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-  0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,0,0,0,
-  0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-  0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-  0,0,0,0,0,0,0,0,7,0,0,0,2,0,0,0,3,0,0,0
-};
+// to_srgb_bc: / SDR white, negative gamut clamp, sRGB; anything brighter than SDR white clips to white. Its masked Reinhard
+// branch (has_hdr = 1) is not used: darkening only the bright islands' boxes left visible blocks inside HDR videos.
 static const uint8_t to_srgb_bc[] = { // 2744 bytes
   68,88,66,67,105,174,197,248,75,243,240,158,201,246,156,49,11,178,226,51,1,0,0,0,
   184,10,0,0,5,0,0,0,52,0,0,0,136,2,0,0,152,2,0,0,168,2,0,0,
@@ -292,8 +156,6 @@ static ComPtr<IGraphicsCaptureItemInterop> item_interop;
 static ComPtr<WGC::IDirect3D11CaptureFramePoolStatics2> pool_statics;
 static ComPtr<ID3D11ComputeShader> to_srgb;
 static ComPtr<ID3D11Buffer> to_srgb_k;
-static ComPtr<ID3D11ComputeShader> to_tile_max;
-static ComPtr<ID3D11Buffer> to_tile_k;
 static int ready = 0;
 static CRITICAL_SECTION frame_lock;
 
@@ -328,40 +190,6 @@ static ComPtr<ID3D11Texture2D> kept_staging;
 static ComPtr<ID3D11Texture2D> kept_out;
 static ComPtr<ID3D11UnorderedAccessView> kept_uav;
 
-struct HdrWork {
-  ID3D11Device *dev;
-  int tw, th;
-  ComPtr<ID3D11Texture2D> tile_tex, mask_tex, tile_stg, mask_stg, peak_tex, pmask_tex;
-  ComPtr<ID3D11UnorderedAccessView> tile_uav, mask_uav, flag_uav;
-  ComPtr<ID3D11ShaderResourceView> peak_srv, pmask_srv;
-  ComPtr<ID3D11Buffer> flag_buf, flag_stg;
-  float *peak_buf;
-  uint64_t *mask_buf;
-};
-static HdrWork hdr_work;
-
-static void hdr_work_reset(void) {
-  hdr_work.dev = NULL;
-  hdr_work.tw = hdr_work.th = 0;
-  hdr_work.tile_tex.Reset();
-  hdr_work.mask_tex.Reset();
-  hdr_work.tile_stg.Reset();
-  hdr_work.mask_stg.Reset();
-  hdr_work.peak_tex.Reset();
-  hdr_work.pmask_tex.Reset();
-  hdr_work.tile_uav.Reset();
-  hdr_work.mask_uav.Reset();
-  hdr_work.flag_uav.Reset();
-  hdr_work.peak_srv.Reset();
-  hdr_work.pmask_srv.Reset();
-  hdr_work.flag_buf.Reset();
-  hdr_work.flag_stg.Reset();
-  free(hdr_work.peak_buf);
-  free(hdr_work.mask_buf);
-  hdr_work.peak_buf = NULL;
-  hdr_work.mask_buf = NULL;
-}
-
 static ComPtr<IDXGIOutputDuplication> dd_long_dupl;
 static HMONITOR dd_long_mon;
 static int dd_long_w, dd_long_h, dd_long_got, dd_long_misses;
@@ -374,7 +202,6 @@ static void dd_long_reset(void) {
 
 static void kept_let_go(void) {
   dd_long_reset();
-  hdr_work_reset();
   kept_staging.Reset();
   kept_out.Reset();
   kept_uav.Reset();
@@ -384,8 +211,6 @@ static ComPtr<ID3D11Device> dd_dev;
 static ComPtr<ID3D11DeviceContext> dd_ctx;
 static ComPtr<ID3D11ComputeShader> dd_srgb;
 static ComPtr<ID3D11Buffer> dd_srgb_k;
-static ComPtr<ID3D11ComputeShader> dd_tile_max;
-static ComPtr<ID3D11Buffer> dd_tile_k;
 static LUID dd_luid = {0, 0};
 static int dd_ok = -1;
 
@@ -398,8 +223,6 @@ static void dd_teardown(void) {
   kept_let_go();
   dd_srgb.Reset();
   dd_srgb_k.Reset();
-  dd_tile_max.Reset();
-  dd_tile_k.Reset();
   if (dd_ctx) {
     dd_ctx->ClearState();
     dd_ctx->Flush();
@@ -452,11 +275,8 @@ static int dd_ensure_dev(IDXGIAdapter1 *adap) {
   ComPtr<ID3D10Multithread> mt;
   if (SUCCEEDED(dd_dev.As(&mt))) mt->SetMultithreadProtected(TRUE);
   dd_dev->CreateComputeShader(to_srgb_bc, sizeof to_srgb_bc, NULL, &dd_srgb);
-  dd_dev->CreateComputeShader(hdr_tile_max_bc, sizeof hdr_tile_max_bc, NULL, &dd_tile_max);
   D3D11_BUFFER_DESC bd = {16, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
   dd_dev->CreateBuffer(&bd, NULL, &dd_srgb_k);
-  D3D11_BUFFER_DESC td_k = {32, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
-  dd_dev->CreateBuffer(&td_k, NULL, &dd_tile_k);
   dd_luid = ad.AdapterLuid;
   return 1;
 }
@@ -548,11 +368,8 @@ extern "C" int ps_wgc_ready(void) {
                                     IID_PPV_ARGS(&pool_statics))))
     return 0;
   dev->CreateComputeShader(to_srgb_bc, sizeof to_srgb_bc, NULL, &to_srgb);
-  dev->CreateComputeShader(hdr_tile_max_bc, sizeof hdr_tile_max_bc, NULL, &to_tile_max);
   D3D11_BUFFER_DESC bd = {16, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
   dev->CreateBuffer(&bd, NULL, &to_srgb_k);
-  D3D11_BUFFER_DESC td_k = {32, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
-  dev->CreateBuffer(&td_k, NULL, &to_tile_k);
   ready = 1;
   return 1;
 }
@@ -968,7 +785,6 @@ extern "C" int ps_wgc_borderless_ok(void) {
 static void wgc_dev_teardown(void) {
   for (int i = 0; i < nmons; i++) mon_stop(&mons[i]);
   nmons = 0;
-  if (hdr_work.dev == dev.Get()) hdr_work_reset();
   if (kept_staging) {
     ComPtr<ID3D11Device> kdev;
     kept_staging->GetDevice(&kdev);
@@ -981,8 +797,6 @@ static void wgc_dev_teardown(void) {
   }
   to_srgb.Reset();
   to_srgb_k.Reset();
-  to_tile_max.Reset();
-  to_tile_k.Reset();
   pool_statics.Reset();
   item_interop.Reset();
   if (rt_dev) {
@@ -1079,500 +893,15 @@ static int dd_black;
 
 extern "C" int ps_wgc_dd_black(void) { return dd_black; }
 
-static inline int hdr_raw_bit(const uint64_t *tile_mask, int pitch_u64, int x, int y) {
-  uint64_t m = tile_mask[(size_t)(y >> 3) * (size_t)pitch_u64 + (size_t)(x >> 3)];
-  return (int)((m >> (((y & 7) << 3) | (x & 7))) & 1ULL);
-}
-
-static inline void hdr_clear_bit(uint64_t *mask_out, int tw, int x, int y) {
-  mask_out[(size_t)(y >> 3) * (size_t)tw + (size_t)(x >> 3)] &= ~(1ULL << (((y & 7) << 3) | (x & 7)));
-}
-
-static int hdr_build_peak_map(const float *tile_max, int pitch_floats,
-                              const uint64_t *tile_mask, int pitch_u64,
-                              int tw, int th, int img_w, int img_h,
-                              float *peak_out, uint64_t *mask_out) {
-  int n = tw * th;
-  uint8_t *hdr = (uint8_t *)malloc((size_t)n);
-  uint8_t *dil_h = (uint8_t *)malloc((size_t)n);
-  uint8_t *dil = (uint8_t *)malloc((size_t)n);
-  uint8_t *vis = (uint8_t *)calloc((size_t)n, 1);
-  int *qx = (int *)malloc((size_t)n * sizeof(int));
-  int *qy = (int *)malloc((size_t)n * sizeof(int));
-  if (!hdr || !dil_h || !dil || !vis || !qx || !qy) {
-    free(hdr); free(dil_h); free(dil); free(vis); free(qx); free(qy);
-    return 0;
-  }
-
-  int any_hdr = 0;
-  for (int y = 0; y < th; y++) {
-    const float *row = tile_max + (size_t)y * pitch_floats;
-    uint8_t *dst = hdr + (size_t)y * tw;
-    for (int x = 0; x < tw; x++) {
-      uint8_t h = row[x] > 1.02f ? 1 : 0;
-      dst[x] = h;
-      any_hdr |= h;
-    }
-  }
-  if (!any_hdr) {
-    free(hdr); free(dil_h); free(dil); free(vis); free(qx); free(qy);
-    return 0;
-  }
-
-  const int R = 2;
-  for (int y = 0; y < th; y++) {
-    const uint8_t *src_r = hdr + (size_t)y * tw;
-    uint8_t *dst_r = dil_h + (size_t)y * tw;
-    for (int x = 0; x < tw; x++) {
-      int x0 = x - R > 0 ? x - R : 0;
-      int x1 = x + R < tw - 1 ? x + R : tw - 1;
-      uint8_t m = 0;
-      for (int xx = x0; xx <= x1; xx++) m |= src_r[xx];
-      dst_r[x] = m;
-    }
-  }
-  for (int y = 0; y < th; y++) {
-    int y0 = y - R > 0 ? y - R : 0;
-    int y1 = y + R < th - 1 ? y + R : th - 1;
-    uint8_t *dst_r = dil + (size_t)y * tw;
-    for (int x = 0; x < tw; x++) {
-      uint8_t m = 0;
-      for (int yy = y0; yy <= y1; yy++) m |= dil_h[(size_t)yy * tw + x];
-      dst_r[x] = m;
-    }
-  }
-
-  memset(peak_out, 0, (size_t)n * sizeof(float));
-  memset(mask_out, 0, (size_t)n * sizeof(uint64_t));
-  static const int dx4[4] = {-1, 1, 0, 0};
-  static const int dy4[4] = {0, 0, -1, 1};
-
-  for (int sy = 0; sy < th; sy++) {
-    for (int sx = 0; sx < tw; sx++) {
-      int sidx = sy * tw + sx;
-      if (!dil[sidx] || vis[sidx]) continue;
-      int head = 0, tail = 0;
-      vis[sidx] = 1;
-      qx[tail] = sx;
-      qy[tail] = sy;
-      tail++;
-
-      int px0 = img_w, py0 = img_h, px1 = -1, py1 = -1;
-      int hist[512];
-      memset(hist, 0, sizeof hist);
-      int nvals = 0;
-      float max_v = 0.0f;
-
-      while (head < tail) {
-        int cx = qx[head], cy = qy[head];
-        head++;
-        if (hdr[cy * tw + cx]) {
-          uint64_t m = tile_mask[(size_t)cy * (size_t)pitch_u64 + (size_t)cx];
-          if (m && (cx * 8 < px0 || cx * 8 + 7 > px1 || cy * 8 < py0 || cy * 8 + 7 > py1)) {
-            uint8_t col_or = 0;
-            int ly_lo = 7, ly_hi = 0;
-            for (int ly = 0; ly < 8; ly++) {
-              uint8_t rb = (uint8_t)((m >> (ly * 8)) & 0xFFu);
-              if (rb) {
-                col_or |= rb;
-                if (ly < ly_lo) ly_lo = ly;
-                ly_hi = ly;
-              }
-            }
-            int lx_lo = 0, lx_hi = 7;
-            while (lx_lo < 7 && !(col_or & (1u << lx_lo))) lx_lo++;
-            while (lx_hi > 0 && !(col_or & (1u << lx_hi))) lx_hi--;
-            if (cx * 8 + lx_lo < px0) px0 = cx * 8 + lx_lo;
-            if (cx * 8 + lx_hi > px1) px1 = cx * 8 + lx_hi;
-            if (cy * 8 + ly_lo < py0) py0 = cy * 8 + ly_lo;
-            if (cy * 8 + ly_hi > py1) py1 = cy * 8 + ly_hi;
-          }
-          float v = tile_max[(size_t)cy * pitch_floats + cx];
-          if (v > max_v) max_v = v;
-          int b = (int)((v - 1.0f) * (511.0f / 9.0f));
-          if (b < 0) b = 0;
-          if (b > 511) b = 511;
-          hist[b]++;
-          nvals++;
-        }
-        for (int k = 0; k < 4; k++) {
-          int nx = cx + dx4[k], ny = cy + dy4[k];
-          if (nx < 0 || nx >= tw || ny < 0 || ny >= th) continue;
-          int nidx = ny * tw + nx;
-          if (dil[nidx] && !vis[nidx]) {
-            vis[nidx] = 1;
-            qx[tail] = nx;
-            qy[tail] = ny;
-            tail++;
-          }
-        }
-      }
-
-      if (nvals <= 0 || px1 < px0 || py1 < py0) continue;
-      if (px1 >= img_w) px1 = img_w - 1;
-      if (py1 >= img_h) py1 = img_h - 1;
-
-      int target = (int)(0.98 * (double)(nvals - 1)) + 1;
-      int acc = 0, bin = 511;
-      for (int b = 0; b < 512; b++) {
-        acc += hist[b];
-        if (acc >= target) {
-          bin = b;
-          break;
-        }
-      }
-      float wp = 1.0f + ((float)bin + 0.5f) * (9.0f / 511.0f);
-      if (wp > max_v) wp = max_v;
-      if (wp < 1.05f) wp = 1.05f;
-      if (wp > 10.0f) wp = 10.0f;
-
-      int tx0 = px0 >> 3, tx1 = px1 >> 3, ty0 = py0 >> 3, ty1 = py1 >> 3;
-      for (int ty = ty0; ty <= ty1; ty++) {
-        int ly0 = (ty == ty0) ? (py0 & 7) : 0;
-        int ly1 = (ty == ty1) ? (py1 & 7) : 7;
-        for (int tx = tx0; tx <= tx1; tx++) {
-          int lx0 = (tx == tx0) ? (px0 & 7) : 0;
-          int lx1 = (tx == tx1) ? (px1 & 7) : 7;
-          uint64_t rect_m;
-          if (lx0 == 0 && lx1 == 7 && ly0 == 0 && ly1 == 7) {
-            rect_m = ~0ULL;
-          } else {
-            uint8_t row_bits = (uint8_t)(((1u << (lx1 - lx0 + 1)) - 1u) << lx0);
-            rect_m = 0;
-            for (int ly = ly0; ly <= ly1; ly++) rect_m |= ((uint64_t)row_bits << (ly * 8));
-          }
-          size_t idx = (size_t)ty * (size_t)tw + (size_t)tx;
-          if (wp > peak_out[idx]) peak_out[idx] = wp;
-          mask_out[idx] |= rect_m;
-        }
-      }
-
-      int cw = px1 - px0 + 1, ch = py1 - py0 + 1;
-      int C = (cw < ch ? cw : ch) / 3;
-      if (C > 48) C = 48;
-      if (C >= 4) {
-        const int corners[4][4] = {
-            {px0, py0, 1, 1}, {px1, py0, -1, 1}, {px0, py1, 1, -1}, {px1, py1, -1, -1}};
-        int rf[4][48], cf[4][48];
-        int rx[4], ry[4], r_est[4], has_c[4];
-        int clean_r[4], n_clean = 0;
-
-        for (int ci = 0; ci < 4; ci++) {
-          int cx0 = corners[ci][0], cy0 = corners[ci][1];
-          int dxs = corners[ci][2], dys = corners[ci][3];
-          r_est[ci] = -1;
-          rx[ci] = ry[ci] = 0;
-          has_c[ci] = !hdr_raw_bit(tile_mask, pitch_u64, cx0, cy0);
-          if (!has_c[ci]) continue;
-          for (int dy = 0; dy < C; dy++) {
-            int f = C;
-            for (int dx = 0; dx < C; dx++) {
-              if (hdr_raw_bit(tile_mask, pitch_u64, cx0 + dxs * dx, cy0 + dys * dy)) {
-                f = dx;
-                break;
-              }
-            }
-            if (dy > 0 && f > rf[ci][dy - 1]) f = rf[ci][dy - 1];
-            rf[ci][dy] = f;
-          }
-          for (int dx = 0; dx < C; dx++) {
-            int f = C;
-            for (int dy = 0; dy < C; dy++) {
-              if (hdr_raw_bit(tile_mask, pitch_u64, cx0 + dxs * dx, cy0 + dys * dy)) {
-                f = dy;
-                break;
-              }
-            }
-            if (dx > 0 && f > cf[ci][dx - 1]) f = cf[ci][dx - 1];
-            cf[ci][dx] = f;
-          }
-          rx[ci] = rf[ci][0];
-          ry[ci] = cf[ci][0];
-          int dd = C;
-          for (int d = 0; d < C; d++) {
-            if (hdr_raw_bit(tile_mask, pitch_u64, cx0 + dxs * d, cy0 + dys * d)) {
-              dd = d;
-              break;
-            }
-          }
-          if (rx[ci] >= 4 && rx[ci] <= C - 2 && ry[ci] >= 4 && ry[ci] <= C - 2 &&
-              abs(rx[ci] - ry[ci]) <= 4 && rf[ci][C - 1] == 0 && cf[ci][C - 1] == 0) {
-            float r_avg = 0.5f * (float)(rx[ci] + ry[ci]);
-            if (fabsf((float)dd - r_avg * 0.29289322f) <= 3.0f) {
-              r_est[ci] = (int)(r_avg + 0.5f);
-              clean_r[n_clean++] = r_est[ci];
-            }
-          }
-        }
-
-        int r_sib = 0;
-        if (n_clean >= 2) {
-          for (int a = 0; a < n_clean; a++) {
-            for (int b = a + 1; b < n_clean; b++) {
-              if (clean_r[b] < clean_r[a]) {
-                int tmp = clean_r[a]; clean_r[a] = clean_r[b]; clean_r[b] = tmp;
-              }
-            }
-          }
-          int med = clean_r[n_clean / 2], agree = 0;
-          for (int a = 0; a < n_clean; a++) {
-            if (abs(clean_r[a] - med) <= 3) agree++;
-          }
-          if (agree >= 2) r_sib = med;
-        }
-
-        for (int ci = 0; ci < 4; ci++) {
-          if (!has_c[ci]) continue;
-          int cx0 = corners[ci][0], cy0 = corners[ci][1];
-          int dxs = corners[ci][2], dys = corners[ci][3];
-          if (r_est[ci] >= 4) {
-            float Rf = (float)r_est[ci];
-            float r2 = (Rf - 0.5f) * (Rf - 0.5f);
-            int lim = r_est[ci] + 2 < C ? r_est[ci] + 2 : C;
-            for (int dy = 0; dy < lim; dy++) {
-              for (int dx = 0; dx < lim; dx++) {
-                int x = cx0 + dxs * dx, y = cy0 + dys * dy;
-                if (hdr_raw_bit(tile_mask, pitch_u64, x, y)) continue;
-                float ex = Rf - (float)dx, ey = Rf - (float)dy;
-                if ((dx < rf[ci][dy] && dy < cf[ci][dx]) || (ex * ex + ey * ey > r2)) {
-                  hdr_clear_bit(mask_out, tw, x, y);
-                }
-              }
-            }
-          } else if (r_sib >= 4) {
-            float Rf = (float)r_sib;
-            float r2 = (Rf - 0.5f) * (Rf - 0.5f);
-            int lim = r_sib + 1 < C ? r_sib + 1 : C;
-            for (int dy = 0; dy < lim; dy++) {
-              for (int dx = 0; dx < lim; dx++) {
-                int x = cx0 + dxs * dx, y = cy0 + dys * dy;
-                if (hdr_raw_bit(tile_mask, pitch_u64, x, y)) continue;
-                float ex = Rf - (float)dx, ey = Rf - (float)dy;
-                if (ex * ex + ey * ey > r2) hdr_clear_bit(mask_out, tw, x, y);
-              }
-            }
-          } else if (rx[ci] <= 24 && ry[ci] <= 24 && rf[ci][C - 1] == 0 && cf[ci][C - 1] == 0) {
-            int ly_lim = ry[ci] + 1 < C ? ry[ci] + 1 : C;
-            int lx_lim = rx[ci] + 1 < C ? rx[ci] + 1 : C;
-            for (int dy = 0; dy < ly_lim; dy++) {
-              for (int dx = 0; dx < lx_lim; dx++) {
-                int x = cx0 + dxs * dx, y = cy0 + dys * dy;
-                if (!hdr_raw_bit(tile_mask, pitch_u64, x, y) && dx < rf[ci][dy] && dy < cf[ci][dx]) {
-                  hdr_clear_bit(mask_out, tw, x, y);
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  free(hdr); free(dil_h); free(dil); free(vis); free(qx); free(qy);
-  return 1;
-}
-
-static int hdr_convert_gpu(ID3D11Device *d, ID3D11DeviceContext *c,
-                           ID3D11ComputeShader *tile_cs, ID3D11Buffer *tile_k,
-                           ID3D11ComputeShader *srgb_cs, ID3D11Buffer *srgb_k,
+static int hdr_convert_gpu(ID3D11DeviceContext *c, ID3D11ComputeShader *srgb_cs, ID3D11Buffer *srgb_k,
                            ID3D11ShaderResourceView *src_srv, ID3D11UnorderedAccessView *dst_uav,
-                           float white, uint32_t ox, uint32_t oy, int rw, int rh, int run_tone_map) {
-  uint32_t has_hdr = 0;
-  ComPtr<ID3D11ShaderResourceView> peak_srv, pmask_srv;
-  int tw = (rw + 7) / 8;
-  int th = (rh + 7) / 8;
-  if (run_tone_map && tile_cs && tile_k && tw > 0 && th > 0) {
-    D3D11_TEXTURE2D_DESC td = {};
-    td.Width = (UINT)tw;
-    td.Height = (UINT)th;
-    td.MipLevels = td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_R32_FLOAT;
-    td.SampleDesc.Count = 1;
-    td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-
-    D3D11_TEXTURE2D_DESC md = td;
-    md.Format = DXGI_FORMAT_R32G32_UINT;
-
-    D3D11_BUFFER_DESC fbd = {};
-    fbd.ByteWidth = 4;
-    fbd.Usage = D3D11_USAGE_DEFAULT;
-    fbd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-    fbd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-    fbd.StructureByteStride = 4;
-    uint32_t zero = 0;
-    D3D11_SUBRESOURCE_DATA finit = {&zero, 0, 0};
-
-    D3D11_BUFFER_DESC fsd = {};
-    fsd.ByteWidth = 4;
-    fsd.Usage = D3D11_USAGE_STAGING;
-    fsd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-
-    ComPtr<ID3D11Texture2D> tile_tex, mask_tex;
-    ComPtr<ID3D11UnorderedAccessView> tile_uav, mask_uav, flag_uav;
-    ComPtr<ID3D11Buffer> flag_buf, flag_stg;
-
-    int ok_base = 0;
-    if (long_holds) {
-      if (hdr_work.dev != d || hdr_work.tw != tw || hdr_work.th != th) {
-        hdr_work_reset();
-        if (SUCCEEDED(d->CreateTexture2D(&td, NULL, &hdr_work.tile_tex)) &&
-            SUCCEEDED(d->CreateUnorderedAccessView(hdr_work.tile_tex.Get(), NULL, &hdr_work.tile_uav)) &&
-            SUCCEEDED(d->CreateTexture2D(&md, NULL, &hdr_work.mask_tex)) &&
-            SUCCEEDED(d->CreateUnorderedAccessView(hdr_work.mask_tex.Get(), NULL, &hdr_work.mask_uav)) &&
-            SUCCEEDED(d->CreateBuffer(&fbd, &finit, &hdr_work.flag_buf)) &&
-            SUCCEEDED(d->CreateUnorderedAccessView(hdr_work.flag_buf.Get(), NULL, &hdr_work.flag_uav)) &&
-            SUCCEEDED(d->CreateBuffer(&fsd, NULL, &hdr_work.flag_stg))) {
-          hdr_work.dev = d;
-          hdr_work.tw = tw;
-          hdr_work.th = th;
-        } else {
-          hdr_work_reset();
-        }
-      }
-      if (hdr_work.dev == d) {
-        tile_tex = hdr_work.tile_tex;
-        tile_uav = hdr_work.tile_uav;
-        mask_tex = hdr_work.mask_tex;
-        mask_uav = hdr_work.mask_uav;
-        flag_buf = hdr_work.flag_buf;
-        flag_uav = hdr_work.flag_uav;
-        flag_stg = hdr_work.flag_stg;
-        c->UpdateSubresource(flag_buf.Get(), 0, NULL, &zero, 0, 0);
-        ok_base = 1;
-      }
-    } else {
-      ok_base = SUCCEEDED(d->CreateTexture2D(&td, NULL, &tile_tex)) &&
-                SUCCEEDED(d->CreateUnorderedAccessView(tile_tex.Get(), NULL, &tile_uav)) &&
-                SUCCEEDED(d->CreateTexture2D(&md, NULL, &mask_tex)) &&
-                SUCCEEDED(d->CreateUnorderedAccessView(mask_tex.Get(), NULL, &mask_uav)) &&
-                SUCCEEDED(d->CreateBuffer(&fbd, &finit, &flag_buf)) &&
-                SUCCEEDED(d->CreateUnorderedAccessView(flag_buf.Get(), NULL, &flag_uav)) &&
-                SUCCEEDED(d->CreateBuffer(&fsd, NULL, &flag_stg));
-    }
-
-    if (ok_base) {
-      D3D11_MAPPED_SUBRESOURCE tkp;
-      if (SUCCEEDED(c->Map(tile_k, 0, D3D11_MAP_WRITE_DISCARD, 0, &tkp))) {
-        struct { float inv_white; uint32_t ox, oy, rw, rh, p0, p1, p2; } tk = {
-            1.0f / white, ox, oy, (uint32_t)rw, (uint32_t)rh, 0, 0, 0};
-        memcpy(tkp.pData, &tk, sizeof tk);
-        c->Unmap(tile_k, 0);
-        ID3D11ShaderResourceView *tsrv[1] = {src_srv};
-        ID3D11UnorderedAccessView *tuav[3] = {tile_uav.Get(), flag_uav.Get(), mask_uav.Get()};
-        ID3D11Buffer *tks[1] = {tile_k};
-        c->CSSetShader(tile_cs, NULL, 0);
-        c->CSSetShaderResources(0, 1, tsrv);
-        c->CSSetUnorderedAccessViews(0, 3, tuav, NULL);
-        c->CSSetConstantBuffers(0, 1, tks);
-        c->Dispatch((UINT)tw, (UINT)th, 1);
-        ID3D11ShaderResourceView *no_s[1] = {NULL};
-        ID3D11UnorderedAccessView *no_u[3] = {NULL, NULL, NULL};
-        c->CSSetShaderResources(0, 1, no_s);
-        c->CSSetUnorderedAccessViews(0, 3, no_u, NULL);
-        c->CSSetShader(NULL, NULL, 0);
-
-        c->CopyResource(flag_stg.Get(), flag_buf.Get());
-        D3D11_MAPPED_SUBRESOURCE fmp;
-        uint32_t any_flag = 0;
-        if (SUCCEEDED(c->Map(flag_stg.Get(), 0, D3D11_MAP_READ, 0, &fmp))) {
-          any_flag = *(const uint32_t *)fmp.pData;
-          c->Unmap(flag_stg.Get(), 0);
-        }
-
-        if (any_flag != 0) {
-          D3D11_TEXTURE2D_DESC sd = td;
-          sd.Usage = D3D11_USAGE_STAGING;
-          sd.BindFlags = 0;
-          sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-          D3D11_TEXTURE2D_DESC msd = sd;
-          msd.Format = DXGI_FORMAT_R32G32_UINT;
-          ComPtr<ID3D11Texture2D> tile_stg, mask_stg;
-          if (long_holds && hdr_work.dev == d) {
-            if (!hdr_work.tile_stg) d->CreateTexture2D(&sd, NULL, &hdr_work.tile_stg);
-            if (!hdr_work.mask_stg) d->CreateTexture2D(&msd, NULL, &hdr_work.mask_stg);
-            tile_stg = hdr_work.tile_stg;
-            mask_stg = hdr_work.mask_stg;
-          } else {
-            d->CreateTexture2D(&sd, NULL, &tile_stg);
-            d->CreateTexture2D(&msd, NULL, &mask_stg);
-          }
-          if (tile_stg && mask_stg) {
-            c->CopyResource(tile_stg.Get(), tile_tex.Get());
-            c->CopyResource(mask_stg.Get(), mask_tex.Get());
-            D3D11_MAPPED_SUBRESOURCE tmp, mmp;
-            if (SUCCEEDED(c->Map(tile_stg.Get(), 0, D3D11_MAP_READ, 0, &tmp))) {
-              if (SUCCEEDED(c->Map(mask_stg.Get(), 0, D3D11_MAP_READ, 0, &mmp))) {
-                float *peak_buf = NULL;
-                uint64_t *mask_buf = NULL;
-                int owned_bufs = 0;
-                if (long_holds && hdr_work.dev == d) {
-                  if (!hdr_work.peak_buf) hdr_work.peak_buf = (float *)malloc((size_t)tw * (size_t)th * sizeof(float));
-                  if (!hdr_work.mask_buf) hdr_work.mask_buf = (uint64_t *)malloc((size_t)tw * (size_t)th * sizeof(uint64_t));
-                  peak_buf = hdr_work.peak_buf;
-                  mask_buf = hdr_work.mask_buf;
-                } else {
-                  peak_buf = (float *)malloc((size_t)tw * (size_t)th * sizeof(float));
-                  mask_buf = (uint64_t *)malloc((size_t)tw * (size_t)th * sizeof(uint64_t));
-                  owned_bufs = 1;
-                }
-                if (peak_buf && mask_buf) {
-                  if (hdr_build_peak_map((const float *)tmp.pData, (int)(tmp.RowPitch / sizeof(float)),
-                                         (const uint64_t *)mmp.pData, (int)(mmp.RowPitch / sizeof(uint64_t)),
-                                         tw, th, rw, rh, peak_buf, mask_buf)) {
-                    D3D11_TEXTURE2D_DESC pd = td;
-                    pd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-                    D3D11_TEXTURE2D_DESC pmd = pd;
-                    pmd.Format = DXGI_FORMAT_R32G32_UINT;
-                    if (long_holds && hdr_work.dev == d) {
-                      pd.Usage = D3D11_USAGE_DEFAULT;
-                      pmd.Usage = D3D11_USAGE_DEFAULT;
-                      if (!hdr_work.peak_tex && SUCCEEDED(d->CreateTexture2D(&pd, NULL, &hdr_work.peak_tex)))
-                        d->CreateShaderResourceView(hdr_work.peak_tex.Get(), NULL, &hdr_work.peak_srv);
-                      if (!hdr_work.pmask_tex && SUCCEEDED(d->CreateTexture2D(&pmd, NULL, &hdr_work.pmask_tex)))
-                        d->CreateShaderResourceView(hdr_work.pmask_tex.Get(), NULL, &hdr_work.pmask_srv);
-                      if (hdr_work.peak_tex && hdr_work.peak_srv && hdr_work.pmask_tex && hdr_work.pmask_srv) {
-                        c->UpdateSubresource(hdr_work.peak_tex.Get(), 0, NULL, peak_buf, (UINT)(tw * sizeof(float)), 0);
-                        c->UpdateSubresource(hdr_work.pmask_tex.Get(), 0, NULL, mask_buf, (UINT)(tw * sizeof(uint64_t)), 0);
-                        peak_srv = hdr_work.peak_srv;
-                        pmask_srv = hdr_work.pmask_srv;
-                        has_hdr = 1;
-                      }
-                    } else {
-                      pd.Usage = D3D11_USAGE_IMMUTABLE;
-                      pmd.Usage = D3D11_USAGE_IMMUTABLE;
-                      D3D11_SUBRESOURCE_DATA pinit = {peak_buf, (UINT)(tw * sizeof(float)), 0};
-                      D3D11_SUBRESOURCE_DATA pminit = {mask_buf, (UINT)(tw * sizeof(uint64_t)), 0};
-                      ComPtr<ID3D11Texture2D> peak_tex, pmask_tex;
-                      if (SUCCEEDED(d->CreateTexture2D(&pd, &pinit, &peak_tex)) &&
-                          SUCCEEDED(d->CreateShaderResourceView(peak_tex.Get(), NULL, &peak_srv)) &&
-                          SUCCEEDED(d->CreateTexture2D(&pmd, &pminit, &pmask_tex)) &&
-                          SUCCEEDED(d->CreateShaderResourceView(pmask_tex.Get(), NULL, &pmask_srv))) {
-                        has_hdr = 1;
-                      }
-                    }
-                  }
-                }
-                if (owned_bufs) {
-                  free(peak_buf);
-                  free(mask_buf);
-                }
-                c->Unmap(mask_stg.Get(), 0);
-              }
-              c->Unmap(tile_stg.Get(), 0);
-            }
-          }
-        }
-      }
-    }
-  }
-
+                           float white, uint32_t ox, uint32_t oy, int rw, int rh) {
   D3D11_MAPPED_SUBRESOURCE kp;
   if (FAILED(c->Map(srgb_k, 0, D3D11_MAP_WRITE_DISCARD, 0, &kp))) return 0;
-  struct { float inv_white; uint32_t ox; uint32_t oy; uint32_t has_hdr; } k = {1.0f / white, ox, oy, has_hdr};
+  struct { float inv_white; uint32_t ox; uint32_t oy; uint32_t has_hdr; } k = {1.0f / white, ox, oy, 0};
   memcpy(kp.pData, &k, sizeof k);
   c->Unmap(srgb_k, 0);
-  ID3D11ShaderResourceView *srvs[3] = {src_srv, peak_srv.Get(), pmask_srv.Get()};
+  ID3D11ShaderResourceView *srvs[3] = {src_srv, NULL, NULL};
   ID3D11UnorderedAccessView *uavs[1] = {dst_uav};
   ID3D11Buffer *ks[1] = {srgb_k};
   c->CSSetShader(srgb_cs, NULL, 0);
@@ -1727,9 +1056,7 @@ static void *dd_take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh,
       tex.Reset(); res.Reset(); dupl->ReleaseFrame(); dupl.Reset();
       return NULL;
     }
-    if (!hdr_convert_gpu(dd_dev.Get(), dd_ctx.Get(), dd_tile_max.Get(), dd_tile_k.Get(),
-                         dd_srgb.Get(), dd_srgb_k.Get(), srv.Get(), uav.Get(), white, ox, oy, rw, rh,
-                         color_mode == PS_COLOR_HDR ? 1 : 0)) {
+    if (!hdr_convert_gpu(dd_ctx.Get(), dd_srgb.Get(), dd_srgb_k.Get(), srv.Get(), uav.Get(), white, ox, oy, rw, rh)) {
       tex.Reset(); res.Reset(); dupl->ReleaseFrame(); dupl.Reset();
       return NULL;
     }
@@ -1977,9 +1304,7 @@ static int dd_long_take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int 
       dd_long_dupl->ReleaseFrame();
       return -1;
     }
-    if (!hdr_convert_gpu(dd_dev.Get(), dd_ctx.Get(), dd_tile_max.Get(), dd_tile_k.Get(),
-                         dd_srgb.Get(), dd_srgb_k.Get(), srv.Get(), uav.Get(), white, ox, oy, rw, rh,
-                         color_mode == PS_COLOR_HDR ? 1 : 0)) {
+    if (!hdr_convert_gpu(dd_ctx.Get(), dd_srgb.Get(), dd_srgb_k.Get(), srv.Get(), uav.Get(), white, ox, oy, rw, rh)) {
       tex.Reset();
       res.Reset();
       dd_long_dupl->ReleaseFrame();
@@ -2167,9 +1492,7 @@ static int wgc_long_take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int
                  FAILED(dev->CreateUnorderedAccessView(out.Get(), NULL, &uav)))) {
       return -1;
     }
-    if (!hdr_convert_gpu(dev.Get(), ctx.Get(), to_tile_max.Get(), to_tile_k.Get(),
-                         to_srgb.Get(), to_srgb_k.Get(), srv.Get(), uav.Get(), white, ox, oy, rw, rh,
-                         m->hdr == PS_COLOR_HDR ? 1 : 0)) {
+    if (!hdr_convert_gpu(ctx.Get(), to_srgb.Get(), to_srgb_k.Get(), srv.Get(), uav.Get(), white, ox, oy, rw, rh)) {
       return -1;
     }
     if (long_holds) kept_out = out, kept_uav = uav;
@@ -2383,9 +1706,7 @@ static void *take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh, in
       drop_on_demand();
       return NULL;
     }
-    if (!hdr_convert_gpu(dev.Get(), ctx.Get(), to_tile_max.Get(), to_tile_k.Get(),
-                         to_srgb.Get(), to_srgb_k.Get(), srv.Get(), uav.Get(), white, ox, oy, rw, rh,
-                         m->hdr == PS_COLOR_HDR ? 1 : 0)) {
+    if (!hdr_convert_gpu(ctx.Get(), to_srgb.Get(), to_srgb_k.Get(), srv.Get(), uav.Get(), white, ox, oy, rw, rh)) {
       tex.Reset(); surface.Reset(); access.Reset(); fr.Reset();
       drop_on_demand();
       return NULL;
