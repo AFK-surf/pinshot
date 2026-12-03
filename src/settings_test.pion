@@ -1,0 +1,28 @@
+test "settings: general page shows tray toggle and sidebar quit button" {
+  let saved = settings.untracked()
+  settings.set(Settings::{ ..default_settings(), show_tray: true })
+  settings_tab.set(0)
+  english.set(false)
+
+  let t = ui::Tester::tree(settings_window, w=680.0, h=450.0, platform=0)
+  t.frame()
+  if t.find("显示菜单栏图标").is_none() {
+    panic("macOS settings missing menu bar icon toggle")
+  }
+  if t.find("退出 PinShot").is_none() {
+    panic("settings sidebar missing quit button")
+  }
+  t.dispose()
+
+  let tw = ui::Tester::tree(settings_window, w=680.0, h=450.0, platform=3)
+  tw.frame()
+  if tw.find("显示托盘图标").is_none() {
+    panic("Windows settings missing tray icon toggle")
+  }
+  if tw.find("退出 PinShot").is_none() {
+    panic("Windows settings sidebar missing quit button")
+  }
+  tw.dispose()
+
+  settings.set(saved)
+}

@@ -6,6 +6,8 @@
 
 extern void mb_post(const char *, const char *, size_t, const uint8_t *, size_t);
 static NSStatusItem *statusItem;
+static BOOL trayVisible = YES;
+static NSString *trayMenuSpec;
 static BOOL testing(void) { return getenv("PINSHOT_TEST") != NULL; }
 static NSString *commandName(void) {
   return testing() ? @"org.motion-space.pinshot.test.command" : @"org.motion-space.pinshot.command";
@@ -42,6 +44,8 @@ static NSURL *appData(void) {
   return dir;
 }
 
+static void ps_reopen(void);
+
 @interface PSMenuActions : NSObject
 @property(copy) NSString *chosen;
 @end
@@ -50,7 +54,9 @@ static NSURL *appData(void) {
   self.chosen = sender.representedObject;
 }
 - (void)command:(NSNotification *)note {
-  if ([note.object isEqual:@"capture"])
+  if ([note.object isEqual:@"reopen"])
+    ps_reopen();
+  else if ([note.object isEqual:@"capture"])
     ps_capture_ask();
   else if ([note.object isEqual:@"settings"] || [note.object isEqual:@"quit"])
     ps_post(@{@"do" : @"menu", @"item" : note.object});
@@ -93,7 +99,26 @@ static NSMenu *makeMenu(NSString *spec, BOOL tray) {
   return menu;
 }
 extern void mb_app_set_reopen(void (*fn)(void));
-static void ps_reopen(void) { ps_capture_ask(); }
+static void ps_reopen(void) {
+  if (!trayVisible)
+    ps_post(@{@"do" : @"menu", @"item" : @"settings"});
+  else
+    ps_capture_ask();
+}
+
+static void ensureStatusItem(void) {
+  if (testing() || statusItem != nil)
+    return;
+  statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+  statusItem.button.image = [NSImage imageWithSystemSymbolName:@"camera.viewfinder"
+                                      accessibilityDescription:@"PinShot"];
+  statusItem.button.toolTip = @"PinShot";
+  statusItem.button.target = actions;
+  statusItem.button.action = @selector(click:);
+  [statusItem.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+  if (trayMenuSpec)
+    statusItem.button.menu = makeMenu(trayMenuSpec, YES);
+}
 
 int ps_start(int again) {
   mb_app_set_reopen(ps_reopen);
@@ -106,12 +131,14 @@ int ps_start(int again) {
   NSDistributedNotificationCenter *center = NSDistributedNotificationCenter.defaultCenter;
   if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
     close(fd);
-    [center postNotificationName:commandName()
-                          object:again == 2   ? @"quit"
-                                 : again == 1 ? @"settings"
-                                              : @"capture"
-                        userInfo:nil
-              deliverImmediately:YES];
+    if (again != 3) {
+      [center postNotificationName:commandName()
+                            object:again == 2   ? @"quit"
+                                   : again == 1 ? @"settings"
+                                                : @"reopen"
+                          userInfo:nil
+                deliverImmediately:YES];
+    }
     return 0;
   }
   if (again == 2) {
@@ -123,19 +150,25 @@ int ps_start(int again) {
                     name:commandName()
                   object:nil
       suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
-  if (testing())
-    return 1;
-  statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-  statusItem.button.image = [NSImage imageWithSystemSymbolName:@"camera.viewfinder"
-                                      accessibilityDescription:@"PinShot"];
-  statusItem.button.toolTip = @"PinShot";
-  statusItem.button.target = actions;
-  statusItem.button.action = @selector(click:);
-  [statusItem.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
   return 1;
 }
-int ps_tray_on(void) { return statusItem != nil; }
-void ps_set_menu(moonbit_bytes_t spec) { statusItem.button.menu = makeMenu(lines(spec), YES); }
+void ps_set_tray(int on) {
+  trayVisible = on != 0;
+  if (testing())
+    return;
+  if (trayVisible) {
+    ensureStatusItem();
+    statusItem.visible = YES;
+  } else if (statusItem) {
+    statusItem.visible = NO;
+  }
+}
+int ps_tray_on(void) { return statusItem != nil && statusItem.visible ? 1 : 0; }
+void ps_set_menu(moonbit_bytes_t spec) {
+  trayMenuSpec = lines(spec);
+  if (statusItem)
+    statusItem.button.menu = makeMenu(trayMenuSpec, YES);
+}
 moonbit_bytes_t ps_popup_menu(int wid, moonbit_bytes_t spec) {
   actions.chosen = nil;
   [makeMenu(lines(spec), NO) popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
