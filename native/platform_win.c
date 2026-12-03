@@ -591,6 +591,7 @@ typedef struct {
   int depth;
   HWND *hwnds;
   size_t n, hwnds_cap;
+  RECT parent;
 } WinList;
 
 static HWND *win_hwnds;
@@ -618,11 +619,33 @@ static int rect_on_monitor(RECT r) {
   return IntersectRect(&i, &r, &m) && (i.right - i.left) >= 8 && (i.bottom - i.top) >= 8;
 }
 
+static void inset_dwm_border(HWND h, RECT *r) {
+  if (IsZoomed(h)) return;
+  BOOL ncr = FALSE;
+  if (FAILED(DwmGetWindowAttribute(h, DWMWA_NCRENDERING_ENABLED, &ncr, sizeof ncr)) || !ncr) return;
+  UINT thk = 0;
+  if (FAILED(DwmGetWindowAttribute(h, 37 /* DWMWA_VISIBLE_FRAME_BORDER_THICKNESS */, &thk, sizeof thk)) || thk == 0 || thk > 16) return;
+  RECT cr;
+  if (!GetClientRect(h, &cr)) return;
+  POINT p0 = {0, 0}, p1 = {cr.right, cr.bottom};
+  if (!ClientToScreen(h, &p0) || !ClientToScreen(h, &p1)) return;
+  LONG b = (LONG)thk;
+  // Borderless windows also report non-zero border thickness; require left/right/bottom client inset
+  // (top may be 0 on custom-titlebar apps where DWM still paints its translucent border over top rows).
+  if (p0.x - r->left < b || r->right - p1.x < b || r->bottom - p1.y < b) return;
+  if ((r->right - r->left) <= 2 * b || (r->bottom - r->top) <= 2 * b) return;
+  r->left += b;
+  r->top += b;
+  r->right -= b;
+  r->bottom -= b;
+}
+
 static BOOL CALLBACK child_found(HWND h, LPARAM lp) {
   WinList *l = (WinList *)lp;
   if (!IsWindowVisible(h)) return TRUE;
   RECT r;
   if (!GetWindowRect(h, &r)) return TRUE;
+  if (!IntersectRect(&r, &r, &l->parent)) return TRUE;
   if ((r.right - r.left) < 40 || (r.bottom - r.top) < 24 || !rect_on_monitor(r)) return TRUE;
   list_put(l, r, h);
   return TRUE;
@@ -648,17 +671,22 @@ static BOOL CALLBACK window_found(HWND h, LPARAM lp) {
   RECT r;
   if (is_pin) {
     if (!GetWindowRect(h, &r)) return TRUE;
-  } else if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r)) && !GetWindowRect(h, &r)) {
+  } else if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r))) {
+    inset_dwm_border(h, &r);
+  } else if (!GetWindowRect(h, &r)) {
     return TRUE;
   }
   if ((r.right - r.left) < 8 || (r.bottom - r.top) < 8 || !rect_on_monitor(r)) return TRUE;
   list_put(l, r, h);
-  if (!is_pin) EnumChildWindows(h, child_found, lp);
+  if (!is_pin) {
+    l->parent = r;
+    EnumChildWindows(h, child_found, lp);
+  }
   return TRUE;
 }
 
 static void windows_listed(void) {
-  WinList l = {NULL, 0, 0, 0, NULL, 0, 0};
+  WinList l = {NULL, 0, 0, 0, NULL, 0, 0, {0, 0, 0, 0}};
   EnumWindows(window_found, (LPARAM)&l);
   free(win_list);
   win_list = l.out;
