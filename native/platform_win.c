@@ -741,6 +741,7 @@ static const wchar_t *ps_class(void) {
 #define WM_PS_AGAIN (WM_APP + 41)
 static NOTIFYICONDATAW tray;
 static int tray_on;
+static int tray_want = 1;
 static UINT taskbar_created;
 static HANDLE one_run;
 static HPOWERNOTIFY power_note;
@@ -774,6 +775,7 @@ static void tray_put(void) {
 
 static void tray_gone(void) {
   if (tray_hwnd) Shell_NotifyIconW(NIM_DELETE, &tray);
+  tray_on = 0;
   if (tray.hIcon) {
     DestroyIcon(tray.hIcon);
     tray.hIcon = NULL;
@@ -864,7 +866,7 @@ void ps_quit(void);
 
 static LRESULT CALLBACK tray_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   if (taskbar_created && msg == taskbar_created) {
-    tray_put();
+    if (tray_want) tray_put();
     return 0;
   }
   switch (msg) {
@@ -883,6 +885,7 @@ static LRESULT CALLBACK tray_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == 1) ps_tell("{\"do\":\"menu\",\"item\":\"settings\"}");
       else if (wp == 2) ps_quit();
       else if (wp == 3) ;
+      else if (!tray_want) ps_tell("{\"do\":\"menu\",\"item\":\"settings\"}");
       else capture_asked("again");
       return 0;
     case WM_PS_TRIM:
@@ -1009,7 +1012,6 @@ int32_t ps_start(int32_t again) {
   }
   taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
   ChangeWindowMessageFilterEx(tray_hwnd, taskbar_created, MSGFLT_ALLOW, NULL);
-  tray_put();
   atexit(tray_gone);
   if (!test_run()) {
     RegisterApplicationRestart(L"", RESTART_NO_CRASH | RESTART_NO_HANG);
@@ -1054,6 +1056,16 @@ void ps_tray_note(moonbit_bytes_t title, moonbit_bytes_t text) {
 }
 
 int32_t ps_tray_on(void) { return tray_on; }
+
+void ps_set_tray(int32_t on) {
+  tray_want = on ? 1 : 0;
+  if (test_run()) return;
+  if (tray_want) {
+    if (!tray_on && tray_hwnd) tray_put();
+  } else {
+    if (tray_on) tray_gone();
+  }
+}
 
 int32_t ps_hotkey(int32_t which, int32_t mods, int32_t vk) {
   if (which <= 0 || which >= HK_MOST || !tray_hwnd) return 0;
