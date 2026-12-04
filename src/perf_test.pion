@@ -1,0 +1,189 @@
+import "hostapi"
+import "pixels"
+
+// The code these replaced, kept to check that what they make is the same, byte for byte.
+
+fn old_bytes_from_arr(arr : Array[Byte]) -> Bytes {
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < arr.length() {
+    sb.write_byte(arr[i])
+    i += 1
+  }
+  sb.to_string().to_bytes()
+}
+
+fn old_shown_bytes(w : Int, h : Int, px : Bytes) -> Bytes {
+  let n = w * h
+  let mut solid = true
+  for i in 0..<n {
+    if px[i * 4 + 3] != (0xff as Byte) {
+      solid = false
+      break
+    }
+  }
+  if !solid || hostapi::platform() != 3 {
+    return pixels::png(w, h, pixels::bytes_to_fixed(px))
+  }
+  let size = 54 + n * 4
+  let b = Array::make(size, (0x00 as Byte))
+  let le32 = fn(at : Int, v : Int) {
+    b[at] = (v & 0xFF).to_byte()
+    b[at + 1] = ((v >> 8) & 0xFF).to_byte()
+    b[at + 2] = ((v >> 16) & 0xFF).to_byte()
+    b[at + 3] = ((v >> 24) & 0xFF).to_byte()
+  }
+  b[0] = (66 as Byte)
+  b[1] = (77 as Byte)
+  le32(2, size)
+  le32(10, 54)
+  le32(14, 40)
+  le32(18, w)
+  le32(22, -h)
+  b[26] = (0x01 as Byte)
+  b[28] = (0x20 as Byte)
+  le32(34, n * 4)
+  for i in 0..<n {
+    let s = i * 4
+    let o = 54 + s
+    b[o] = px[s + 2]
+    b[o + 1] = px[s + 1]
+    b[o + 2] = px[s]
+    b[o + 3] = (0xff as Byte)
+  }
+  old_bytes_from_arr(b)
+}
+
+fn old_cell_mean(gx : Int, gy : Int, cell : Int, sample : Int) -> Int {
+  let off = (sample - cell) / 2
+  let key = frozen_key.untracked()
+  let gw = (mon.v.w + cell - 1) / cell + 1
+  let gh = (mon.v.h + cell - 1) / cell + 1
+  if gx < 0 || gy < 0 || gx >= gw || gy >= gh || key == "" {
+    return mean_color(gx * cell - off, gy * cell - off, sample)
+  }
+  let mut found : Option[MeanGrid] = None
+  for mg in mean_grids {
+    if mg.key == key && mg.cell == cell && mg.sample == sample && mg.gw == gw && mg.gh == gh {
+      found = Some(mg)
+      break
+    }
+  }
+  let g = match found {
+    Some(g) => g
+    None => {
+      let g = MeanGrid::{ key, cell, sample, gw, gh, means: Array::make(gw * gh, -1) }
+      if mean_grids.length() >= 3 {
+        let _ = ui::array_remove_at(mean_grids, 0)
+      }
+      mean_grids.push(g)
+      g
+    }
+  }
+  let i = gy * gw + gx
+  let v = g.means[i]
+  if v >= 0 {
+    return v
+  }
+  let c = mean_color(gx * cell - off, gy * cell - off, sample)
+  g.means[i] = c
+  c
+}
+
+fn old_blur_picture(gw : Int, gh : Int, cell : Int, sample : Int) -> Bytes {
+  let px = Array::make(gw * gh * 4, (0x00 as Byte))
+  for j in 0..<gh {
+    for i in 0..<gw {
+      let c = old_cell_mean(i, j, cell, sample)
+      let at = (j * gw + i) * 4
+      px[at] = ((c >> 16) & 0xFF).to_byte()
+      px[at + 1] = ((c >> 8) & 0xFF).to_byte()
+      px[at + 2] = (c & 0xFF).to_byte()
+      px[at + 3] = (0xff as Byte)
+    }
+  }
+  old_shown_bytes(gw, gh, old_bytes_from_arr(px))
+}
+
+fn test_noise(n : Int, seed : Int) -> Array[Byte] {
+  let a : Array[Byte] = Array::make(n, 0x00 as Byte)
+  let mut x = seed * 2654435 + 1
+  for i in 0..<n {
+    x = (x * 1103515245 + 12345) & 0x7FFFFFFF
+    a[i] = ((x >> 16) & 0xFF).to_byte()
+  }
+  a
+}
+
+test "perf: byte helpers, shown pictures and blur pictures are what the code before made" {
+  for n in [0, 1, 7, 64, 1000] {
+    let a = test_noise(n, n)
+    assert_true(bytes_from_arr(a) == old_bytes_from_arr(a))
+    let f = FixedArray::make(n, 0x00 as Byte)
+    for i in 0..<n {
+      f[i] = a[i]
+    }
+    assert_true(bytes_from_fixed(f) == old_bytes_from_arr(a))
+  }
+  let h = hostapi::host()
+  let orig = h.platform
+  for plat in [0, 3] {
+    h.platform = fn() -> Int { plat }
+    for sz in [(1, 1), (3, 2), (17, 9)] {
+      let (w, hh) = sz
+      let px = old_bytes_from_arr(test_noise(w * hh * 4, w))
+      assert_true(shown_bytes(w, hh, px) == old_shown_bytes(w, hh, px))
+      for i in 0..<(w * hh) {
+        px[i * 4 + 3] = 0xFF.to_byte()
+      }
+      assert_true(shown_bytes(w, hh, px) == old_shown_bytes(w, hh, px))
+    }
+    // (means held for the capture, some cells not yet worked out, and none held at all)
+    mon.v = Rect::{ x: 0, y: 0, w: 101, h: 67 }
+    for key in ["test-capture", ""] {
+      frozen_key.set(key)
+      mean_grids.clear()
+      let cell = 6
+      let sample = 22
+      let gw = (101 + cell - 1) / cell
+      let gh = (67 + cell - 1) / cell
+      match mean_grid_of(cell, sample) {
+        Some(g) => {
+          let r = test_noise(g.means.length(), 5)
+          for i in 0..<g.means.length() {
+            g.means[i] = if i % 7 == 3 { -1 } else { (r[i].to_int() << 16) | (r[i].to_int() * 3 & 0xFF) << 8 | 0x42 }
+          }
+          let kept = g.means.copy()
+          let fresh = blur_picture(gw, gh, cell, sample)
+          for i in 0..<kept.length() {
+            g.means[i] = kept[i]
+          }
+          assert_true(fresh == old_blur_picture(gw, gh, cell, sample))
+        }
+        None => assert_true(blur_picture(gw, gh, cell, sample) == old_blur_picture(gw, gh, cell, sample))
+      }
+    }
+  }
+  h.platform = orig
+  frozen_key.set("")
+  mean_grids.clear()
+}
+
+test "perf: a copied picture's PNG is the same from Bytes at once as from rows one at a time" {
+  for sz in [(1, 1), (2, 3), (31, 17), (300, 41)] {
+    let (w, h) = sz
+    let rgba = old_bytes_from_arr(test_noise(w * h * 4, w + h))
+    let old = {
+      let pr = pixels::PngRows::new(w, h)
+      for y in 0..<h {
+        let row = FixedArray::make(w * 4, 0x00 as Byte)
+        for i in 0..<(w * 4) {
+          row[i] = rgba[y * w * 4 + i]
+        }
+        pr.add(row, 1)
+      }
+      pixels::png_with_dpi(pr.end(), 144.0)
+    }
+    assert_true(rgba_png(rgba, w, h, 144.0) == old)
+  }
+}

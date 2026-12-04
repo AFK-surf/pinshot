@@ -513,23 +513,11 @@ fn str_replace_all(s : String, old : String, rep : String) -> String {
 }
 
 fn bytes_from_arr(arr : Array[Byte]) -> Bytes {
-  let sb = StringBuilder::new()
-  let mut i = 0
-  while i < arr.length() {
-    sb.write_byte(arr[i])
-    i += 1
-  }
-  sb.to_string().to_bytes()
+  bytes_from_ptr(array_data_ptr(arr), arr.length())
 }
 
 fn bytes_from_fixed(arr : FixedArray[Byte]) -> Bytes {
-  let sb = StringBuilder::new()
-  let mut i = 0
-  while i < arr.length() {
-    sb.write_byte(arr[i])
-    i += 1
-  }
-  sb.to_string().to_bytes()
+  bytes_from_ptr(fixed_array_data_ptr(arr), arr.length())
 }
 
 fn numbers_of(s : String) -> Array[Double] {
