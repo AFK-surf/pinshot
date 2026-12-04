@@ -543,3 +543,32 @@ test "translate: a drawing cleared or given up lets go of its words at once" {
   pin_tr_clear(p)
   cap_text.set(None)
 }
+
+test "translate: Esc while a pin's text is translated cancels the translation, the text kept" {
+  let ws = [ow(0, 0, false, 0.1, 0.1, 0.2, 0.1, "one"), ow(0, 0, true, 0.4, 0.1, 0.2, 0.1, "two")]
+  let p = new_pin(tiny_png(), 400, 200)
+  let what = "pin:esc-test"
+  let wid = 987002
+  pins[what] = p
+  p.ocr_on.set(true)
+  p.ocr.set(PinOcr::Ready(ws, ocr_full_text(ws)))
+  let t = ui::Tester::tree(pin_window(wid, what), w=400.0, h=200.0)
+  t.frame()
+  for round in 0..<20 {
+    p.tr.set(TrWorking)
+    p.tr_on.set(true)
+    p.tr_req.v = 700000 + round
+    tr_drawing[p.tr_req.v] = (p, [])
+    t.key(ui::key_escape)
+    t.frame(ms=16.0)
+    if p.tr.untracked() is TrWorking || p.tr_req.v != 0 || tr_drawing.get(700000 + round).is_some() {
+      panic("round \{round}: Esc left the translation going")
+    }
+    if !p.ocr_on.untracked() || !(pins.get(what) is Some(_)) {
+      panic("round \{round}: Esc left the text as well")
+    }
+  }
+  t.dispose()
+  pins.remove(what)
+  pin_roots.remove(wid)
+}
