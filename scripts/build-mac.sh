@@ -1,5 +1,6 @@
 #!/bin/bash
 set -eu
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 mkdir -p out/Release out/build

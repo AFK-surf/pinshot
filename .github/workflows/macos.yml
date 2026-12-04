@@ -32,6 +32,9 @@ permissions:
 jobs:
   package:
     runs-on: macos-15
+    # (pin deployment target so pionc/build-runtime.sh do not drift to the runner's macOS patch version)
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
     # (PR and master CI stay under a 3-minute hard cap; release/dispatch runs also wait on Apple's remote notarytool)
     timeout-minutes: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) && 15 || 3 }}
     steps:
@@ -79,17 +82,17 @@ jobs:
             pion/out/pionc2
             pion/out/qbe
             pion/out/libpionrt.a
-          key: pion-macos-arm64-ce3bdf885bf5ac4f30e140ed823c07f091782021
+          key: pion-macos-arm64-ce3bdf885bf5ac4f30e140ed823c07f091782021-mt15.0
 
       # (pionc's content-addressed cache: what an unchanged package compiled to is taken from it, not compiled again)
       - name: Cache pionc objects
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: pion-cas-macos-arm64-ce3bdf885bf5ac4f30e140ed823c07f091782021-8f3118ba-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
+          key: pion-cas-macos-arm64-ce3bdf885bf5ac4f30e140ed823c07f091782021-mt15.0-8f3118ba-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
           restore-keys: |
-            pion-cas-macos-arm64-ce3bdf885bf5ac4f30e140ed823c07f091782021-8f3118ba-
-            pion-cas-macos-arm64-ce3bdf885bf5ac4f30e140ed823c07f091782021-
+            pion-cas-macos-arm64-ce3bdf885bf5ac4f30e140ed823c07f091782021-mt15.0-8f3118ba-
+            pion-cas-macos-arm64-ce3bdf885bf5ac4f30e140ed823c07f091782021-mt15.0-
 
       - name: Bootstrap pionc2
         if: steps.pion-cache.outputs.cache-hit != 'true'
@@ -129,7 +132,7 @@ jobs:
             pion/out/pionc2
             pion/out/qbe
             pion/out/libpionrt.a
-          key: pion-macos-arm64-ce3bdf885bf5ac4f30e140ed823c07f091782021
+          key: pion-macos-arm64-ce3bdf885bf5ac4f30e140ed823c07f091782021-mt15.0
 
       - name: Build PinShot.app
         timeout-minutes: 3
