@@ -177,12 +177,6 @@ static void tell(void) {
   mb_post("ps", json, (size_t)n, NULL, 0);
 }
 
-static moonbit_bytes_t bytes_of(const void *p, size_t n) {
-  moonbit_bytes_t b = moonbit_make_bytes((int32_t)n, 0);
-  if (n) memcpy(b, p, n);
-  return b;
-}
-
 static LONG long_helper_seq;
 
 static void long_helper_stop(void) {
@@ -572,15 +566,6 @@ void ps_long_exclude(int32_t wid) {
 
 void ps_long_end(void) { let_go(); }
 
-moonbit_bytes_t ps_long_info(void) {
-  if (!L.core.out_h) return moonbit_make_bytes(0, 0);
-  char s[96];
-  int n = snprintf(s, sizeof s, "%d,%d,%d,%d,%d", L.core.w, L.core.out_h, L.core.pictures, L.core.lost, L.core.full);
-  return bytes_of(s, (size_t)n);
-}
-
-void ps_long_preview_free(void) {}
-
 moonbit_bytes_t ps_long_preview(int32_t box_w, int32_t box_h, int32_t from_row) {
   int from = 0, src_h = 0, pw = 0, ph = 0;
   if (!ls_preview_dims(&L.core, box_w, box_h, from_row, &from, &src_h, &pw, &ph)) return moonbit_make_bytes(0, 0);
@@ -637,16 +622,6 @@ static int encode_png_bgra(uint8_t *px, int w, int h, uint8_t **out_buf, size_t 
   if (f) IWICImagingFactory_Release(f);
   if (SUCCEEDED(co)) CoUninitialize();
   return ok;
-}
-
-moonbit_bytes_t ps_long_png(void) {
-  if (!L.core.out_h || !L.core.out) return moonbit_make_bytes(0, 0);
-  uint8_t *buf = NULL;
-  size_t len = 0;
-  if (!encode_png_bgra(L.core.out, L.core.w, L.core.out_h, &buf, &len)) return moonbit_make_bytes(0, 0);
-  moonbit_bytes_t got = bytes_of(buf, len);
-  free(buf);
-  return got;
 }
 
 static DWORD WINAPI export_thread(void *arg) {

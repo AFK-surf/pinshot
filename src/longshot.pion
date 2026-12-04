@@ -615,7 +615,6 @@ fn long_gone() -> Unit {
   long_tips.dismiss()
   long_clear_preview_images()
   long_root.v = None
-  ps_long_preview_free()
   trim_soon()
 }
 
