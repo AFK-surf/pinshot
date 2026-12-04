@@ -413,3 +413,66 @@ test "record: the export preview is aspect-fitted inside the stage and unmounted
   t.frames_unjudged(false)
   t.dispose()
 }
+
+test "record: capture-to-record flag opens on recent request and hides annotation toolbar" {
+  let saved_cap = capture_recording.untracked()
+  let saved_tr = capture_translating.untracked()
+  let saved_sel = sel.untracked()
+  let saved_hand = hand.untracked()
+  let saved_capturing = capturing.untracked()
+  let saved_wid = rec_wid.v
+  let saved_exp = exporting.v
+  let saved_long = long_wid.v
+  capture_translate_asked.v = ps_now_ms()
+  capture_record_asked.v = ps_now_ms()
+  capture_record_opening()
+  if !capture_recording.untracked() {
+    panic("capture_record_opening did not arm capture_recording on recent request")
+  }
+  sel.set(Some(Rect::{ x: 10, y: 10, w: 200, h: 120 }))
+  hand.set(Free)
+  if bar_shown() {
+    panic("annotation toolbar must stay hidden during capture-to-record")
+  }
+  // Pressing the record hotkey again while capturing in capture-to-record mode closes capture cleanly
+  capturing.set(true)
+  rec_wid.v = 0
+  exporting.v = ""
+  long_wid.v = 0
+  capture_to_record()
+  if capturing.untracked() || capture_recording.untracked() {
+    panic("capture_to_record while capture_recording is active must close capture")
+  }
+  // When capture_record_picked runs while rec_out cannot open (e.g. exporting busy), it resets capture_recording cleanly
+  capture_recording.set(true)
+  sel.set(Some(Rect::{ x: 10, y: 10, w: 200, h: 120 }))
+  exporting.v = "busy"
+  capture_record_picked()
+  if capture_recording.untracked() {
+    panic("capture_record_picked must clear capture_recording when rec_out did not open")
+  }
+  exporting.v = ""
+  // When rec_wid is already open, capture_record_picked leaves state untouched
+  capture_recording.set(true)
+  rec_wid.v = 99
+  capture_record_picked()
+  if !capture_recording.untracked() || bar_shown() {
+    panic("capture_record_picked must not drop capture_recording prematurely while rec_wid is open")
+  }
+  rec_wid.v = 0
+  capture_record_asked.v = -1.0e9
+  capture_record_opening()
+  if capture_recording.untracked() {
+    panic("stale capture_record_asked must not arm capture_recording")
+  }
+  capture_recording.set(saved_cap)
+  capture_translating.set(saved_tr)
+  sel.set(saved_sel)
+  hand.set(saved_hand)
+  capturing.set(saved_capturing)
+  rec_wid.v = saved_wid
+  exporting.v = saved_exp
+  long_wid.v = saved_long
+  capture_translate_asked.v = -1.0e9
+  capture_record_asked.v = -1.0e9
+}

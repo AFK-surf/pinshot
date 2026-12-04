@@ -23,6 +23,7 @@ fn gen_settings(r : Rng) -> Settings {
     confirm_key: gen_hotkey(r),
     restore_key: gen_hotkey(r),
     translate_key: gen_hotkey(r),
+    record_key: gen_hotkey(r),
     pin_top: r.percent(50),
     pin_alpha: r.int(25, 255),
     save_format: r.int(0, 2),
@@ -56,7 +57,7 @@ fn hotkey_ok(h : Hotkey) -> Bool {
 
 fn settings_in_range(s : Settings) -> Bool {
   hotkey_ok(s.capture_key) && hotkey_ok(s.pin_key) && hotkey_ok(s.confirm_key) && hotkey_ok(s.restore_key) &&
-  hotkey_ok(s.translate_key) && s.pin_alpha >= 25 && s.pin_alpha <= 255 && s.save_format >= 0 && s.save_format <= 2 &&
+  hotkey_ok(s.translate_key) && hotkey_ok(s.record_key) && s.pin_alpha >= 25 && s.pin_alpha <= 255 && s.save_format >= 0 && s.save_format <= 2 &&
   s.language >= 0 && s.language <= 2 && (s.tr_provider == "google" || tr_llms.contains(s.tr_provider)) &&
   tr_llms.contains(s.tr_llm) && tr_targets.contains(s.tr_target) && s.save_dir != ""
 }

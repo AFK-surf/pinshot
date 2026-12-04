@@ -651,17 +651,23 @@ static BOOL CALLBACK child_found(HWND h, LPARAM lp) {
   return TRUE;
 }
 
+static HWND own_window(int wid);
+
 static BOOL CALLBACK window_found(HWND h, LPARAM lp) {
   WinList *l = (WinList *)lp;
   if (!IsWindowVisible(h) || IsIconic(h)) return TRUE;
   DWORD pid = 0;
   GetWindowThreadProcessId(h, &pid);
-  int is_pin = pid == GetCurrentProcessId() && GetPropW(h, L"PinShot.Pin") != NULL;
-  if (pid == GetCurrentProcessId() && !is_pin) return TRUE;
+  int is_self = pid == GetCurrentProcessId();
+  int is_pin = is_self && GetPropW(h, L"PinShot.Pin") != NULL;
+  LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+  if (is_self && !is_pin &&
+      (h == own_window(0) || GetPropW(h, L"PinShot.Own") != NULL || (ex & WS_EX_TOOLWINDOW) != 0)) {
+    return TRUE;
+  }
   BOOL cloaked = FALSE;
   DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
   if (cloaked) return TRUE;
-  LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
   if ((ex & WS_EX_TRANSPARENT) && (ex & WS_EX_LAYERED)) return TRUE;
   if (ex & WS_EX_LAYERED) {
     BYTE alpha = 255;
@@ -747,7 +753,7 @@ static HANDLE one_run;
 static HPOWERNOTIFY power_note;
 static int wts_note;
 
-enum { HK_CAPTURE = 1, HK_PIN_CLIP = 2, HK_PINS = 3, HK_RESTORE = 4, HK_TRANSLATE = 5, HK_MOST = 6 };
+enum { HK_CAPTURE = 1, HK_PIN_CLIP = 2, HK_PINS = 3, HK_RESTORE = 4, HK_TRANSLATE = 5, HK_RECORD = 6, HK_MOST = 7 };
 static int hk_on[HK_MOST];
 
 static HICON own_icon(int size) {
@@ -843,8 +849,6 @@ static char ask_waiting[16];
 static void gpu_trim_now(int force_trim);
 #define WM_PS_TRIM (WM_APP + 43)
 
-static HWND own_window(int wid);
-
 static void capture_asked(const char *by) {
   if (capture_open == 2) {
     lstrcpynA(ask_waiting, by, sizeof ask_waiting);
@@ -880,6 +884,7 @@ static LRESULT CALLBACK tray_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       else if (wp == HK_PINS) ps_tell("{\"do\":\"pins\"}");
       else if (wp == HK_RESTORE) ps_tell("{\"do\":\"pin-restore\"}");
       else if (wp == HK_TRANSLATE) ps_tell("{\"do\":\"capture-translate\"}");
+      else if (wp == HK_RECORD) ps_tell("{\"do\":\"capture-record\"}");
       return 0;
     case WM_PS_AGAIN:
       if (wp == 1) ps_tell("{\"do\":\"menu\",\"item\":\"settings\"}");
@@ -1406,6 +1411,7 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
       RemovePropW(h, L"PinShot.Clear");
       RemovePropW(h, L"PinShot.Cloaked");
       RemovePropW(h, L"PinShot.Wid");
+      RemovePropW(h, L"PinShot.Own");
       RemovePropW(h, L"PinShot.Pin");
       RemovePropW(h, L"PinShot.HitInset");
       RemovePropW(h, L"PinShot.HitHeld");
@@ -1472,6 +1478,7 @@ int32_t ps_own(int32_t wid, int32_t topmost) {
   if (topmost == 2) ex |= WS_EX_NOACTIVATE;
   SetWindowLongPtrW(h, GWL_EXSTYLE, ex);
   SetPropW(h, L"PinShot.Wid", (HANDLE)(INT_PTR)wid);
+  SetPropW(h, L"PinShot.Own", (HANDLE)1);
   DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_DONOTROUND;
   DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof corner);
   COLORREF no_border = 0xFFFFFFFEu;
@@ -1650,9 +1657,10 @@ typedef struct {
 
 static BOOL CALLBACK label_each(HWND h, LPARAM lp) {
   LabelFind *f = (LabelFind *)lp;
+  if (!IsWindowVisible(h) || IsIconic(h)) return TRUE;
   DWORD pid = 0;
   GetWindowThreadProcessId(h, &pid);
-  if (pid == f->self || !IsWindowVisible(h) || IsIconic(h)) return TRUE;
+  if (pid == f->self && (h == own_window(0) || GetPropW(h, L"PinShot.Own") != NULL)) return TRUE;
   BOOL cloaked = FALSE;
   if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof cloaked)) && cloaked) return TRUE;
   if (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return TRUE;

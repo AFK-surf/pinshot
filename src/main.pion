@@ -146,6 +146,7 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
     "pin-clipboard" => pin_clipboard()
     "pin-restore" => restore_pin()
     "capture-translate" => capture_to_translate()
+    "capture-record" => capture_to_record()
     "ocr" => ocr_told(o, bytes)
     "http" => http_told(o, bytes)
     "tr-words" => tr_words_told(o, bytes)
@@ -244,6 +245,7 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
       match jstr(o, "item", "") {
         "capture" => ps_capture_ask()
         "capture-translate" => capture_to_translate()
+        "capture-record" => capture_to_record()
         "pin-clip" => pin_clipboard()
         "pin-restore" => restore_pin()
         "pins" => pins_toggle()

@@ -708,6 +708,98 @@ fn rec_est_bytes(fmt : Int, qual : Int, max_side : Int, gif_fps : Int) -> Double
   }
 }
 
+/// This capture is one to record: the part picked enters recording as soon as it is picked.
+let capture_recording : signals::Signal[Bool] = signals::signal(false)
+
+/// When a capture to record was last asked for (matching capture_translate_asked).
+let capture_record_asked : signals::Ref[Double] = signals::ref_new(-1.0e9)
+
+fn capture_record_opening() -> Unit {
+  let asked = capture_record_asked.v
+  capture_record_asked.v = -1.0e9
+  capture_recording.set(ps_now_ms() - asked < 3000.0)
+}
+
+/// The capture-to-record key or menu item: when idle, opens capture to pick an area and enters recording once picked;
+/// pressed while the record bar is ready, starts recording; while recording/paused, stops it.
+fn capture_to_record() -> Unit {
+  if !rec_here() || exporting.v != "" || long_wid.v != 0 {
+    return
+  }
+  if rec_wid.v != 0 {
+    let ph = rec_phase.untracked()
+    if ph == 0 {
+      rec_start_now()
+    } else if ph == 1 || ph == 2 {
+      rec_finish_capture()
+    } else {
+      let _ = ui::window_front_here(rec_wid.v)
+    }
+    return
+  }
+  if capturing.untracked() {
+    if capture_recording.untracked() {
+      close_capture()
+    }
+    return
+  }
+  capture_translate_asked.v = -1.0e9
+  capture_record_asked.v = ps_now_ms()
+  ps_capture_ask()
+}
+
+fn capture_record_picked() -> Unit {
+  if !capture_recording.untracked() || rec_wid.v != 0 {
+    return
+  }
+  if sel.untracked().is_none() {
+    return
+  }
+  // Keep capture_recording armed across rec_out() so bar_shown() stays false
+  // and the annotation toolbar does not flash or morph while handing off;
+  // close_capture() clears it on handoff (or clear here if rec_out() did not open).
+  rec_out()
+  if rec_wid.v == 0 {
+    capture_recording.set(false)
+  }
+}
+
+fn capture_record_hint(stage : view::View) -> Unit {
+  let _ = stage.box(fn(o) {
+    let _ = o
+    .over(view::Live::Is(true))
+    .presses(view::Live::Is(false))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .padding(view::Live::Is((0.0, 28.0, 0.0, 0.0)))
+    .laid_nowhere(view::Live::By(fn() { !capture_recording.get() || sel.get().is_some() }))
+    let _ = o.box(fn(pill) {
+      enter_reveal(pill)
+      let _ = pill
+      .height(view::Live::Is(Some(34.0)))
+      .padding(view::Live::Is((14.0, 0.0, 14.0, 0.0)))
+      .gap(view::Live::Is(8.0))
+      .row(view::Live::Is(true))
+      .radius(view::Live::Is(17.0))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .ground(view::Live::Is(0x18191DF0L))
+      .edge(view::Live::Is((1.0, 0xFFFFFF2EL)))
+      .shadow(view::Live::Is((18.0, 4.0, 0x00000073L)))
+      let _ = pill.box(fn(g) {
+        let _ = g
+        .width(view::Live::Is(Some(18.0)))
+        .height(view::Live::Is(Some(18.0)))
+        .picture(view::Live::Is(Some(glyph("record"))))
+        .tint(view::Live::Is(0xFF6B6BFFL))
+      })
+      let _ = pill.box(fn(t) {
+        let _ = t
+        .words(view::Live::By(fn() { tr("选择要录屏的区域") }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 17.0, wrap: false })
+        .ink(view::Live::Is(0xEDEEF0FFL))
+      })
+    })
+  })
+}
+
 fn rec_out() -> Unit {
   if !rec_here() || exporting.v != "" || long_wid.v != 0 || rec_wid.v != 0 {
     return

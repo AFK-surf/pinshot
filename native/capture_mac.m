@@ -106,7 +106,7 @@ static NSString *windowList(CGDirectDisplayID displayID, CGFloat k) {
     NSNumber *pidNum = info[(id)kCGWindowOwnerPID];
     if (pidNum && pidNum.intValue == ownPID) {
       NSNumber *num = info[(id)kCGWindowNumber];
-      if (!num || !ps_is_pin_window_number(num.integerValue))
+      if (!num || !ps_is_own_selectable_window_number(num.integerValue))
         continue;
     }
     NSNumber *alphaNum = info[(id)kCGWindowAlpha];

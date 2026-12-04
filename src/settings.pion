@@ -12,6 +12,7 @@ struct Settings {
   confirm_key : Hotkey
   restore_key : Hotkey
   translate_key : Hotkey
+  record_key : Hotkey
   pin_top : Bool
   pin_alpha : Int
   save_format : Int
@@ -60,6 +61,12 @@ let restore_choices : Array[(String, Int, Int)] = [
 let translate_choices : Array[(String, Int, Int)] = [
   ("不用快捷键", 0, 0),
   (if hostapi::platform() == 0 { "⌃⌥T" } else { "Ctrl+Alt+T" }, 3, 0x54),
+]
+
+/// The capture to record: no key unless one is set.
+let record_choices : Array[(String, Int, Int)] = [
+  ("不用快捷键", 0, 0),
+  (if hostapi::platform() == 0 { "⌃⌥R" } else { "Ctrl+Alt+R" }, 3, 0x52),
 ]
 
 let confirm_choices : Array[(String, Int, Int)] = if hostapi::platform() == 0 {
@@ -150,6 +157,7 @@ fn settings_with(save_dir : String) -> Settings {
     confirm_key: hotkey_of(confirm_choices[0]),
     restore_key: hotkey_of(restore_choices[0]),
     translate_key: Hotkey::{ mods: 0, vk: 0 },
+    record_key: Hotkey::{ mods: 0, vk: 0 },
     pin_top: true,
     pin_alpha: 255,
     save_format: 0,
@@ -190,6 +198,8 @@ let restore_key_ok : signals::Signal[Bool] = signals::signal(true)
 
 let translate_key_ok : signals::Signal[Bool] = signals::signal(true)
 
+let record_key_ok : signals::Signal[Bool] = signals::signal(true)
+
 let autostart : signals::Signal[Bool] = signals::signal(false)
 
 fn settings_path() -> String {
@@ -202,10 +212,13 @@ fn init_key_choices() -> Unit {
   confirm_choices.clear()
   restore_choices.clear()
   translate_choices.clear()
+  record_choices.clear()
   restore_choices.push((if hostapi::platform() == 0 { "⌃3" } else { "Ctrl+3" }, 2, 0x33))
   restore_choices.push(("不用快捷键", 0, 0))
   translate_choices.push(("不用快捷键", 0, 0))
   translate_choices.push((if hostapi::platform() == 0 { "⌃⌥T" } else { "Ctrl+Alt+T" }, 3, 0x54))
+  record_choices.push(("不用快捷键", 0, 0))
+  record_choices.push((if hostapi::platform() == 0 { "⌃⌥R" } else { "Ctrl+Alt+R" }, 3, 0x52))
   if hostapi::platform() == 0 {
     for c in [("⌃⌥A", 3, 0x41), ("⌃1", 2, 0x31), ("F1", 0, 0x70), ("⌃⇧A", 6, 0x41)] {
       key_choices.push(c)
@@ -259,6 +272,7 @@ fn settings_of(read : Option[json::Json], d : Settings) -> Settings {
         confirm_key: hotkey("confirm_key", "confirm_keys", confirm_choices),
         restore_key: hotkey("restore_key", "restore_keys", restore_choices),
         translate_key: hotkey("translate_key", "translate_keys", translate_choices),
+        record_key: hotkey("record_key", "record_keys", record_choices),
         pin_top: flag("pin_top", d.pin_top),
         pin_alpha: clampi(num("pin_alpha", d.pin_alpha), 25, 255),
         save_format: match text("save_format", "png") {
@@ -344,6 +358,7 @@ fn settings_text(s : Settings) -> String {
   o["confirm_key"] = hotkey(s.confirm_key)
   o["restore_key"] = hotkey(s.restore_key)
   o["translate_key"] = hotkey(s.translate_key)
+  o["record_key"] = hotkey(s.record_key)
   o["pin_top"] = json_bool(s.pin_top)
   o["pin_alpha"] = json_num(s.pin_alpha.to_double())
   o["save_format"] = json_str(["png", "jpg-92", "jpg-80"][s.save_format])
@@ -400,7 +415,7 @@ fn change_settings(f : (Settings) -> Settings) -> Unit {
   if s.language != was.language {
     apply_language(s.language)
   }
-  if s.capture_key != was.capture_key || s.pin_key != was.pin_key || s.restore_key != was.restore_key || s.translate_key != was.translate_key || s.language != was.language {
+  if s.capture_key != was.capture_key || s.pin_key != was.pin_key || s.restore_key != was.restore_key || s.translate_key != was.translate_key || s.record_key != was.record_key || s.language != was.language {
     apply_keys()
   }
 }
@@ -414,7 +429,10 @@ fn apply_keys() -> Unit {
   pin_key_ok.set(ps_hotkey(2, s.pin_key.mods, pv) == 1)
   restore_key_ok.set(ps_hotkey(4, s.restore_key.mods, s.restore_key.vk) == 1)
   translate_key_ok.set(ps_hotkey(5, s.translate_key.mods, s.translate_key.vk) == 1)
-  log("keys: capture \{cw} \{if capture_key_ok.untracked() { "ok" } else { "taken by another program" }}, pin \{pw} \{if pin_key_ok.untracked() { "ok" } else { "taken by another program" }}, reopen \{key_words(s.restore_key, restore_choices)} \{if restore_key_ok.untracked() { "ok" } else { "taken by another program" }}, translate \{key_words(s.translate_key, translate_choices)} \{if translate_key_ok.untracked() { "ok" } else { "taken by another program" }}")
+  let rmods = if rec_here() { s.record_key.mods } else { 0 }
+  let rvk = if rec_here() { s.record_key.vk } else { 0 }
+  record_key_ok.set(ps_hotkey(6, rmods, rvk) == 1)
+  log("keys: capture \{cw} \{if capture_key_ok.untracked() { "ok" } else { "taken by another program" }}, pin \{pw} \{if pin_key_ok.untracked() { "ok" } else { "taken by another program" }}, reopen \{key_words(s.restore_key, restore_choices)} \{if restore_key_ok.untracked() { "ok" } else { "taken by another program" }}, translate \{key_words(s.translate_key, translate_choices)} \{if translate_key_ok.untracked() { "ok" } else { "taken by another program" }}, record \{key_words(s.record_key, record_choices)} \{if record_key_ok.untracked() { "ok" } else { "taken by another program" }}")
   if !capture_key_ok.untracked() {
     ps_tray_note(
       cstr(tr("截图快捷键被其他程序占用：") + cw),
@@ -427,10 +445,13 @@ fn apply_keys() -> Unit {
   let restore_words = if s.restore_key.vk == 0 { tr("恢复关闭的贴图") } else { tr("恢复关闭的贴图") + "\u{8}" + rw }
   let tw = key_words(s.translate_key, translate_choices)
   let translate_words = if s.translate_key.vk == 0 { tr("截图翻译") } else { tr("截图翻译") + "\u{8}" + tw }
+  let recw = key_words(s.record_key, record_choices)
+  let record_words = if s.record_key.vk == 0 { tr("录屏") } else { tr("录屏") + "\u{8}" + recw }
   let menu = "capture\t" +
     capture_words +
     "\ncapture-translate\t" +
     translate_words +
+    (if rec_here() { "\ncapture-record\t" + record_words } else { "" }) +
     "\npin-clip\t" +
     pin_words +
     "\npin-restore\t" +
@@ -499,6 +520,7 @@ fn record_key(which : Int) -> Unit {
   let _ = ps_hotkey(2, 0, 0)
   let _ = ps_hotkey(4, 0, 0)
   let _ = ps_hotkey(5, 0, 0)
+  let _ = ps_hotkey(6, 0, 0)
   if ps_key_record(1) == 1 {
     recording.set(which)
   } else {
@@ -518,6 +540,8 @@ fn clear_key(which : Int) -> Unit {
     change_settings(fn(s) { Settings::{ ..s, restore_key: Hotkey::{ mods: 0, vk: 0 } } })
   } else if which == 5 {
     change_settings(fn(s) { Settings::{ ..s, translate_key: Hotkey::{ mods: 0, vk: 0 } } })
+  } else if which == 6 {
+    change_settings(fn(s) { Settings::{ ..s, record_key: Hotkey::{ mods: 0, vk: 0 } } })
   } else {
     change_settings(fn(s) { Settings::{ ..s, confirm_key: Hotkey::{ mods: 0, vk: 0 } } })
   }
@@ -526,7 +550,7 @@ fn clear_key(which : Int) -> Unit {
 
 fn keys_set_again(before : Settings) -> Unit {
   let s = settings.untracked()
-  if s.capture_key == before.capture_key && s.pin_key == before.pin_key && s.restore_key == before.restore_key && s.translate_key == before.translate_key && s.language == before.language {
+  if s.capture_key == before.capture_key && s.pin_key == before.pin_key && s.restore_key == before.restore_key && s.translate_key == before.translate_key && s.record_key == before.record_key && s.language == before.language {
     apply_keys()
   }
 }
@@ -598,17 +622,23 @@ fn key_pressed(how : String, mods : Int, vk : Int) -> Unit {
     trouble(tr("和「截图翻译」的快捷键相同"))
     return
   }
+  if which != 6 && was.record_key == h {
+    trouble(tr("和「录屏」的快捷键相同"))
+    return
+  }
   if ps_hotkey(which, mods, vk) != 1 {
     trouble(key_words(h, []) + tr(" 已被其他程序占用，换一个"))
     return
   }
-  log("keys: \{if which == 1 { "capture" } else if which == 4 { "restore" } else if which == 5 { "translate" } else { "pin" }} set to \{key_words(h, [])}")
+  log("keys: \{if which == 1 { "capture" } else if which == 4 { "restore" } else if which == 5 { "translate" } else if which == 6 { "record" } else { "pin" }} set to \{key_words(h, [])}")
   if which == 1 {
     change_settings(fn(s) { Settings::{ ..s, capture_key: h } })
   } else if which == 4 {
     change_settings(fn(s) { Settings::{ ..s, restore_key: h } })
   } else if which == 5 {
     change_settings(fn(s) { Settings::{ ..s, translate_key: h } })
+  } else if which == 6 {
+    change_settings(fn(s) { Settings::{ ..s, record_key: h } })
   } else {
     change_settings(fn(s) { Settings::{ ..s, pin_key: h } })
   }
@@ -706,7 +736,6 @@ fn settings_window(root : view::View) -> Unit {
           tab_views[i] = t
           let hov = smooth_hover(t)
           let act = motion::eased_on(t, fn() { settings_tab.get() == i }, motion_tween(130.0))
-          tactile_press(t, sink_px=0.9)
           hig_focus(t)
           let _ = t
           .row(view::Live::Is(true))
@@ -721,6 +750,8 @@ fn settings_window(root : view::View) -> Unit {
           .ground(view::Live::By(fn() {
             if settings_tab.get() == i {
               0L
+            } else if t.pressed() {
+              0xFFFFFF18L
             } else {
               mix_rgba(0L, 0xFFFFFF0FL, hov())
             }
@@ -739,7 +770,6 @@ fn settings_window(root : view::View) -> Unit {
       })
       let _ = side.box(fn(q) {
         let hov = smooth_hover(q)
-        tactile_press(q, sink_px=0.9)
         hig_focus(q)
         let _ = q
         .row(view::Live::Is(true))
@@ -754,7 +784,7 @@ fn settings_window(root : view::View) -> Unit {
           tr_settings_flush()
           ps_quit()
         })
-        .ground(view::Live::By(fn() { mix_rgba(0L, 0xFF5A5F1FL, hov()) }))
+        .ground(view::Live::By(fn() { if q.pressed() { 0xFF5A5F2EL } else { mix_rgba(0L, 0xFF5A5F1FL, hov()) } }))
         let _ = q.box(fn(x) {
           let _ = x
           .words(view::Live::By(fn() { tr("退出 PinShot") }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 18.0, wrap: false })
@@ -874,6 +904,11 @@ fn keys_page(p : view::View) -> Unit {
       set_row(g, "截图翻译", fn(r) {
         key_box(r, 5)
       }, note=fn() { key_note(5) })
+      if rec_here() {
+        set_row(g, "录屏", fn(r) {
+          key_box(r, 6)
+        }, note=fn() { key_note(6) })
+      }
       set_row(g, "额外确认并复制", fn(r) {
         key_box(r, 3)
       }, note=fn() { key_note(3) }, note_ink=fn() { if key_trouble.get().0 == 3 { 0xF5A524FFL } else { set_muted } })
@@ -915,6 +950,16 @@ fn keys_page(p : view::View) -> Unit {
           fn(i) { change_settings(fn(s) { Settings::{ ..s, translate_key: hotkey_of(translate_choices[i]) } }) },
         )
       }, note=fn() { key_note(5) })
+      if rec_here() {
+        set_row(g, "录屏", fn(r) {
+          choice(
+            r,
+            choice_labels(record_choices),
+            fn() { choice_of(record_choices, settings.get().record_key) },
+            fn(i) { change_settings(fn(s) { Settings::{ ..s, record_key: hotkey_of(record_choices[i]) } }) },
+          )
+        }, note=fn() { key_note(6) })
+      }
       set_row(g, "额外确认并复制", fn(r) {
         choice(
           r,
@@ -953,7 +998,7 @@ fn key_note(which : Int) -> String {
     } else {
       tr("Enter、Ctrl+C 与双击始终可用；这里可额外再绑一个单键（如 Space）或组合键")
     }
-  } else if !(if which == 1 { capture_key_ok.get() } else if which == 4 { restore_key_ok.get() } else if which == 5 { translate_key_ok.get() } else { pin_key_ok.get() }) {
+  } else if !(if which == 1 { capture_key_ok.get() } else if which == 4 { restore_key_ok.get() } else if which == 5 { translate_key_ok.get() } else if which == 6 { record_key_ok.get() } else { pin_key_ok.get() }) {
     tr("已被其他程序占用，换一个")
   } else {
     ""
@@ -971,6 +1016,8 @@ fn key_box(parent : view::View, which : Int) -> Unit {
       s.restore_key.vk
     } else if which == 5 {
       s.translate_key.vk
+    } else if which == 6 {
+      s.record_key.vk
     } else {
       s.confirm_key.vk
     }
@@ -987,6 +1034,8 @@ fn key_box(parent : view::View, which : Int) -> Unit {
       key_words(settings.get().restore_key, restore_choices)
     } else if which == 5 {
       key_words(settings.get().translate_key, translate_choices)
+    } else if which == 6 {
+      key_words(settings.get().record_key, record_choices)
     } else {
       key_words(settings.get().confirm_key, confirm_choices)
     }
@@ -1143,7 +1192,6 @@ fn sponsor_card(parent : view::View) -> Unit {
   }
   let _ = parent.box(fn(card) {
     let hov = smooth_hover(card, ms=180.0)
-    tactile_press(card, sink_px=0.6)
     signals::untracked(fn() {
       steam.go_from(card, 0.0, 1.0, motion::tween(2600.0, ease=ui::Ease::Linear))
       glow.go_from(card, 0.0, 1.0, motion::tween(900.0, ease=ui::Ease::Out))
@@ -1181,7 +1229,13 @@ fn sponsor_card(parent : view::View) -> Unit {
     .cursor(view::Live::Is(Some(view::Cursor::Hand)))
     .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("赞助作者"))) }))
     .on_press(open_url)
-    .ground(view::Live::By(fn() { mix_rgba(mix_rgba(set_card, amber, 0.07), mix_rgba(set_card, amber, 0.13), hov()) }))
+    .ground(view::Live::By(fn() {
+      if card.pressed() {
+        mix_rgba(set_card, amber, 0.18)
+      } else {
+        mix_rgba(mix_rgba(set_card, amber, 0.07), mix_rgba(set_card, amber, 0.13), hov())
+      }
+    }))
     .edge(view::Live::By(fn() {
       let g = glow.shown(card)
       let lit = if g < 0.4 { g / 0.4 } else { (1.0 - g) / 0.6 }
@@ -1374,7 +1428,6 @@ fn choice(parent : view::View, names : Array[String], at : () -> Int, pick : (In
         views[i] = b
         let hov = smooth_hover(b)
         let act = motion::eased_on(b, fn() { at() == i }, motion_tween(130.0))
-        tactile_press(b, sink_px=0.9)
         hig_focus(b)
         let _ = b
         .height(view::Live::Is(Some(28.0)))
@@ -1389,6 +1442,8 @@ fn choice(parent : view::View, names : Array[String], at : () -> Int, pick : (In
         .ground(view::Live::By(fn() {
           if at() == i {
             0L
+          } else if b.pressed() {
+            0xFFFFFF18L
           } else {
             mix_rgba(0L, 0xFFFFFF0FL, hov())
           }
