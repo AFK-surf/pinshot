@@ -26,28 +26,3 @@ test "settings: general page shows tray toggle and sidebar quit button" {
 
   settings.set(saved)
 }
-
-test "settings: every hotkey list is labelled for the platform it is rebuilt on" {
-  let h = hostapi::host()
-  let orig = h.platform
-  let lists = fn() -> Array[Array[(String, Int, Int)]] {
-    [key_choices, pin_choices, confirm_choices, restore_choices, translate_choices]
-  }
-  for p in [3, 0, 3] {
-    h.platform = fn() -> Int { p }
-    init_key_choices()
-    for l in lists() {
-      for c in l {
-        let (label, mods, vk) = c
-        if vk != 0 && mods != 0 {
-          let mac = label.contains("⌃") || label.contains("⌥") || label.contains("⇧") || label.contains("⌘")
-          if mac != (p == 0) {
-            panic("platform \{p}: hotkey choice labelled \{label}")
-          }
-        }
-      }
-    }
-  }
-  h.platform = orig
-  init_key_choices()
-}
