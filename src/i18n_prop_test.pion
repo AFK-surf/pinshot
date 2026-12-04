@@ -1,0 +1,55 @@
+fn placeholders(s : String) -> Array[String] {
+  let out : Array[String] = []
+  let cs = str_chars(s)
+  let mut i = 0
+  while i < cs.length() {
+    if cs[i] == '{' {
+      let mut j = i + 1
+      while j < cs.length() && cs[j] != '}' && j - i < 8 {
+        j += 1
+      }
+      if j < cs.length() && cs[j] == '}' {
+        out.push(chars_to_string(cs, i, j + 1))
+        i = j
+      }
+    }
+    i += 1
+  }
+  out
+}
+
+test "prop: every English string has its Chinese key's placeholders and no Chinese" {
+  for k in en_words.keys() {
+    let v = match en_words.get(k) {
+      Some(v) => v
+      None => ""
+    }
+    if trim_ws(v) == "" {
+      fail("empty English for \{k}")
+    }
+    let a = placeholders(k)
+    let b = placeholders(v)
+    if a.length() != b.length() {
+      fail("placeholders differ: \{k} -> \{v}")
+    }
+    for p in a {
+      if !b.contains(p) {
+        fail("placeholder \{p} lost: \{k} -> \{v}")
+      }
+    }
+    for c in str_chars(v) {
+      let n = c.to_int()
+      if is_han(n) || (n >= 0x3000 && n <= 0x303F) || (n >= 0xFF00 && n <= 0xFFEF) {
+        fail("Chinese left in the English for \{k}: \{v}")
+      }
+    }
+  }
+}
+
+test "i18n: strings that were shown in Chinese to English users have English" {
+  for k in ["原始大小 (100%)", "{} 返回的内容太大。", "译文没画出来。"] {
+    if en_words.get(k).is_none() {
+      fail("no English for \{k}")
+    }
+  }
+}
