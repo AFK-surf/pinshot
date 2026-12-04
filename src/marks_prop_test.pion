@@ -1,0 +1,611 @@
+let prop_tools : Array[Tool] = [Box, Oval, Arrow, Line, Pen, Mosaic, MosaicBrush, Blur, Focus, Number, Words]
+
+fn gen_coord(r : Rng) -> Double {
+  match r.int(0, 9) {
+    0 => r.int(-40, 40).to_double()
+    1 => r.int(0, 2000).to_double() + 0.5
+    _ => r.int(-20, 1200).to_double()
+  }
+}
+
+fn gen_words(r : Rng) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<r.int(0, 6) {
+    if r.chance(30) {
+      sb.write_string("字")
+    } else {
+      sb.write_char(int_to_char(r.int(0x61, 0x7A)))
+    }
+  }
+  sb.to_string()
+}
+
+fn gen_mark(r : Rng, t : Tool) -> Mark {
+  let n = match t {
+    Number | Words => 1
+    Pen | MosaicBrush => r.int(1, 12)
+    _ => 2
+  }
+  let pts : Array[(Double, Double)] = []
+  let (x0, y0) = (gen_coord(r), gen_coord(r))
+  pts.push((x0, y0))
+  let mut last = (x0, y0)
+  for _ in 1..<n {
+    let p = if t == Pen || t == MosaicBrush {
+      (last.0 + r.int(-60, 60).to_double(), last.1 + r.int(-60, 60).to_double())
+    } else {
+      (gen_coord(r), gen_coord(r))
+    }
+    pts.push(p)
+    last = p
+  }
+  Mark::{ id: r.int(1, 1000), tool: t, pts, color: 0xD84A2FFFL, size: r.int(0, 2), n: r.int(0, 9), words: gen_words(r) }
+}
+
+fn gen_any_mark(r : Rng) -> Mark {
+  gen_mark(r, prop_tools[r.int(0, prop_tools.length() - 1)])
+}
+
+fn gen_k(r : Rng) -> Double {
+  [1.0, 2.0, 1.5, 1.25][r.int(0, 3)]
+}
+
+fn pts_eq(a : Array[(Double, Double)], b : Array[(Double, Double)]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].0 != b[i].0 || a[i].1 != b[i].1 {
+      return false
+    }
+  }
+  true
+}
+
+fn tool_name(t : Tool) -> String {
+  match t {
+    Move => "Move"
+    Box => "Box"
+    Oval => "Oval"
+    Arrow => "Arrow"
+    Line => "Line"
+    Pen => "Pen"
+    Eraser => "Eraser"
+    Mosaic => "Mosaic"
+    MosaicBrush => "MosaicBrush"
+    Blur => "Blur"
+    Focus => "Focus"
+    Number => "Number"
+    Words => "Words"
+  }
+}
+
+fn mark_str(m : Mark) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("\{tool_name(m.tool)} size=\{m.size} words='\{m.words}' pts=")
+  for p in m.pts {
+    sb.write_string("(\{p.0},\{p.1})")
+  }
+  sb.to_string()
+}
+
+test "prop: mark_hit with inside=false implies inside=true" {
+  let r = rng(11)
+  for _ in 0..<4000 {
+    let m = gen_any_mark(r)
+    let k = gen_k(r)
+    let (bx0, by0, bx1, by1) = mark_box(m, k)
+    let x = r.real(bx0 - 30.0, bx1 + 30.0).round()
+    let y = r.real(by0 - 30.0, by1 + 30.0).round()
+    if mark_hit(m, x, y, k, false) && !mark_hit(m, x, y, k, true) {
+      fail("inside monotone: \{mark_str(m)} at (\{x},\{y}) k=\{k}")
+    }
+  }
+}
+
+test "prop: mark_hit is invariant under moving mark and point together" {
+  let r = rng(12)
+  for _ in 0..<4000 {
+    let m = gen_any_mark(r)
+    let k = gen_k(r)
+    let (bx0, by0, bx1, by1) = mark_box(m, k)
+    let x = r.real(bx0 - 30.0, bx1 + 30.0).round()
+    let y = r.real(by0 - 30.0, by1 + 30.0).round()
+    let dx = r.int(-500, 500).to_double()
+    let dy = r.int(-500, 500).to_double()
+    let inside = r.chance(50)
+    if mark_hit(m, x, y, k, inside) != mark_hit(moved_by(m, dx, dy), x + dx, y + dy, k, inside) {
+      fail("translation: \{mark_str(m)} at (\{x},\{y}) by (\{dx},\{dy})")
+    }
+  }
+}
+
+fn hit_outside_box(m : Mark, k : Double, r : Rng) -> Option[(Double, Double)] {
+  let (bx0, by0, bx1, by1) = mark_box(m, k)
+  let slack = 5.0 * k + 0.001
+  for _ in 0..<40 {
+    let x = r.real(bx0 - 400.0, bx1 + 400.0).round()
+    let y = r.real(by0 - 400.0, by1 + 400.0).round()
+    let outside = x < bx0 - slack || x > bx1 + slack || y < by0 - slack || y > by1 + slack
+    if outside && mark_hit(m, x, y, k, true) {
+      return Some((x, y))
+    }
+  }
+  None
+}
+
+test "prop: a mark is only hit within its box plus the 5pt grab margin" {
+  let r = rng(13)
+  for _ in 0..<3000 {
+    let m = gen_any_mark(r)
+    let k = gen_k(r)
+    match hit_outside_box(m, k, r) {
+      Some((x, y)) => fail("hit far from mark: \{mark_str(m)} k=\{k} at (\{x},\{y}) box=\{box_str(mark_box(m, k))}")
+      None => ()
+    }
+  }
+}
+
+test "prop: mark_box contains every point and handle of the mark" {
+  let r = rng(14)
+  for _ in 0..<4000 {
+    let m = gen_any_mark(r)
+    let k = gen_k(r)
+    let (bx0, by0, bx1, by1) = mark_box(m, k)
+    if !(bx0 <= bx1 && by0 <= by1) {
+      fail("box inverted: \{mark_str(m)}")
+    }
+    for p in m.pts {
+      if p.0 < bx0 || p.0 > bx1 || p.1 < by0 || p.1 > by1 {
+        fail("point outside mark_box: \{mark_str(m)}")
+      }
+    }
+    for h in mark_handles(m) {
+      let (_, _, hx, hy) = h
+      if hx < bx0 || hx > bx1 || hy < by0 || hy > by1 {
+        fail("handle outside mark_box: \{mark_str(m)}")
+      }
+    }
+  }
+}
+
+test "prop: dragging a handle onto itself leaves the mark as it is" {
+  let r = rng(15)
+  for _ in 0..<4000 {
+    let m = gen_any_mark(r)
+    let ends = [m.pts[0], m.pts[m.pts.length() - 1]]
+    for h in mark_handles(m) {
+      let (hx, hy, px, py) = h
+      let m2 = reshaped(m, hx, hy, px, py)
+      if !pts_eq(m2.pts, ends) {
+        fail("reshaped not identity: \{mark_str(m)} handle (\{hx},\{hy})")
+      }
+    }
+  }
+}
+
+test "prop: moved_by composes and moves the box with it" {
+  let r = rng(16)
+  for _ in 0..<4000 {
+    let m = gen_any_mark(r)
+    let k = gen_k(r)
+    let (ax, ay) = (r.int(-300, 300).to_double(), r.int(-300, 300).to_double())
+    let (bx, by) = (r.int(-300, 300).to_double(), r.int(-300, 300).to_double())
+    let two = moved_by(moved_by(m, ax, ay), bx, by)
+    let one = moved_by(m, ax + bx, ay + by)
+    if !pts_eq(two.pts, one.pts) {
+      fail("moved_by does not compose on whole offsets: \{mark_str(m)}")
+    }
+    if !pts_eq(moved_by(m, 0.0, 0.0).pts, m.pts) {
+      fail("moved_by zero changed the mark")
+    }
+    let (x0, y0, x1, y1) = mark_box(m, k)
+    let (u0, v0, u1, v1) = mark_box(one, k)
+    let off = fn(a : Double, b : Double, d : Double) { (b - (a + d)).abs() > 1.0e-9 }
+    if off(x0, u0, ax + bx) || off(y0, v0, ay + by) || off(x1, u1, ax + bx) || off(y1, v1, ay + by) {
+      fail("mark_box did not move with the mark: \{mark_str(m)}")
+    }
+    let (fx, fy) = (r.real(-100.0, 100.0), r.real(-100.0, 100.0))
+    let (gx, gy) = (r.real(-100.0, 100.0), r.real(-100.0, 100.0))
+    let a = moved_by(moved_by(m, fx, fy), gx, gy)
+    let b = moved_by(m, fx + gx, fy + gy)
+    for i in 0..<a.pts.length() {
+      if (a.pts[i].0 - b.pts[i].0).abs() > 1.0e-9 || (a.pts[i].1 - b.pts[i].1).abs() > 1.0e-9 {
+        fail("moved_by drifts on fractional offsets")
+      }
+    }
+  }
+}
+
+test "prop: snap45 keeps the length and lands on a multiple of 45 degrees" {
+  let r = rng(17)
+  for i in 0..<5000 {
+    let (ax, ay) = (r.real(-2000.0, 2000.0), r.real(-2000.0, 2000.0))
+    let (x, y) = if i % 5 == 0 {
+      (ax + r.real(-0.4, 0.4), ay + r.real(-0.3, 0.3))
+    } else {
+      (r.real(-2000.0, 2000.0), r.real(-2000.0, 2000.0))
+    }
+    let (sx, sy) = snap45(ax, ay, x, y)
+    let len = ((x - ax) * (x - ax) + (y - ay) * (y - ay)).sqrt()
+    if len < 0.5 {
+      if sx != x || sy != y {
+        fail("snap45 moved a too-short drag")
+      }
+      continue
+    }
+    let (dx, dy) = (sx - ax, sy - ay)
+    let slen = (dx * dx + dy * dy).sqrt()
+    let tol = 1.0e-9 * dmax(len, 1.0) + 1.0e-9
+    if (slen - len).abs() > tol * 10.0 {
+      fail("snap45 changed the length: \{len} -> \{slen}")
+    }
+    if !(dx.abs() <= tol * 10.0 || dy.abs() <= tol * 10.0 || (dx.abs() - dy.abs()).abs() <= tol * 10.0) {
+      fail("snap45 off the 45 degree grid: (\{dx},\{dy})")
+    }
+    let (tx, ty) = snap45(ax, ay, sx, sy)
+    if (tx - sx).abs() > tol * 10.0 || (ty - sy).abs() > tol * 10.0 {
+      fail("snap45 not idempotent")
+    }
+  }
+}
+
+fn dist_to_polyline(p : (Double, Double), pts : Array[(Double, Double)]) -> Double {
+  if pts.length() == 1 {
+    return to_segment(p.0, p.1, pts[0], pts[0])
+  }
+  let mut best = 1.0e300
+  for i in 1..<pts.length() {
+    best = dmin(best, to_segment(p.0, p.1, pts[i - 1], pts[i]))
+  }
+  best
+}
+
+test "prop: split_pen_erased keeps only points away from the eraser, on the stroke" {
+  let r = rng(18)
+  for _ in 0..<3000 {
+    let m = gen_mark(r, Pen)
+    if m.pts.length() < 2 {
+      continue
+    }
+    let a = (gen_coord(r), gen_coord(r))
+    let b = if r.chance(50) { a } else { (a.0 + r.int(-80, 80).to_double(), a.1 + r.int(-80, 80).to_double()) }
+    let hit_r = r.real(0.0, 40.0)
+    let (changed, runs) = split_pen_erased(m.pts, a, b, hit_r)
+    let mut kept = 0
+    for run in runs {
+      if run.length() < 2 {
+        fail("a run of fewer than two points")
+      }
+      for p in run {
+        kept += 1
+        if to_segment(p.0, p.1, a, b) <= hit_r {
+          fail("an erased point was kept")
+        }
+        if dist_to_polyline(p, m.pts) > 1.0e-6 {
+          fail("a kept point is off the stroke")
+        }
+      }
+    }
+    if kept > 1 + 64 * (m.pts.length() - 1) {
+      fail("too many points kept")
+    }
+    if !changed {
+      if runs.length() != 1 || !pts_eq([runs[0][0], runs[0][runs[0].length() - 1]], [m.pts[0], m.pts[m.pts.length() - 1]]) {
+        fail("untouched stroke not kept whole")
+      }
+    } else {
+      let mut any_near = false
+      for p in m.pts {
+        if to_segment(p.0, p.1, a, b) <= hit_r {
+          any_near = true
+        }
+      }
+      if !any_near && polyline_to_segment(a, b, m.pts) > hit_r + 1.0e-9 {
+        fail("changed although the eraser never came near")
+      }
+    }
+  }
+}
+
+fn crosses(p1 : (Double, Double), p2 : (Double, Double), q1 : (Double, Double), q2 : (Double, Double)) -> Bool {
+  let side = fn(a : (Double, Double), b : (Double, Double), c : (Double, Double)) {
+    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+  }
+  let d1 = side(q1, q2, p1)
+  let d2 = side(q1, q2, p2)
+  let d3 = side(p1, p2, q1)
+  let d4 = side(p1, p2, q2)
+  ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+}
+
+fn polyline_to_segment(a : (Double, Double), b : (Double, Double), pts : Array[(Double, Double)]) -> Double {
+  let mut best = dmin(dist_to_polyline(a, pts), dist_to_polyline(b, pts))
+  for i in 1..<pts.length() {
+    if crosses(a, b, pts[i - 1], pts[i]) {
+      return 0.0
+    }
+    best = dmin(best, dmin(to_segment(pts[i - 1].0, pts[i - 1].1, a, b), to_segment(pts[i].0, pts[i].1, a, b)))
+  }
+  best
+}
+
+fn marks_model_eq(a : Array[Mark], b : Array[Mark]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].id != b[i].id || !pts_eq(a[i].pts, b[i].pts) || a[i].color != b[i].color || a[i].size != b[i].size {
+      return false
+    }
+  }
+  true
+}
+
+test "prop: undo and redo walk the edit history exactly, a new edit clears redo" {
+  let r = rng(19)
+  for _round in 0..<60 {
+    reset_marks()
+    let past : Array[Array[Mark]] = []
+    let future : Array[Array[Mark]] = []
+    for _ in 0..<80 {
+      let before = marks.untracked()
+      match r.int(0, 7) {
+        0 | 1 => {
+          let m = new_mark(if r.chance(30) { Number } else { Box }, [(gen_coord(r), gen_coord(r)), (gen_coord(r), gen_coord(r))])
+          add_mark(m)
+          past.push(before)
+          future.clear()
+        }
+        2 => {
+          let ok = undo()
+          if ok != (past.length() > 0) {
+            fail("undo result disagrees with history")
+          }
+          if ok {
+            future.push(before)
+            let back = match past.pop() { Some(v) => v
+ None => [] }
+            if !marks_model_eq(marks.untracked(), back) {
+              fail("undo did not restore the previous state")
+            }
+          }
+        }
+        3 => {
+          let ok = redo()
+          if ok != (future.length() > 0) {
+            fail("redo result disagrees with history")
+          }
+          if ok {
+            past.push(before)
+            let fwd = match future.pop() { Some(v) => v
+ None => [] }
+            if !marks_model_eq(marks.untracked(), fwd) {
+              fail("redo did not restore the undone state")
+            }
+          }
+        }
+        4 => {
+          if before.length() > 0 {
+            selected.set(Some(before[r.int(0, before.length() - 1)].id))
+            if nudge_selected(r.int(-3, 3).to_double(), r.int(-3, 3).to_double()) {
+              past.push(before)
+              future.clear()
+            }
+          }
+        }
+        5 => {
+          if before.length() > 0 {
+            selected.set(Some(before[r.int(0, before.length() - 1)].id))
+            if delete_selected() {
+              past.push(before)
+              future.clear()
+            }
+          }
+        }
+        6 => {
+          if before.length() > 0 {
+            selected.set(Some(before[r.int(0, before.length() - 1)].id))
+            let had = done_before.v.length()
+            restyle_selected(s=r.int(0, 2))
+            if done_before.v.length() > had {
+              past.push(before)
+              future.clear()
+            }
+          }
+        }
+        _ => {
+          if undo() {
+            let _ = redo()
+            if !marks_model_eq(marks.untracked(), before) {
+              fail("undo then redo is not the identity")
+            }
+          }
+        }
+      }
+      if done_before.v.length() != past.length() || undone.v.length() != future.length() {
+        fail("history depth drifted: \{done_before.v.length()}/\{past.length()} \{undone.v.length()}/\{future.length()}")
+      }
+      let ms = marks.untracked()
+      for i in 0..<ms.length() {
+        for j in (i + 1)..<ms.length() {
+          if ms[i].id == ms[j].id {
+            fail("two marks share id \{ms[i].id}")
+          }
+          if ms[i].tool == Number && ms[j].tool == Number && ms[i].n == ms[j].n {
+            fail("two number marks share label \{ms[i].n}")
+          }
+        }
+      }
+      match selected.untracked() {
+        Some(id) => if mark_index(id).is_none() { fail("selection points at no mark") }
+        None => ()
+      }
+    }
+  }
+  reset_marks()
+}
+
+fn path_rects(d : String) -> Array[(Int, Int, Int, Int)] {
+  let out : Array[(Int, Int, Int, Int)] = []
+  for piece in d.split("z") {
+    if piece == "" {
+      continue
+    }
+    let a = piece.split("h")
+    if a.length() != 3 || !str_has_prefix(a[0], "M") {
+      fail("not a rect path: \{piece}")
+    }
+    let xy = str_slice_bytes(a[0], 1, a[0].length()).split(" ")
+    let wv = a[1].split("v")
+    out.push((parse_int_or(xy[0], -99999), parse_int_or(xy[1], -99999), parse_int_or(wv[0], -99999), parse_int_or(wv[1], -99999)))
+  }
+  out
+}
+
+test "prop: pixel mosaic cells tile the marked rect inside the screen exactly" {
+  let r = rng(20)
+  let keep_mon = mon.v
+  for _ in 0..<400 {
+    let (mw, mh) = (r.int(1, 700), r.int(1, 500))
+    mon.v = Rect::{ x: 0, y: 0, w: mw, h: mh }
+    let m = Mark::{ ..gen_mark(r, Mosaic), pts: [(r.int(-60, mw + 60).to_double(), r.int(-60, mh + 60).to_double()), (r.int(-60, mw + 60).to_double(), r.int(-60, mh + 60).to_double())] }
+    let k = gen_k(r)
+    let (x0, y0) = m.pts[0]
+    let (x1, y1) = m.pts[1]
+    let want = rect_between(x0.to_int(), y0.to_int(), x1.to_int(), y1.to_int()).within(mw, mh)
+    let cover : Array[Int] = Array::make(mw * mh, 0)
+    for layer in mosaic_layers(m, k) {
+      for q in path_rects(layer.d) {
+        let (qx, qy, qw, qh) = q
+        if qw <= 0 || qh <= 0 {
+          fail("empty mosaic cell \{q4(q)}")
+        }
+        for yy in qy..<(qy + qh) {
+          for xx in qx..<(qx + qw) {
+            if xx < 0 || yy < 0 || xx >= mw || yy >= mh {
+              fail("mosaic cell outside the screen: \{q4(q)} on \{mw}x\{mh}")
+            }
+            cover[yy * mw + xx] += 1
+          }
+        }
+      }
+    }
+    for yy in 0..<mh {
+      for xx in 0..<mw {
+        let inside = match want {
+          Some(w) => xx >= w.x && xx < w.right() && yy >= w.y && yy < w.bottom()
+          None => false
+        }
+        let c = cover[yy * mw + xx]
+        if (inside && c != 1) || (!inside && c != 0) {
+          fail("mosaic does not tile its rect: pixel (\{xx},\{yy}) covered \{c} times, rect \{opt_rect(want)}, mark \{mark_str(m)} k=\{k}")
+        }
+      }
+    }
+  }
+  mon.v = keep_mon
+}
+
+test "prop: brush mosaic covers every point of its stroke on the screen" {
+  let r = rng(21)
+  let keep_mon = mon.v
+  for _ in 0..<300 {
+    let (mw, mh) = (r.int(40, 600), r.int(40, 400))
+    mon.v = Rect::{ x: 0, y: 0, w: mw, h: mh }
+    let m = gen_mark(r, MosaicBrush)
+    let k = gen_k(r)
+    let rects : Array[(Int, Int, Int, Int)] = []
+    for layer in mosaic_brush_layers(m, k) {
+      for q in path_rects(layer.d) {
+        let (qx, qy, qw, qh) = q
+        if qw <= 0 || qh <= 0 || qx < 0 || qy < 0 || qx + qw > mw || qy + qh > mh {
+          fail("brush cell outside the screen: \{q4(q)} on \{mw}x\{mh}")
+        }
+        rects.push(q)
+      }
+    }
+    let probe = fn(p : (Double, Double)) {
+      let (px, py) = (p.0.floor().to_int(), p.1.floor().to_int())
+      if px < 0 || py < 0 || px >= mw || py >= mh {
+        return
+      }
+      for q in rects {
+        let (qx, qy, qw, qh) = q
+        if px >= qx && px < qx + qw && py >= qy && py < qy + qh {
+          return
+        }
+      }
+      fail("stroke point (\{px},\{py}) left uncovered by \{mark_str(m)} k=\{k} on \{mw}x\{mh}")
+    }
+    if m.pts.length() == 1 {
+      probe(m.pts[0])
+    }
+    for i in 1..<m.pts.length() {
+      let (a, b) = (m.pts[i - 1], m.pts[i])
+      for s in 0..=16 {
+        let t = s.to_double() / 16.0
+        probe((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t))
+      }
+    }
+  }
+  mon.v = keep_mon
+}
+
+fn box_str(b : (Double, Double, Double, Double)) -> String {
+  "(\{b.0},\{b.1},\{b.2},\{b.3})"
+}
+
+fn q4(q : (Int, Int, Int, Int)) -> String {
+  "(\{q.0},\{q.1},\{q.2},\{q.3})"
+}
+
+fn opt_rect(r : Option[Rect]) -> String {
+  match r {
+    Some(w) => "(\{w.x},\{w.y},\{w.w},\{w.h})"
+    None => "none"
+  }
+}
+
+fn ellipse_dist(x : Double, y : Double, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Double {
+  let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+  let (a, b) = ((x1 - x0).abs() / 2.0, (y1 - y0).abs() / 2.0)
+  let mut best = 1.0e300
+  let mut prev = (cx + a, cy)
+  for i in 1..=4096 {
+    let t = i.to_double() * 3.141592653589793 / 2048.0
+    let p = (cx + a * dmath::cos(t), cy + b * dmath::sin(t))
+    best = dmin(best, to_segment(x, y, prev, p))
+    prev = p
+  }
+  best
+}
+
+test "prop: an oval is hit within reach of its drawn ellipse and nowhere else" {
+  let r = rng(22)
+  for _ in 0..<1500 {
+    let m = gen_mark(r, Oval)
+    let k = gen_k(r)
+    let (x0, y0) = m.pts[0]
+    let (x1, y1) = m.pts[1]
+    let reach = line_pt(m.size) * k / 2.0 + 5.0 * k
+    let tol = 0.0015 * dmax((x1 - x0).abs(), (y1 - y0).abs()) + 0.51
+    let (bx0, by0, bx1, by1) = mark_box(m, k)
+    for _ in 0..<6 {
+      let x = r.real(bx0 - 3.0 * reach, bx1 + 3.0 * reach).round()
+      let y = r.real(by0 - 3.0 * reach, by1 + 3.0 * reach).round()
+      if mark_hit(m, x, y, k, false) && ellipse_dist(x, y, x0, y0, x1, y1) > reach + tol {
+        fail("oval hit too far: \{mark_str(m)} k=\{k} at (\{x},\{y}) dist \{ellipse_dist(x, y, x0, y0, x1, y1)} reach \{reach}")
+      }
+    }
+    let t = r.real(0.0, 6.283185307179586)
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+    let on = (cx + (x1 - x0).abs() / 2.0 * dmath::cos(t), cy + (y1 - y0).abs() / 2.0 * dmath::sin(t))
+    let u = r.real(0.0, 6.283185307179586)
+    let off = r.real(0.0, dmax(0.0, reach - tol))
+    let (px, py) = (on.0 + off * dmath::cos(u), on.1 + off * dmath::sin(u))
+    if !mark_hit(m, px, py, k, false) {
+      fail("oval missed on its stroke: \{mark_str(m)} k=\{k} at (\{px},\{py})")
+    }
+  }
+}
