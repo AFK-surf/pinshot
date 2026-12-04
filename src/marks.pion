@@ -341,11 +341,7 @@ fn mosaic_layers(m : Mark, k : Double) -> Array[pixels::VectorPath] {
   out
 }
 
-fn mosaic_brush_layers(m : Mark, k : Double) -> Array[pixels::VectorPath] {
-  if m.pts.length() == 0 {
-    return []
-  }
-  let cell = dmax(2.0, (mosaic_pt(m.size) * k).round()).to_int()
+fn brush_cells(m : Mark, k : Double, cell : Int) -> (Int, Int, Int, Int, Array[Bool]) {
   let rad = mosaic_brush_pt(m.size) * k / 2.0
   let (bx0, by0, bx1, by1) = mark_box(m, k)
   let max_gx = (mon.v.w + cell - 1) / cell
@@ -354,7 +350,6 @@ fn mosaic_brush_layers(m : Mark, k : Double) -> Array[pixels::VectorPath] {
   let gy0 = clampi((by0 / cell.to_double()).floor().to_int(), 0, max_gy)
   let gx1 = clampi(((bx1 + cell.to_double() - 1.0) / cell.to_double()).ceil().to_int(), 0, max_gx)
   let gy1 = clampi(((by1 + cell.to_double() - 1.0) / cell.to_double()).ceil().to_int(), 0, max_gy)
-  let by_color : Map[Int, StringBuilder] = Map::new()
   let half = cell.to_double() / 2.0
   let gw = gx1 - gx0
   let gh = gy1 - gy0
@@ -387,6 +382,17 @@ fn mosaic_brush_layers(m : Mark, k : Double) -> Array[pixels::VectorPath] {
       }
     }
   }
+  (gx0, gy0, gx1, gy1, hit)
+}
+
+fn mosaic_brush_layers(m : Mark, k : Double) -> Array[pixels::VectorPath] {
+  if m.pts.length() == 0 {
+    return []
+  }
+  let cell = dmax(2.0, (mosaic_pt(m.size) * k).round()).to_int()
+  let (gx0, gy0, gx1, gy1, hit) = brush_cells(m, k, cell)
+  let gw = gx1 - gx0
+  let by_color : Map[Int, StringBuilder] = Map::new()
   for gy in gy0..<gy1 {
     let mut run_color = -1
     let mut run_x = 0

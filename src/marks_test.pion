@@ -184,3 +184,51 @@ test "marks: a blur mark cuts one picture of the whole screen, the same picture 
   frozen_key.set(saved_key)
   mon.v = saved_mon
 }
+
+test "marks: a mosaic brush covers the same squares as checking every square against every step" {
+  let r = rng(85)
+  let saved_mon = mon.v
+  mon.v = Rect::{ x: 0, y: 0, w: 1920, h: 1080 }
+  for _ in 0..<500 {
+    let k = r.pick([1, 2, 3]).to_double() * 0.5 + 0.5
+    let size = r.int(0, 2)
+    let pts : Array[(Double, Double)] = []
+    let mut x = r.double(-60.0, 1980.0)
+    let mut y = r.double(-60.0, 1140.0)
+    pts.push((x, y))
+    for _ in 0..<r.int(0, 25) {
+      x += r.double(-80.0, 80.0)
+      y += r.double(-80.0, 80.0)
+      pts.push((x, y))
+    }
+    let m = Mark::{ id: 1, tool: MosaicBrush, pts, color: 0L, size, n: 0, words: "" }
+    let cell = dmax(2.0, (mosaic_pt(size) * k).round()).to_int()
+    let rad = mosaic_brush_pt(size) * k / 2.0
+    let half = cell.to_double() / 2.0
+    let (gx0, gy0, gx1, gy1, hit) = brush_cells(m, k, cell)
+    let max_gx = (mon.v.w + cell - 1) / cell
+    let max_gy = (mon.v.h + cell - 1) / cell
+    for gy in clampi(gy0 - 3, 0, max_gy)..<clampi(gy1 + 3, 0, max_gy) {
+      for gx in clampi(gx0 - 3, 0, max_gx)..<clampi(gx1 + 3, 0, max_gx) {
+        let cx = (gx * cell).to_double() + half
+        let cy = (gy * cell).to_double() + half
+        let mut want = false
+        if pts.length() == 1 {
+          want = to_segment(cx, cy, pts[0], pts[0]) <= rad
+        } else {
+          for i in 1..<pts.length() {
+            if to_segment(cx, cy, pts[i - 1], pts[i]) <= rad {
+              want = true
+            }
+          }
+        }
+        let inside_box = gx >= gx0 && gx < gx1 && gy >= gy0 && gy < gy1
+        let got = inside_box && hit[(gy - gy0) * (gx1 - gx0) + (gx - gx0)]
+        if got != want {
+          panic("brush square (\{gx}, \{gy}) covered \{got}, by every step \{want}")
+        }
+      }
+    }
+  }
+  mon.v = saved_mon
+}
