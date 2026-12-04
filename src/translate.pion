@@ -29,7 +29,6 @@ struct TrBlock {
 }
 
 struct TrShown {
-  blocks : Array[TrBlock]
   key : String
   pic : Bytes
   words : Array[OcrWord]
@@ -666,8 +665,6 @@ fn tr_numbered_answer(answer : String, n : Int) -> Option[Array[String]] {
   if found == 0 { None } else { Some(out) }
 }
 
-// ---- requests ----
-
 let tr_id : signals::Ref[Int] = signals::ref_new(0)
 
 let tr_waiting : Map[Int, (String, (TrAnswer) -> Unit)] = Map::new()
@@ -768,8 +765,6 @@ fn tr_lines_translated(
   }
   (step.v)(0)
 }
-
-// ---- the picture's words as blocks ----
 
 struct TrLine {
   x0 : Double
@@ -997,16 +992,7 @@ fn tr_full_text(blocks : Array[TrBlock]) -> String {
   sb.to_string()
 }
 
-// ---- a pin's translation ----
-
 let tr_drawing : Map[Int, (Pin, Array[TrBlock])] = Map::new()
-
-fn pin_tr_text(p : Pin) -> String {
-  match p.tr.untracked() {
-    TrReady(s) => s.full
-    _ => ""
-  }
-}
 
 fn pin_tr_forget(p : Pin) -> Unit {
   match p.tr.untracked() {
@@ -1111,8 +1097,6 @@ fn pin_translate(p : Pin) -> Unit {
   })
 }
 
-// ---- the wave while a translation is waited for ----
-
 /// The lines read washed over, one after another top to bottom, while the translation is waited for: frames asked
 /// of the pin as long as it lasts (Windows: its own timer; macOS: the tree's moments).
 /// Each pin's wave, by its first key: the one running (a newer start ends an older one).
@@ -1204,7 +1188,7 @@ fn tr_pic_told(o : json::JsonObject, bytes : Option[Bytes]) -> Unit {
   signals::start_batch()
   p.ocr_sel.set(None)
   p.ocr_hover.set(-1)
-  p.tr.set(TrReady(TrShown::{ blocks: blocks, key: key, pic: pic, words: words, full: tr_full_text(blocks) }))
+  p.tr.set(TrReady(TrShown::{ key: key, pic: pic, words: words, full: tr_full_text(blocks) }))
   signals::end_batch()
   log("translate \{req}: drawn, \{words.length()} words")
 }
@@ -1253,8 +1237,6 @@ fn pin_shown_key(p : Pin) -> String {
   }
   p.key.get()
 }
-
-// ---- settings ----
 
 let tr_save_gen : signals::Ref[Int] = signals::ref_new(0)
 

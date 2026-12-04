@@ -1,6 +1,5 @@
 import "hostapi"
 import "motion"
-import "pixels"
 import "signals"
 import "ui"
 import "view"
@@ -103,12 +102,7 @@ fn cap_copy_picture(p : Pin) -> Unit {
   }
   let png = pin_out_picture(p)
   shutter()
-  let test_to = ui::env("PINSHOT_TEST_COPY")
-  if test_to != "" {
-    let _ = ps_write_file(cstr(test_to), png)
-  } else {
-    hostapi::clipboard_set_image(png)
-  }
+  copy_picture(png)
   log("copy translated \{p.w}x\{p.h}: \{png.length()} bytes")
   if settings.untracked().keep_copies {
     write_picture_file(file_in(settings.untracked().save_dir, file_name()), png)
@@ -249,8 +243,6 @@ fn cap_text_layer(stage : view::View) -> Unit {
     })
   })
 }
-
-// ---- the capture's text bar ----
 
 /// The bar the capture's text is worked with, in the main bar's place: back to marking, which layer, copy the text,
 /// copy the picture, pin it, close.
@@ -493,8 +485,6 @@ fn cap_text_error(col : view::View, up : () -> Bool, here_up : Bool) -> Unit {
     }, at_once=true)
   })
 }
-
-// ---- the capture to translate ----
 
 /// This capture is one to translate: the part picked is read and translated as soon as it is picked.
 let capture_translating : signals::Signal[Bool] = signals::signal(false)

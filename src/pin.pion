@@ -716,13 +716,17 @@ fn set_alpha(p : Pin, a : Int) -> Unit {
   p.zoomed_at.set(now_of(p))
 }
 
-fn copy_pin(p : Pin) -> Unit {
+fn copy_picture(png : Bytes) -> Unit {
   let test_to = ui::env("PINSHOT_TEST_COPY")
   if test_to != "" {
-    let _ = ps_write_file(cstr(test_to), pin_out_picture(p))
-    return
+    let _ = ps_write_file(cstr(test_to), png)
+  } else {
+    hostapi::clipboard_set_image(png)
   }
-  hostapi::clipboard_set_image(pin_out_picture(p))
+}
+
+fn copy_pin(p : Pin) -> Unit {
+  copy_picture(pin_out_picture(p))
 }
 
 fn save_pin(p : Pin) -> Unit {

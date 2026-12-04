@@ -883,11 +883,6 @@ extern "C" void ps_wgc_long_hold(int on) {
   wgc_teardown();
 }
 
-extern "C" void *ps_wgc_take_part(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh, uint8_t **bits, int *pitch) {
-  if (rx < 0 || ry < 0 || rw <= 0 || rh <= 0 || rx + rw > w || ry + rh > h) return NULL;
-  return take(mon, w, h, rx, ry, rw, rh, 1, bits, pitch);
-}
-
 #define DD_FRAME_MS 200.0
 static int dd_black;
 

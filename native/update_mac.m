@@ -409,5 +409,4 @@ int32_t ps_swap_exe(moonbit_bytes_t path, moonbit_bytes_t sha256) {
     runTool(@"/usr/bin/open", @[ @"-n", app, @"--args", @"--updated" ]);
   }
   exit(0);
-  return 1;
 }

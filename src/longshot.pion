@@ -36,8 +36,6 @@ let long_scroll : signals::Signal[Int] = signals::signal(0)
 
 let long_follow : signals::Signal[Bool] = signals::signal(true)
 
-let long_panning : signals::Signal[Bool] = signals::signal(false)
-
 let long_scrubbing : signals::Signal[Bool] = signals::signal(false)
 
 let long_pan_start : signals::Ref[(Double, Int)] = signals::ref_new((0.0, 0))
@@ -181,7 +179,6 @@ fn long_out() -> Unit {
   long_exporting.set(false)
   long_scroll.set(0)
   long_follow.set(true)
-  long_panning.set(false)
   long_scrubbing.set(false)
   long_preview.set(("", 0, 0))
   long_pending.set(("", 0, 0))
@@ -525,12 +522,7 @@ fn long_png_told(id : Int, w : Int, h : Int, ok : Bool, bytes : Option[Bytes]) -
   match kind {
     Copy => {
       shutter()
-      let test_to = ui::env("PINSHOT_TEST_COPY")
-      if test_to != "" {
-        let _ = ps_write_file(cstr(test_to), png)
-      } else {
-        hostapi::clipboard_set_image(png)
-      }
+      copy_picture(png)
       log("long: copied \{w}x\{h}, \{png.length()} bytes")
       if settings.untracked().keep_copies {
         write_picture_file(file_in(settings.untracked().save_dir, file_name()), png)
@@ -615,7 +607,6 @@ fn long_gone() -> Unit {
   long_tips.dismiss()
   long_clear_preview_images()
   long_root.v = None
-  ps_long_preview_free()
   trim_soon()
 }
 
@@ -874,14 +865,13 @@ fn long_preview_viewport(page : view::View) -> Unit {
         match d.kind {
           Down => {
             long_pan_start.v = (d.wy, long_scroll.untracked())
-            long_panning.set(true)
           }
           Moved => {
             let (wy0, row0) = long_pan_start.v
             let delta = ((wy0 - d.wy) * long_src_per_pt()).round().to_int()
             long_scroll_to(row0 + delta)
           }
-          Up | Off => long_panning.set(false)
+          Up | Off => ()
         }
       })
       let _ = canvas.box(fn(img) {
