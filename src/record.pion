@@ -65,8 +65,6 @@ let rec_exp_gif_fps : signals::Signal[Int] = signals::signal(15)
 
 let rec_ms : signals::Signal[Int] = signals::signal(0)
 
-let rec_frames : signals::Signal[Int] = signals::signal(0)
-
 let rec_master_bytes : signals::Signal[Double] = signals::signal(0.0)
 
 let rec_master_audio : signals::Signal[Bool] = signals::signal(false)
@@ -452,7 +450,6 @@ fn rec_out() -> Unit {
   rec_morph_in.set(from_bar.is_some())
   rec_phase.set(0)
   rec_ms.set(0)
-  rec_frames.set(0)
   rec_master_bytes.set(0.0)
   rec_master_audio.set(false)
   rec_exp_bytes.set(0.0)
@@ -674,7 +671,6 @@ fn rec_start_now() -> Unit {
   let aud = if rec_audio.untracked() { 1 } else { 0 }
   signals::start_batch()
   rec_ms.set(0)
-  rec_frames.set(0)
   rec_err.set("")
   rec_fps_open.set(false)
   rec_clear_exports()
@@ -964,7 +960,6 @@ fn rec_told(
         rec_phase.set(1)
       }
       rec_ms.set(ms)
-      rec_frames.set(frames)
       rec_master_audio.set(audio != 0)
       if codec != "" {
         rec_codec.set(codec)
@@ -977,7 +972,6 @@ fn rec_told(
         rec_phase.set(2)
       }
       rec_ms.set(ms)
-      rec_frames.set(frames)
       signals::end_batch()
     }
     "saving" => rec_phase.set(3)
@@ -990,7 +984,6 @@ fn rec_told(
       rec_load_preview()
       signals::start_batch()
       rec_ms.set(ms)
-      rec_frames.set(frames)
       rec_master_bytes.set(bytes)
       rec_master_audio.set(audio != 0)
       if codec != "" {
