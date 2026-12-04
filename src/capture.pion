@@ -53,9 +53,12 @@ fn window_under() -> Option[Rect] {
 }
 
 fn window_at(x : Double, y : Double) -> Option[Rect] {
-  let full : Rect = Rect::{ x: 0, y: 0, w: mon.v.w, h: mon.v.h }
+  pick_window(windows_on.get(), x, y, mon.v.w, mon.v.h, fn(i, j) { ps_window_shows(i, j, x.to_int(), y.to_int()) == 1 })
+}
+
+fn pick_window(ws : Array[Rect], x : Double, y : Double, mw : Int, mh : Int, shows : (Int, Int) -> Bool) -> Option[Rect] {
+  let full : Rect = Rect::{ x: 0, y: 0, w: mw, h: mh }
   let mut found : Option[Rect] = None
-  let ws = windows_on.get()
   let mut i = 0
   while i < ws.length() {
     let r = ws[i]
@@ -68,7 +71,7 @@ fn window_at(x : Double, y : Double) -> Option[Rect] {
           Some(f) => c.w * c.h < f.w * f.h
           None => false
         }
-        if smaller && c.contains(x, y) && ps_window_shows(i, j, x.to_int(), y.to_int()) == 1 {
+        if smaller && c.contains(x, y) && shows(i, j) {
           found = c.within(full.w, full.h)
         }
         j += 1
