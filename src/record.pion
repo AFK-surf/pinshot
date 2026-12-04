@@ -3248,22 +3248,38 @@ fn rec_window(root : view::View) -> Unit {
             .cursor(view::Live::Is(Some(view::Cursor::Hand)))
             .on_press(fn() { rec_trim_set_playing(!rec_trim_playing.untracked()) })
 
-            let _ = stage.box(fn(pic) {
-              let _ = pic
+            stage.show(fn() { !rec_player_has_frame.get() }, fn(pic_wrap) {
+              let sw = if rec_part.v.w > 0 { rec_part.v.w.to_double() } else { 16.0 }
+              let sh = if rec_part.v.h > 0 { rec_part.v.h.to_double() } else { 9.0 }
+              let asp = sw / sh
+              let (fw, fh) = if stage_w / vp_h > asp {
+                (vp_h * asp, vp_h)
+              } else {
+                (stage_w, stage_w / asp)
+              }
+              let _ = pic_wrap
               .over(view::Live::Is(true))
+              .lines_up(view::Live::Is(Some(view::Along::Middle)))
+              .lies_along(view::Live::Is(view::Lies::Middle))
               .presses(view::Live::Is(false))
-              .image(view::Live::By(fn() {
-                let fk = rec_trim_frame_key.get()
-                if fk != "" {
-                  Some((fk, "", 1280))
-                } else {
-                  let pk = rec_preview_key.get()
-                  if pk != "" { Some((pk, "", 384)) } else { None }
-                }
-              }))
-              .image_covers(view::Live::Is(false))
-              .image_fades(view::Live::Is(false))
-            })
+              let _ = pic_wrap.box(fn(pic) {
+                let _ = pic
+                .width(view::Live::Is(Some(fw)))
+                .height(view::Live::Is(Some(fh)))
+                .presses(view::Live::Is(false))
+                .image(view::Live::By(fn() {
+                  let fk = rec_trim_frame_key.get()
+                  if fk != "" {
+                    Some((fk, "", 1280))
+                  } else {
+                    let pk = rec_preview_key.get()
+                    if pk != "" { Some((pk, "", 384)) } else { None }
+                  }
+                }))
+                .image_covers(view::Live::Is(false))
+                .image_fades(view::Live::Is(false))
+              })
+            }, at_once=true)
 
             stage.show(fn() { rec_player_ready.get() }, fn(sv) {
               let _ = sv.over(view::Live::Is(true)).presses(view::Live::Is(false))

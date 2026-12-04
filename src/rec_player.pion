@@ -24,6 +24,8 @@ let rec_play_clock : signals::Signal[RecPlayClock] = signals::signal_ref(RecPlay
 
 let rec_player_ready : signals::Signal[Bool] = signals::signal(false)
 
+let rec_player_has_frame : signals::Signal[Bool] = signals::signal(false)
+
 let rec_player_track : signals::Ref[Option[RecMp4Track]] = signals::ref_new(None)
 
 let rec_player_stream : signals::Ref[Option[ui::Stream]] = signals::ref_new(None)
@@ -488,6 +490,12 @@ fn rec_player_pos_drawn(v : view::View) -> Double {
 }
 
 fn rec_player_on_shown(ts : Double) -> Unit {
+  if !rec_player_has_frame.untracked() {
+    match rec_player_stream.v {
+      Some(s) if s.shown_at() == Some(ts) => rec_player_has_frame.set(true)
+      _ => ()
+    }
+  }
   for i in 0..<rec_player_in_flight.length() {
     if (rec_player_in_flight[i] - ts).abs() < 1.0 {
       let left : Array[Double] = []
@@ -579,6 +587,7 @@ fn rec_player_open(initial_ms : Int) -> Bool {
   rec_player_stalled.v = false
   rec_player_later.v = None
   rec_player_step_to.v = None
+  rec_player_has_frame.set(false)
   rec_player_ready.set(true)
   rec_player_seek(initial_ms.to_double())
   true
@@ -586,6 +595,7 @@ fn rec_player_open(initial_ms : Int) -> Bool {
 
 fn rec_player_close() -> Unit {
   rec_player_cancel_timers()
+  rec_player_has_frame.set(false)
   rec_player_ready.set(false)
   rec_play_clock.set(RecPlayClock::{ pos: rec_trim_at.untracked().to_double(), at: rp_now_ms(), going: false })
   match rec_player_stream.v {
