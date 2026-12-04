@@ -1298,7 +1298,6 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
     case WM_WINDOWPOSCHANGED: {
       HWND f = (HWND)GetPropW(h, L"PinShot.Follower");
       if (f && IsWindow(f) && (HWND)GetPropW(f, L"PinShot.FollowOf") == h) follow_place(f);
-      if (GetPropW(h, L"PinShot.HitInset")) ps_hit_inset_sync(h);
       break;
     }
     case WM_MOUSEMOVE:

@@ -906,6 +906,7 @@ fn rec_out() -> Unit {
   }
   let est_w = 300.0
   rec_place_initial(est_w + rec_pad_l + rec_pad_r, bar_height + rec_pad_t + rec_pad_b, false)
+  rec_av1_told(ps_rec_has_av1())
   log("rec: ready \{part.w}x\{part.h} at \{part.x},\{part.y}")
 }
 
@@ -1421,6 +1422,31 @@ fn rec_told(
     "recorded" => {
       ps_capture_open(0)
       rec_load_preview()
+      (rec_shrink_cancel.v)()
+      rec_shrink_cancel.v = fn() {  }
+      let k = if rec_scale.v > 0.0 { rec_scale.v } else { 1.0 }
+      let exp_w = ((520.0 + rec_pad_l + rec_pad_r) * k).ceil().to_int()
+      let exp_h = ((204.0 + rec_pad_t + rec_pad_b) * k).ceil().to_int()
+      let cur = numbers_of(text_of(ps_window_rect(rec_wid.v)))
+      let (nx, ny) = if cur.length() >= 4 && cur[2] > 0.0 && cur[3] > 0.0 {
+        let cur_x = cur[0].round().to_int()
+        let cur_y = cur[1].round().to_int()
+        let cur_w = cur[2].round().to_int()
+        (rec_clamp_x(cur_x + cur_w - exp_w, exp_w), rec_clamp_y(cur_y, exp_h))
+      } else {
+        let p = rec_part.v
+        (rec_clamp_x(p.x + p.w - exp_w + (rec_pad_r * k).round().to_int(), exp_w), rec_clamp_y(p.bottom(), exp_h))
+      }
+      rec_placed_size.v = (exp_w, exp_h)
+      let do_focus = ui::env("PINSHOT_TEST_CLOAKED") == ""
+      ps_place(rec_wid.v, nx, ny, exp_w, exp_h, 1, if do_focus { 1 } else { 0 })
+      ps_hit_inset(
+        rec_wid.v,
+        (rec_pad_l * k).round().to_int(),
+        (rec_pad_t * k).round().to_int(),
+        (rec_pad_r * k).round().to_int(),
+        (rec_pad_b * k).round().to_int(),
+      )
       signals::start_batch()
       rec_ms.set(ms)
       rec_frames.set(frames)
