@@ -201,3 +201,67 @@ test "toolbar: switching tool groups moves the sub-tool highlight at once and ne
   let _ = idx
   overlay_tester_done(t)
 }
+
+test "toolbar: every sub-tool and colour button in the style row takes a click" {
+  let groups = [shape_variants, line_variants, pen_variants, mosaic_variants]
+  let t = overlay_tester()
+  sel.set(Some(Rect::{ x: 300, y: 300, w: 1600, h: 900 }))
+  let root = match overlay_root.v {
+    Some(v) => v
+    None => panic("no overlay root")
+  }
+  for g in groups {
+    tool.set(g[0])
+    t.run_shown(400.0)
+    for i in 0..<g.length() {
+      tool.set(g[0])
+      t.run_shown(200.0)
+      let (_, items) = match sub_strip_parts(root) {
+        Some(p) => p
+        None => panic("no sub-tool strip")
+      }
+      let (x, y, w, h) = items[i].laid_window_now()
+      t.tap(x + w / 2.0, y + h / 2.0)
+      t.run_shown(200.0)
+      if tool.untracked() != g[i] {
+        panic("a click on sub-tool \{tool_glyph(g[i])} did not pick it (tool \{tool_glyph(tool.untracked())})")
+      }
+    }
+  }
+  tool.set(Box)
+  t.run_shown(400.0)
+  let swatches : Array[(Int64, view::View)] = []
+  let stack = [root]
+  while stack.length() > 0 {
+    let v = match stack.pop() {
+      Some(v) => v
+      None => break
+    }
+    let ks = v.kids()
+    if ks.length() == 1 {
+      let (_, _, w, h) = ks[0].laid_window_now()
+      match root.tree.drawn_of(ks[0].id()) {
+        Some(d) if w == 16.0 && h == 16.0 && colors.contains(d.ground) => swatches.push((d.ground, v))
+        _ => ()
+      }
+    }
+    for k in ks {
+      stack.push(k)
+    }
+  }
+  if swatches.length() != colors.length() {
+    panic("found \{swatches.length()} colour buttons, wanted \{colors.length()}")
+  }
+  for sw in swatches {
+    let (c, b) = sw
+    color_now.set(if c == colors[0] { colors[1] } else { colors[0] })
+    t.run_shown(150.0)
+    let (x, y, w, h) = b.laid_window_now()
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.run_shown(150.0)
+    if color_now.untracked() != c {
+      panic("a click on a colour button did not pick its colour")
+    }
+  }
+  overlay_tester_done(t)
+}
