@@ -1,0 +1,183 @@
+fn gen_work(r : Rng) -> (Double, Double, Double, Double) {
+  let x0 = r.pick([0, 0, -1920, 1920, -3840, r.int(-4000, 4000)]).to_double()
+  let y0 = r.pick([0, 0, 25, 38, -1080, r.int(-3000, 3000)]).to_double()
+  let w = r.pick([1280, 1440, 1512, 1920, 2560, r.int(560, 5000)]).to_double()
+  let h = r.pick([720, 800, 982, 1040, 1415, r.int(300, 3000)]).to_double()
+  (x0, y0, x0 + w, y0 + h)
+}
+
+fn gen_part(r : Rng, work : (Double, Double, Double, Double)) -> (Double, Double, Double, Double) {
+  let (wx0, wy0, wx1, wy1) = work
+  let ww = wx1 - wx0
+  let wh = wy1 - wy0
+  match r.int(0, 5) {
+    0 => (wx0, wy0, wx1, wy1)
+    1 => {
+      let p = r.double(8.0, 200.0)
+      (wx0 - p, wy0 - p, wx1 + p, wy1 + p)
+    }
+    2 => {
+      let p = r.double(8.0, 120.0)
+      let x = r.double(wx0, wx1 - 10.0)
+      let y = r.double(wy0, wy1 - 10.0)
+      (x - p, y - p, dmin(wx1 + p, x + r.double(10.0, ww)) + p, dmin(wy1 + p, y + r.double(10.0, wh)) + p)
+    }
+    3 => {
+      let x = r.double(wx0 - ww, wx1)
+      let y = r.double(wy0 - wh * 0.5, wy1 - 1.0)
+      (x, y, x + r.double(0.0, ww * 2.0), dmax(wy0 + 1.0, y + r.double(0.0, wh * 2.0)))
+    }
+    4 => {
+      let x = r.double(wx0, wx1 - 1.0)
+      let y = r.double(wy0, wy1 - 1.0)
+      (x, y, x + r.double(0.0, 3.0), y + r.double(0.0, 3.0))
+    }
+    _ => {
+      let y = r.pick([0, 1, 2]).to_double()
+      let x = r.double(wx0, wx1)
+      if y == 0.0 {
+        (x, wy0, x + 300.0, wy0 + 30.0)
+      } else if y == 1.0 {
+        (x, wy1 - 30.0, x + 300.0, wy1)
+      } else {
+        (x, wy0 + wh * 0.25, x + 300.0, wy1 - wh * 0.25)
+      }
+    }
+  }
+}
+
+test "toolbar: bar_anchor_at keeps the bar (and its open sub-rows) inside the work area, beside the part when there is room" {
+  let r = rng(11)
+  let widths = [bar_width(), 588.0, 624.0, 660.0]
+  for i in 0..<4000 {
+    let work = gen_work(r)
+    let (wx0, wy0, wx1, wy1) = work
+    let (rx0, ry0, rx1, ry1) = gen_part(r, work)
+    let w = r.pick([0, 1, 2, 3])
+    let bw = widths[w]
+    let open_sub = r.pick([0, 40, 80]).to_double()
+    let (x, my, up) = bar_anchor_at(rx1, ry0, ry1, bw, open_sub, work)
+    let at = "case \{i}: work=(\{wx0},\{wy0},\{wx1},\{wy1}) part=(\{rx0},\{ry0},\{rx1},\{ry1}) w=\{bw} sub=\{open_sub} -> x=\{x} y=\{my} up=\{up}"
+    if wx1 - wx0 >= bw + 16.0 {
+      if x < wx0 + 8.0 - 0.001 || x + bw > wx1 - 8.0 + 0.001 {
+        panic("bar out of the work area sideways: " + at)
+      }
+      if rx1 - bw >= wx0 + 8.0 && rx1 <= wx1 - 8.0 && (x - (rx1 - bw)).abs() > 0.001 {
+        panic("bar not right-aligned with the part: " + at)
+      }
+    }
+    if my < wy0 + 4.0 - 0.001 || my + bar_height > wy1 - 4.0 + 0.001 {
+      panic("bar out of the work area vertically: " + at)
+    }
+    if ry1 + 8.0 + bar_height <= wy1 - 4.0 && (my - (ry1 + 8.0)).abs() > 0.001 {
+      panic("bar not under the part though there is room: " + at)
+    }
+    if open_sub > 0.0 {
+      let top = if up { my - open_sub } else { my }
+      let bottom = if up { my + bar_height } else { my + bar_height + open_sub }
+      if top < wy0 + 4.0 - 0.001 || bottom > wy1 - 4.0 + 0.001 {
+        panic("open sub-rows out of the work area: " + at)
+      }
+    }
+  }
+  let edges : Array[(Double, Double, Double, Double)] = [(0.0, 0.0, 1920.0, 1080.0), (0.0, 25.0, 1512.0, 982.0), (-1920.0, 0.0, 0.0, 1040.0)]
+  for work in edges {
+    let (wx0, wy0, wx1, wy1) = work
+    for p in [0.0, 8.0, 64.0, 1.0e6] {
+      let (x, my, _) = bar_anchor_at(wx1 + p, wy0 - p, wy1 + p, bar_width(), 80.0, work)
+      if x < wx0 + 8.0 || x + bar_width() > wx1 - 8.0 || my < wy0 + 4.0 || my + bar_height > wy1 - 4.0 {
+        panic("fullscreen part grown by \{p} puts the bar outside (\{wx0},\{wy0},\{wx1},\{wy1}): x=\{x} y=\{my}")
+      }
+    }
+  }
+}
+
+test "overlay: size_badge_at keeps the size badge inside the work area, just above the part when there is room" {
+  let r = rng(12)
+  for i in 0..<4000 {
+    let work = gen_work(r)
+    let (wx0, wy0, wx1, wy1) = work
+    let (rx0, ry0, _, _) = gen_part(r, work)
+    let (x, y) = size_badge_at(rx0, ry0, work)
+    let at = "case \{i}: work=(\{wx0},\{wy0},\{wx1},\{wy1}) part at (\{rx0},\{ry0}) -> (\{x},\{y})"
+    if x < wx0 + 8.0 - 0.001 || x > dmax(wx0 + 8.0, wx1 - 160.0) + 0.001 {
+      panic("badge out of the work area sideways: " + at)
+    }
+    if y < wy0 + 2.0 - 0.001 || y + 24.0 > wy1 - 8.0 + 0.001 {
+      panic("badge out of the work area vertically: " + at)
+    }
+    if ry0 >= wy0 + 34.0 && (y - (ry0 - 32.0)).abs() > 0.001 {
+      panic("badge not just above the part: " + at)
+    }
+    if rx0 >= wx0 + 8.0 && rx0 <= wx1 - 160.0 && (x - rx0).abs() > 0.001 {
+      panic("badge not at the part's left edge: " + at)
+    }
+  }
+  for p in [8.0, 64.0, 200.0, 1.0e6] {
+    let (x, y) = size_badge_at(0.0 - p, 25.0 - p, (0.0, 25.0, 1512.0, 982.0))
+    if x < 8.0 || y < 27.0 {
+      panic("fullscreen part grown by \{p} puts the badge off the screen: (\{x}, \{y})")
+    }
+  }
+}
+
+test "overlay: in a whole-screen capture with a background, the toolbar and size badge stay inside the work area" {
+  let screens : Array[(Rect, Rect, Double)] = [
+    (Rect::{ x: 0, y: 0, w: 2880, h: 1800 }, Rect::{ x: 0, y: 50, w: 2880, h: 1610 }, 2.0),
+    (Rect::{ x: -2560, y: 0, w: 2560, h: 1600 }, Rect::{ x: 140, y: 50, w: 2420, h: 1550 }, 2.0),
+    (Rect::{ x: 1920, y: 0, w: 1920, h: 1080 }, Rect::{ x: 0, y: 0, w: 1920, h: 1032 }, 1.0),
+  ]
+  ui::host_image_bytes_known([("layout_test.pion", 259196)])
+  let r = rng(13)
+  let saved_beauty = beauty_on.untracked()
+  for s in screens {
+    let (m, wk, k) = s
+    mon.v = m
+    mon_work.v = wk
+    mon_scale.set(k)
+    reset_marks()
+    tool.set(Move)
+    hand.set(Free)
+    sel.set(None)
+    beauty_on.set(false)
+    let t = ui::Tester::tree(overlay_window, w=m.w.to_double() / k, h=m.h.to_double() / k, scale=k, transitions_only=false, loc="layout_test.pion:1")
+    t.motion_unjudged(true)
+    t.frame(ms=16.0)
+    let (wx0, wy0, wx1, wy1) = (wk.x.to_double() / k, wk.y.to_double() / k, wk.right().to_double() / k, wk.bottom().to_double() / k)
+    for i in 0..<8 {
+      let part = if i < 2 {
+        Rect::{ x: 0, y: 0, w: m.w, h: m.h }
+      } else if i < 4 {
+        wk
+      } else {
+        let x = r.int(0, m.w - 200)
+        let y = r.int(0, m.h - 200)
+        Rect::{ x, y, w: r.int(100, m.w - x), h: r.int(100, m.h - y) }
+      }
+      sel.set(Some(part))
+      beauty_on.set(i % 2 == 0)
+      t.run_shown(300.0)
+      let at = "screen \{m.w}x\{m.h}@\{k} work=(\{wx0},\{wy0},\{wx1},\{wy1}) part=\{part.x},\{part.y},\{part.w}x\{part.h} background=\{i % 2 == 0}"
+      match toolbar_main_rect() {
+        Some((x, y, w, h)) =>
+          if x < wx0 + 8.0 - 0.5 || x + w > wx1 - 8.0 + 0.5 || y < wy0 + 4.0 - 0.5 || y + h > wy1 - 4.0 + 0.5 {
+            panic("toolbar at (\{x}, \{y}) \{w}x\{h} outside the work area: " + at)
+          }
+        None => panic("no toolbar: " + at)
+      }
+      match t.find(" × ") {
+        Some((cx, cy)) =>
+          if cx < wx0 + 8.0 || cy < wy0 + 8.0 || cy > wy1 - 8.0 {
+            panic("size badge centred at (\{cx}, \{cy}) outside the work area: " + at)
+          }
+        None => panic("no size badge: " + at)
+      }
+    }
+    sel.set(None)
+    beauty_on.set(false)
+    reset_marks()
+    overlay_root.v = None
+    t.dispose()
+  }
+  beauty_on.set(saved_beauty)
+}
