@@ -184,6 +184,7 @@ static double take_white;
 static double take_age;
 static int take_fresh;
 static int take_used_dd;
+static int take_dd_cursor_baked;
 static int keep_sessions = 1;
 static int long_holds;
 static ComPtr<ID3D11Texture2D> kept_staging;
@@ -193,11 +194,13 @@ static ComPtr<ID3D11UnorderedAccessView> kept_uav;
 static ComPtr<IDXGIOutputDuplication> dd_long_dupl;
 static HMONITOR dd_long_mon;
 static int dd_long_w, dd_long_h, dd_long_got, dd_long_misses;
+static int dd_long_ptr_known, dd_long_ptr_visible, dd_long_skip;
 
 static void dd_long_reset(void) {
   dd_long_dupl.Reset();
   dd_long_mon = NULL;
   dd_long_w = dd_long_h = dd_long_got = dd_long_misses = 0;
+  dd_long_ptr_known = dd_long_ptr_visible = 0;
 }
 
 static void kept_let_go(void) {
@@ -723,7 +726,10 @@ static int mon_start(Mon *m, HMONITOR mon, int w, int h, int hdr = -1) {
     return 0;
   }
   ComPtr<WGC::IGraphicsCaptureSession2> s2;
-  if (SUCCEEDED(m->session.As(&s2))) s2->put_IsCursorCaptureEnabled(FALSE);
+  if (FAILED(m->session.As(&s2)) || FAILED(last_hr = s2->put_IsCursorCaptureEnabled(FALSE))) {
+    mon_stop(m);
+    return 0;
+  }
   ComPtr<WGC::IGraphicsCaptureSession3> s3;
   if (FAILED(m->session.As(&s3)) || FAILED(last_hr = s3->put_IsBorderRequired(FALSE))) {
     mon_stop(m);
@@ -874,6 +880,7 @@ extern "C" void *ps_wgc_take_now(HMONITOR mon, int w, int h, uint8_t **bits, int
 
 extern "C" void ps_wgc_long_hold(int on) {
   long_holds = on;
+  dd_long_skip = 0;
   if (!on) kept_let_go();
   if (on) return;
   if (keep_sessions) {
@@ -885,8 +892,25 @@ extern "C" void ps_wgc_long_hold(int on) {
 
 #define DD_FRAME_MS 200.0
 static int dd_black;
+static int dd_cursor_baked;
 
 extern "C" int ps_wgc_dd_black(void) { return dd_black; }
+extern "C" int ps_wgc_dd_cursor_baked(void) { return dd_cursor_baked; }
+extern "C" int ps_wgc_last_dd_cursor_baked(void) { return take_dd_cursor_baked; }
+
+static int cursor_showing_in_rect(HMONITOR mon, int rx, int ry, int rw, int rh) {
+  CURSORINFO ci = {};
+  ci.cbSize = sizeof ci;
+  if (!GetCursorInfo(&ci) || (ci.flags & CURSOR_SHOWING) == 0) return 0;
+  MONITORINFO mi = {};
+  mi.cbSize = sizeof mi;
+  if (!GetMonitorInfoW(mon, &mi)) return 0;
+  // Margin covers high-DPI / oversized cursor glyphs whose hotspot sits near the crop or monitor edge.
+  const int margin = 128;
+  int x = ci.ptScreenPos.x - mi.rcMonitor.left;
+  int y = ci.ptScreenPos.y - mi.rcMonitor.top;
+  return x >= rx - margin && x < rx + rw + margin && y >= ry - margin && y < ry + rh + margin;
+}
 
 static int hdr_convert_gpu(ID3D11DeviceContext *c, ID3D11ComputeShader *srgb_cs, ID3D11Buffer *srgb_k,
                            ID3D11ShaderResourceView *src_srv, ID3D11UnorderedAccessView *dst_uav,
@@ -924,6 +948,7 @@ static int dd_all_black(const uint8_t *bits, int pitch, int w, int h) {
 }
 
 static void *dd_take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh, uint8_t **bits, int *pitch) {
+  take_dd_cursor_baked = 0;
   if (dd_disabled() || dd_ok == 0) return NULL;
   LARGE_INTEGER t0, t1, f;
   QueryPerformanceCounter(&t0);
@@ -944,6 +969,7 @@ static void *dd_take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh,
   ComPtr<IDXGIResource> res;
   DXGI_OUTDUPL_FRAME_INFO fi = {};
   HRESULT hr = DXGI_ERROR_WAIT_TIMEOUT;
+  int ptr_known = 0, ptr_visible = 0;
   LARGE_INTEGER t_acq;
   QueryPerformanceCounter(&t_acq);
   // A fresh duplication can first hand pointer-only frames (LastPresentTime 0) whose surface is still all black:
@@ -959,6 +985,10 @@ static void *dd_take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh,
     UINT wait_ms = left < 1.0 ? 1u : (UINT)left;
     hr = dupl->AcquireNextFrame(wait_ms, &fi, &res);
     if (FAILED(hr) || !res) break;
+    if (fi.LastMouseUpdateTime.QuadPart != 0) {
+      ptr_known = 1;
+      ptr_visible = fi.PointerPosition.Visible ? 1 : 0;
+    }
     if (fi.LastPresentTime.QuadPart != 0) break;
     res.Reset();
     dupl->ReleaseFrame();
@@ -967,6 +997,19 @@ static void *dd_take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh,
   if (FAILED(hr) || !res) {
     last_hr = hr;
     dupl.Reset();
+    if (!keep_sessions && !long_holds) dd_teardown();
+    return NULL;
+  }
+  // DXGI Desktop Duplication cannot disable cursor capture: when DWM renders a software cursor
+  // (HDR/WCG, MPO fallback, pointer shadow, enlarged/custom pointer, virtual/remote display, etc.),
+  // it composites the cursor directly into DesktopResource and leaves PointerPosition.Visible FALSE
+  // (or omits pointer metadata). Decline DXGI unless it explicitly confirms a separate hardware plane.
+  if (cursor_showing_in_rect(mon, rx, ry, rw, rh) && !(ptr_known && ptr_visible)) {
+    res.Reset();
+    dupl->ReleaseFrame();
+    dupl.Reset();
+    dd_cursor_baked++;
+    take_dd_cursor_baked = 1;
     if (!keep_sessions && !long_holds) dd_teardown();
     return NULL;
   }
@@ -1156,6 +1199,7 @@ extern "C" int ps_wgc_long_prime(HMONITOR mon, int w, int h) {
 static int dd_long_take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh, int need_first,
                         uint8_t **bits, int *pitch, void **out_taken) {
   *out_taken = NULL;
+  if (dd_long_skip) return -1;
   if (!dd_long_ensure(mon, w, h)) return -1;
   LARGE_INTEGER t0, t1, f;
   QueryPerformanceCounter(&t0);
@@ -1178,6 +1222,10 @@ static int dd_long_take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int 
       UINT wait_ms = left < 1.0 ? 1u : (UINT)left;
       hr = dd_long_dupl->AcquireNextFrame(wait_ms, &fi, &res);
       if (FAILED(hr) || !res) break;
+      if (fi.LastMouseUpdateTime.QuadPart != 0) {
+        dd_long_ptr_known = 1;
+        dd_long_ptr_visible = fi.PointerPosition.Visible ? 1 : 0;
+      }
       if (fi.LastPresentTime.QuadPart != 0) break;
       res.Reset();
       dd_long_dupl->ReleaseFrame();
@@ -1185,6 +1233,10 @@ static int dd_long_take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int 
     }
   } else {
     hr = dd_long_dupl->AcquireNextFrame(0, &fi, &res);
+    if (SUCCEEDED(hr) && res && fi.LastMouseUpdateTime.QuadPart != 0) {
+      dd_long_ptr_known = 1;
+      dd_long_ptr_visible = fi.PointerPosition.Visible ? 1 : 0;
+    }
     if (SUCCEEDED(hr) && res && fi.LastPresentTime.QuadPart == 0) {
       res.Reset();
       dd_long_dupl->ReleaseFrame();
@@ -1208,6 +1260,14 @@ static int dd_long_take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int 
   if (FAILED(hr) || !res) {
     last_hr = hr;
     dd_long_reset();
+    return -1;
+  }
+  if (cursor_showing_in_rect(mon, rx, ry, rw, rh) && !(dd_long_ptr_known && dd_long_ptr_visible)) {
+    res.Reset();
+    dd_long_dupl->ReleaseFrame();
+    dd_long_reset();
+    dd_long_skip = 1;
+    dd_cursor_baked++;
     return -1;
   }
   ComPtr<ID3D11Texture2D> tex;
@@ -1819,7 +1879,11 @@ extern "C" void ps_wgc_state(char *out, int n) {
     k += snprintf(out + k, n - k, " %d%s", mons[i].frames,
                   mons[i].hdr == PS_COLOR_HDR ? " hdr" : (mons[i].hdr == PS_COLOR_WCG ? " wcg" : ""));
   if (k < n) k += snprintf(out + k, n - k, "; hr 0x%08lx; ready %d", (unsigned long)last_hr, ready);
-  if (dd_black && k < n) snprintf(out + k, n - k, "; dxgi black %d", dd_black);
+  if (dd_black && k < n) {
+    int w = snprintf(out + k, n - k, "; dxgi black %d", dd_black);
+    if (w > 0) k += w;
+  }
+  if (dd_cursor_baked && k < n) snprintf(out + k, n - k, "; dxgi cursor %d", dd_cursor_baked);
 }
 
 // One-shot out-of-process WGC capture (`pinshot.exe --wgc-shot <shm> <ev> <x> <y> <w> <h>`):

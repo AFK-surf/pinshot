@@ -101,6 +101,8 @@ int ps_wgc_restart(void);
 int ps_wgc_borderless_ok(void);
 int ps_wgc_dd_ok(void);
 int ps_wgc_dd_black(void);
+int ps_wgc_dd_cursor_baked(void);
+int ps_wgc_last_dd_cursor_baked(void);
 int ps_wgc_last_used_dd(void);
 int ps_wgc_mon_hdr(HMONITOR mon, float *white);
 void *ps_wgc_take_dd(HMONITOR mon, int w, int h, uint8_t **bits, int *pitch);
@@ -425,10 +427,12 @@ static int cap_begin(void) {
         PostMessageW(tray_hwnd, WM_PS_TAKEN, 1, 0);
         return 1;
       }
-      // DXGI did not produce a usable frame (timeout, pointer-only storm, or all-black guard):
-      // fall back to the out-of-process WGC helper so HDR stays accurate with 0 MB in-process WGC VRAM leak.
+      // DXGI did not produce a usable frame (timeout, pointer-only storm, baked software cursor, or all-black guard):
+      // on SDR, GDI BitBlt never captures hardware or software cursors and avoids helper spawn latency;
+      // on HDR/WCG, fall back to the out-of-process WGC helper (put_IsCursorCaptureEnabled(FALSE)) with 0 MB VRAM leak.
+      float hdr_white = 1.0f;
+      if (ps_wgc_last_dd_cursor_baked() && !ps_wgc_mon_hdr(cap_mon, &hdr_white)) return gdi_begin();
       if (ps_wgc_borderless_ok()) {
-        float hdr_white = 1.0f;
         if (!keep_gpu_warm && !ps_wgc_mon_hdr(cap_mon, &hdr_white)) return gdi_begin();
         if (wgc_helper_begin()) return 1;
       }
@@ -505,9 +509,14 @@ void ps_wgc_timing(double *out);
 void ps_wgc_state(char *out, int n);
 moonbit_bytes_t ps_capture_info(void) {
   if (!cap.bits || cap_busy) return moonbit_make_bytes(0, 0);
-  char s[320], lag[48] = {0}, blk[32] = {0};
+  char s[320], lag[48] = {0}, blk[64] = {0};
   if (cap_key_lag >= 10.0) snprintf(lag, sizeof lag, "; key lag %.0f ms", cap_key_lag);
-  if (ps_wgc_dd_black() > 0 && !ps_wgc_last_used_dd()) snprintf(blk, sizeof blk, "; dxgi black %d", ps_wgc_dd_black());
+  if (!ps_wgc_last_used_dd()) {
+    int bk = 0;
+    if (ps_wgc_dd_black() > 0) bk += snprintf(blk + bk, sizeof blk - bk, "; dxgi black %d", ps_wgc_dd_black());
+    if (ps_wgc_dd_cursor_baked() > 0 && bk < (int)sizeof blk)
+      snprintf(blk + bk, sizeof blk - bk, "; dxgi cursor %d", ps_wgc_dd_cursor_baked());
+  }
   if (cap_used_helper) {
     snprintf(s, sizeof s, "%d,%d,%d,%d,%d,%.2f,wgc helper %.1f; hdr white %.2f%s%s%s", cap_x, cap_y, cap_w, cap_h, cap_dpi,
              cap_ms, helper_ms, helper_white, helper_said_half > 0 ? " (copied first)" : "", blk, lag);
@@ -518,7 +527,7 @@ moonbit_bytes_t ps_capture_info(void) {
              cap_h, cap_dpi, cap_ms, ps_wgc_last_used_dd() ? "dxgi" : "wgc", t[0], t[1],
              t[2] > 0 ? " (copied first)" : "", t[3], t[4] > 0 ? " (session made again)" : "", blk, lag);
   } else {
-    char st[96];
+    char st[128];
     ps_wgc_state(st, sizeof st);
     snprintf(s, sizeof s, "%d,%d,%d,%d,%d,%.2f,gdi (%s%s%s%s)", cap_x, cap_y, cap_w, cap_h, cap_dpi, cap_ms,
              cap_helper_fail[0] ? cap_helper_fail : "", cap_helper_fail[0] ? "; " : "", st, lag);
