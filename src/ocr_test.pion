@@ -439,3 +439,20 @@ test "ocr: a press on a pin's text anchors at the word pressed, not where the sy
   pins.remove(what)
   pin_roots.remove(wid)
 }
+
+test "ocr: the text bar's buttons take presses" {
+  let ws = [ow(0, 0, false, 0.1, 0.1, 0.2, 0.1, "one"), ow(0, 0, true, 0.4, 0.1, 0.2, 0.1, "two")]
+  let p = new_pin(tiny_png(), 400, 200)
+  p.ocr_on.set(true)
+  p.ocr.set(PinOcr::Ready(ws, ocr_full_text(ws)))
+  english.set(false)
+  let t = ui::Tester::tree(fn(root) {
+    root.tree.hand_over_presses(false)
+    ocr_floating_bar(root, p, pad=ocr_bar_pad)
+  }, w=360.0, h=60.0)
+  t.frame(ms=300.0)
+  t.tap_text("全选")
+  t.frame(ms=50.0)
+  assert_true(p.ocr_sel.untracked() == Some((0, 1)))
+  t.dispose()
+}
