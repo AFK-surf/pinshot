@@ -91,3 +91,76 @@ test "motion: a sliding thumb whose item was hidden comes back on the next one a
   }
   t.dispose()
 }
+
+fn choice_segs(root : view::View) -> Array[(view::View, Array[view::View])] {
+  let out : Array[(view::View, Array[view::View])] = []
+  let stack = [root]
+  while stack.length() > 0 {
+    let v = match stack.pop() {
+      Some(v) => v
+      None => break
+    }
+    let ks = v.kids()
+    if ks.length() >= 3 {
+      let (_, _, tw, th) = ks[0].laid_window_now()
+      let mut ok = tw == 0.0 && th == 0.0
+      for i in 1..<ks.length() {
+        let (_, _, w, h) = ks[i].laid_window_now()
+        if w <= 0.5 || h != 28.0 {
+          ok = false
+        }
+      }
+      if ok {
+        let items : Array[view::View] = []
+        for i in 1..<ks.length() {
+          items.push(ks[i])
+        }
+        out.push((ks[0], items))
+      }
+    }
+    for k in ks {
+      stack.push(k)
+    }
+  }
+  out
+}
+
+test "motion: a settings page's choice pills show as its tab is opened" {
+  let r = rng(102)
+  let saved = settings.untracked()
+  settings.set(default_settings())
+  settings_tab.set(0)
+  english.set(false)
+  let root_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root) {
+    root_ref.v = Some(root)
+    settings_window(root)
+  }, w=680.0, h=450.0, platform=0, unnamed_press_held=false)
+  t.motion_unjudged(true)
+  t.frame(ms=16.0)
+  t.frame(ms=400.0)
+  let root = match root_ref.v {
+    Some(v) => v
+    None => panic("no settings root")
+  }
+  let mut seen = 0
+  for _ in 0..<16 {
+    settings_tab.set(r.int(0, settings_tabs.length() - 1))
+    t.frame(ms=16.0)
+    t.frame(ms=400.0)
+    for seg in choice_segs(root) {
+      let (th, items) = seg
+      let (lit, at) = thumb_fit(th, items)
+      seen += 1
+      if !lit || at < 0 {
+        panic("tab \{settings_tab.untracked()}: a choice's pill is missing (lit \{lit}, on \{at})")
+      }
+    }
+  }
+  if seen == 0 {
+    panic("no choice control found on any settings page")
+  }
+  t.dispose()
+  settings_tab.set(0)
+  settings.set(saved)
+}
