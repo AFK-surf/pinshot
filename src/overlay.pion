@@ -88,7 +88,7 @@ fn overlay_cursor() -> Option[view::Cursor] {
       let t = tool.get()
       match handle_at(r, x, y) {
         Some((0, 0)) =>
-          if t == Pen || t == Eraser {
+          if t == Pen || t == Highlighter || t == Eraser {
             Some(view::Cursor::Crosshair)
           } else if t == Move || mark_at(x, y, false).is_some() {
             Some(view::Cursor::Arrow)
@@ -358,6 +358,11 @@ fn overlay_window(root : view::View) -> Unit {
           said_shown()
         }
       }, later=true)
+    }
+  })
+  root.reacts(fn() { (tool.get(), sel.get()) }, fn(st) {
+    if st.0 == Highlighter && st.1.is_some() {
+      hl_ocr_ensure()
     }
   })
   let _ = root.box(fn(stage) {
@@ -788,10 +793,19 @@ fn press_down(x : Double, y : Double) -> Unit {
             let hit = erase_pen_segment(x, y, x, y)
             erase_at.v = (x, y, hit)
             hand.set(Erasing(before, x, y, hit))
-          } else if cur_tool == Pen {
+          } else if cur_tool == Pen || cur_tool == Highlighter {
             selected.set(None)
             hand.set(Marking)
-            draft.set(Some(new_mark(Pen, [(x, y), (x, y)])))
+            if cur_tool == Highlighter {
+              hl_ocr_ensure()
+              hl_drag_anchor.v = (x, y)
+              match hl_snap_rects(hl_ocr_words.untracked(), r, x, y, x, y, mon_scale.untracked()) {
+                Some(snapped) => draft.set(Some(Mark::{ ..new_mark(Highlighter, snapped), n: 1 }))
+                None => draft.set(Some(new_mark(Highlighter, [(x, y), (x, y)])))
+              }
+            } else {
+              draft.set(Some(new_mark(Pen, [(x, y), (x, y)])))
+            }
           } else {
             match mark_at(x, y, cur_tool == Move) {
               Some(i) => take_up(i, x, y, -1, -1)
@@ -829,6 +843,8 @@ fn press_down(x : Double, y : Double) -> Unit {
 }
 
 let erase_at : signals::Ref[(Double, Double, Bool)] = signals::ref_new((0.0, 0.0, false))
+
+let hl_drag_anchor : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
 
 fn press_moved(x : Double, y : Double) -> Unit {
   let (_, _, moved) = down_at.v
@@ -885,13 +901,26 @@ fn press_moved(x : Double, y : Double) -> Unit {
           if m.tool == Mosaic && last_pt.0 == cx && last_pt.1 == cy {
             return
           }
-          let (cx, cy) = if (m.tool == Line || m.tool == Arrow) && ps_shift_down() == 1 {
+          if m.tool == Highlighter && m.n == 1 {
+            match sel.untracked() {
+              Some(sr) => {
+                let (ax, ay) = hl_drag_anchor.v
+                match hl_snap_rects(hl_ocr_words.untracked(), sr, ax, ay, cx, cy, mon_scale.untracked()) {
+                  Some(snapped) => draft.set(Some(Mark::{ ..m, pts: snapped, n: 1 }))
+                  None => ()
+                }
+              }
+              None => ()
+            }
+            return
+          }
+          let (cx, cy) = if (m.tool == Line || m.tool == Arrow || (m.tool == Highlighter && m.n == 0)) && ps_shift_down() == 1 {
             let (sx, sy) = snap45(m.pts[0].0, m.pts[0].1, cx, cy)
             clamp_to_sel(sx, sy)
           } else {
             (cx, cy)
           }
-          let pts = if m.tool == Pen || m.tool == MosaicBrush {
+          let pts = if (m.tool == Pen || m.tool == MosaicBrush || (m.tool == Highlighter && m.n == 0 && ps_shift_down() == 0)) {
             let (lx, ly) = m.pts[m.pts.length() - 1]
             let dx = cx - lx
             let dy = cy - ly

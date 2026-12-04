@@ -2760,6 +2760,7 @@ struct ExportJob {
   int fmt, quality, max_side, gif_fps;
   uint64_t orig_bytes;
   int64_t total_ms;
+  int64_t start_ms, end_ms;
   int src_w, src_h, src_fps;
   bool src_audio;
   LONG gen;
@@ -2790,6 +2791,16 @@ static DWORD export_work(const ExportJob &job) {
   int gif_fps = job.gif_fps > 0 ? job.gif_fps : 15;
   uint64_t orig_bytes = job.orig_bytes;
   int64_t total_ms = job.total_ms > 0 ? job.total_ms : 1;
+  int64_t s_ms = job.start_ms > 0 ? job.start_ms : 0;
+  int64_t e_ms = (job.end_ms > 0 && job.end_ms < total_ms) ? job.end_ms : total_ms;
+  if (s_ms >= e_ms) {
+    s_ms = 0;
+    e_ms = total_ms;
+  }
+  bool trimmed = (s_ms > 0 || e_ms < total_ms);
+  LONGLONG start_hns = s_ms * 10000LL;
+  LONGLONG end_hns = e_ms * 10000LL;
+  LONGLONG span_hns = std::max(10000LL, end_hns - start_hns);
   int src_w = job.src_w;
   int src_h = job.src_h;
   int src_fps = job.src_fps > 0 ? job.src_fps : 30;
@@ -2802,7 +2813,7 @@ static DWORD export_work(const ExportJob &job) {
   bool need_resize = (out_w != src_w || out_h != src_h);
   bool master_is_hevc = (job.master_codec.rfind("HEVC", 0) == 0);
   bool want_hevc = (fmt == 0);
-  bool direct_copy = (fmt == 0 || fmt == 1) && quality == 0 && !need_resize && (want_hevc == master_is_hevc);
+  bool direct_copy = !trimmed && (fmt == 0 || fmt == 1) && quality == 0 && !need_resize && (want_hevc == master_is_hevc);
 
   if (direct_copy) {
     if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
@@ -2962,8 +2973,16 @@ static DWORD export_work(const ExportJob &job) {
     bool enc_has_audio = use_nvenc ? nvenc.has_audio() : enc.has_audio;
     std::string enc_codec = use_nvenc ? std::string(nvenc.codec_name()) : enc.codec_name;
 
+    if (trimmed && start_hns > 0) {
+      PROPVARIANT pv;
+      PropVariantInit(&pv);
+      pv.vt = VT_I8;
+      pv.hVal.QuadPart = start_hns;
+      reader->SetCurrentPosition(GUID_NULL, pv);
+      PropVariantClear(&pv);
+    }
+
     int last_pct = -1;
-    LONGLONG total_hns = total_ms * 10000LL;
     std::vector<uint8_t> scaled_rgb;
     ComPtr<ID3D11Texture2D> single_nv12;
     UINT single_w = 0, single_h = 0;
@@ -2971,6 +2990,8 @@ static DWORD export_work(const ExportJob &job) {
     bool video_done = false;
     bool audio_done = !(has_src_audio && enc_has_audio);
     uint8_t stream_kind[8] = {0};
+    bool has_last_vts = false;
+    LONGLONG last_vts = 0;
 
     while (!(video_done && audio_done) && !export_called_off(job)) {
       DWORD sidx = 0, flags = 0;
@@ -2997,9 +3018,19 @@ static DWORD export_work(const ExportJob &job) {
       if (!sample) continue;
 
       if (is_video) {
+        if (video_done) continue;
         LONGLONG dur = 10000000LL / src_fps;
         sample->GetSampleDuration(&dur);
         if (dur <= 0) dur = 10000000LL / src_fps;
+        if (trimmed && ts + dur <= start_hns) continue;
+        if (trimmed && ts >= end_hns) {
+          video_done = true;
+          continue;
+        }
+        LONGLONG out_ts = trimmed ? (ts > start_hns ? ts - start_hns : 0) : ts;
+        if (has_last_vts && out_ts <= last_vts) out_ts = last_vts + 10000LL;
+        has_last_vts = true;
+        last_vts = out_ts;
 
         if (use_nvenc) {
           ComPtr<IMFMediaBuffer> buf;
@@ -3009,7 +3040,7 @@ static DWORD export_work(const ExportJob &job) {
           if (SUCCEEDED(sample->GetBufferByIndex(0, &buf)) && SUCCEEDED(buf.As(&dxgi_buf)) &&
               SUCCEEDED(dxgi_buf->GetResource(IID_PPV_ARGS(&dtex)))) {
             dxgi_buf->GetSubresourceIndex(&sub);
-            nvenc.write_nv12(ctx.Get(), dtex.Get(), sub, src_w, src_h, ts, dur);
+            nvenc.write_nv12(ctx.Get(), dtex.Get(), sub, src_w, src_h, out_ts, dur);
           }
         } else if (gpu_dec && enc.gpu_path) {
           ComPtr<IMFMediaBuffer> buf;
@@ -3022,7 +3053,7 @@ static DWORD export_work(const ExportJob &job) {
             D3D11_TEXTURE2D_DESC sd = {};
             dtex->GetDesc(&sd);
             if (out_w == src_w && out_h == src_h && (int)sd.Width >= out_w && (int)sd.Height >= out_h) {
-              enc.write_gpu_nv12_direct(dev.Get(), ctx.Get(), dtex.Get(), sub, ts, dur);
+              enc.write_gpu_nv12_direct(dev.Get(), ctx.Get(), dtex.Get(), sub, out_ts, dur);
             } else {
               if (!single_nv12 || single_w != sd.Width || single_h != sd.Height) {
                 single_nv12.Reset();
@@ -3043,7 +3074,7 @@ static DWORD export_work(const ExportJob &job) {
               if (single_nv12) {
                 D3D11_BOX cbox = {0, 0, 0, sd.Width, sd.Height, 1};
                 ctx->CopySubresourceRegion(single_nv12.Get(), 0, 0, 0, 0, dtex.Get(), sub, &cbox);
-                enc.write_gpu_frame(dev.Get(), ctx.Get(), single_nv12.Get(), 0, true, 0, 0, src_w, src_h, ts, dur, true);
+                enc.write_gpu_frame(dev.Get(), ctx.Get(), single_nv12.Get(), 0, true, 0, 0, src_w, src_h, out_ts, dur, true);
               }
             }
           }
@@ -3078,7 +3109,7 @@ static DWORD export_work(const ExportJob &job) {
           }
           if (locked_2d || locked_1d) {
             if (out_w == src_w && out_h == src_h && pitch > 0) {
-              enc.write_cpu_frame(scan0, (int)pitch, true, ts, dur);
+              enc.write_cpu_frame(scan0, (int)pitch, true, out_ts, dur);
             } else {
               scaled_rgb.resize((size_t)out_w * out_h * 4);
               for (int y = 0; y < out_h; y++) {
@@ -3090,21 +3121,31 @@ static DWORD export_work(const ExportJob &job) {
                   memcpy(dr + (size_t)x * 4, sr + (size_t)sx * 4, 4);
                 }
               }
-              enc.write_cpu_frame(scaled_rgb.data(), out_w * 4, true, ts, dur);
+              enc.write_cpu_frame(scaled_rgb.data(), out_w * 4, true, out_ts, dur);
             }
             if (locked_2d) buf2d->Unlock2D();
             else buf->Unlock();
           }
         }
 
-        int pct = total_hns > 0 ? (int)((ts * 98LL) / total_hns) : 50;
+        int pct = (int)((out_ts * 98LL) / span_hns);
         if (pct > 98) pct = 98;
         if (pct < 0) pct = 0;
         if (pct - last_pct >= 5) {
           last_pct = pct;
           rec_post("exporting", total_ms, 0, 0, orig_bytes, pct, enc_has_audio ? 1 : 0, enc_codec.c_str(), dst, "");
         }
-      } else if (enc_has_audio) {
+      } else if (enc_has_audio && !audio_done) {
+        if (trimmed) {
+          LONGLONG adur = 0;
+          sample->GetSampleDuration(&adur);
+          if (ts + adur <= start_hns) continue;
+          if (ts >= end_hns) {
+            audio_done = true;
+            continue;
+          }
+          sample->SetSampleTime(ts > start_hns ? ts - start_hns : 0);
+        }
         if (use_nvenc) nvenc.write_audio_sample(sample.Get());
         else enc.write_audio_sample(sample.Get());
       }
@@ -3200,11 +3241,19 @@ static DWORD export_work(const ExportJob &job) {
   };
   refresh_gif_mt();
 
+  if (trimmed && start_hns > 0) {
+    PROPVARIANT pv;
+    PropVariantInit(&pv);
+    pv.vt = VT_I8;
+    pv.hVal.QuadPart = start_hns;
+    reader->SetCurrentPosition(GUID_NULL, pv);
+    PropVariantClear(&pv);
+  }
+
   LONGLONG step_hns = 10000000LL / gif_fps;
   int step_cs = std::max(2, (100 + gif_fps / 2) / gif_fps);
-  LONGLONG next_want = 0;
+  LONGLONG next_want = start_hns;
   LONGLONG prev_ts = -1;
-  LONGLONG total_hns = total_ms * 10000LL;
   int last_pct = -1;
   std::vector<uint8_t> rgb_frame((size_t)gif_w * gif_h * 3);
 
@@ -3215,6 +3264,7 @@ static DWORD export_work(const ExportJob &job) {
     HRESULT hr = reader->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &sidx, &flags, &ts, &sample);
     if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
     if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) refresh_gif_mt();
+    if (trimmed && ts > end_hns) break;
     if (!sample || ts < next_want) continue;
 
     while (next_want <= ts) next_want += step_hns;
@@ -3295,7 +3345,7 @@ static DWORD export_work(const ExportJob &job) {
       else raw_buf->Unlock();
     }
 
-    int pct = total_hns > 0 ? (int)((ts * 98LL) / total_hns) : 50;
+    int pct = (int)(((ts - start_hns) * 98LL) / span_hns);
     if (pct > 98) pct = 98;
     if (pct < 0) pct = 0;
     if (pct - last_pct >= 5) {
@@ -3310,8 +3360,8 @@ static DWORD export_work(const ExportJob &job) {
     gif.abort();
     DeleteFileW(dst.c_str());
   } else {
-    if (prev_ts >= 0 && total_hns > prev_ts) {
-      int tail_cs = (int)((total_hns - prev_ts + 50000LL) / 100000LL);
+    if (prev_ts >= 0 && end_hns > prev_ts) {
+      int tail_cs = (int)((end_hns - prev_ts + 50000LL) / 100000LL);
       if (tail_cs > step_cs) gif.extend_pending_delay(std::min(tail_cs - step_cs, 300));
     }
     out_bytes = gif.finish();
@@ -3332,6 +3382,335 @@ static DWORD export_work(const ExportJob &job) {
     rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "GIF", dst, "生成 GIF 失败");
   }
   return 0;
+}
+
+struct TrimWinState {
+  SRWLOCK lock = SRWLOCK_INIT;
+  HANDLE wake = NULL;
+  HANDLE thread = NULL;
+  volatile LONG session = 0;
+  bool stop_req = false;
+
+  bool has_strip = false;
+  int strip_gen = 0, strip_cnt = 0, strip_tw = 0, strip_th = 0;
+  std::wstring strip_path;
+  int64_t strip_total_ms = 0;
+  int strip_src_w = 0, strip_src_h = 0;
+
+  bool has_frame = false;
+  int frame_id = 0, frame_ms = 0, frame_mw = 0, frame_mh = 0;
+  std::wstring frame_path;
+  int frame_src_w = 0, frame_src_h = 0;
+};
+
+static TrimWinState T;
+
+static void trim_write_bmp_hdr(uint8_t *hdr, int w, int h) {
+  memset(hdr, 0, 54);
+  uint32_t fsz = (uint32_t)(54 + (size_t)w * (size_t)h * 4);
+  uint32_t off = 54, hsize = 40;
+  int32_t bw = w, bh = -h;
+  uint16_t planes = 1, bits = 32;
+  hdr[0] = 'B';
+  hdr[1] = 'M';
+  memcpy(hdr + 2, &fsz, 4);
+  memcpy(hdr + 10, &off, 4);
+  memcpy(hdr + 14, &hsize, 4);
+  memcpy(hdr + 18, &bw, 4);
+  memcpy(hdr + 22, &bh, 4);
+  memcpy(hdr + 26, &planes, 2);
+  memcpy(hdr + 28, &bits, 2);
+}
+
+static bool trim_open_reader(const std::wstring &path, ComPtr<IMFSourceReader> &out, int &dec_w, int &dec_h,
+                             LONG &def_stride) {
+  ComPtr<IMFAttributes> attr;
+  MFCreateAttributes(&attr, 2);
+  attr->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+  attr->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+  ComPtr<IMFSourceReader> r;
+  if (FAILED(MFCreateSourceReaderFromURL(path.c_str(), attr.Get(), &r))) return false;
+  r->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
+  r->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
+  ComPtr<IMFMediaType> mt;
+  MFCreateMediaType(&mt);
+  mt->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+  mt->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+  if (FAILED(r->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, mt.Get()))) return false;
+  ComPtr<IMFMediaType> cur;
+  if (SUCCEEDED(r->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, &cur)) && cur) {
+    UINT32 fw = 0, fh = 0;
+    if (SUCCEEDED(MFGetAttributeSize(cur.Get(), MF_MT_FRAME_SIZE, &fw, &fh)) && fw > 0 && fh > 0) {
+      dec_w = (int)fw;
+      dec_h = (int)fh;
+    }
+    UINT32 raw_st = 0;
+    if (SUCCEEDED(cur->GetUINT32(MF_MT_DEFAULT_STRIDE, &raw_st)) && raw_st != 0) {
+      def_stride = (LONG)raw_st;
+    } else {
+      LONG st = (LONG)(dec_w * 4);
+      MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32.Data1, (DWORD)dec_w, &st);
+      def_stride = st;
+    }
+  }
+  out = r;
+  return true;
+}
+
+static bool trim_decode_sample_bgra(IMFSample *sample, int src_w, int src_h, int dec_w, int dec_h, LONG def_stride,
+                                    std::vector<uint8_t> &bgra, int &out_w, int &out_h) {
+  if (!sample) return false;
+  BYTE *scan0 = NULL;
+  LONG pitch = 0;
+  ComPtr<IMFMediaBuffer> raw_buf;
+  ComPtr<IMF2DBuffer> buf2d;
+  bool locked_2d = false, locked_1d = false;
+  DWORD bufs = 0;
+  if (SUCCEEDED(sample->GetBufferCount(&bufs)) && bufs == 1 && SUCCEEDED(sample->GetBufferByIndex(0, &raw_buf)) &&
+      SUCCEEDED(raw_buf.As(&buf2d)) && SUCCEEDED(buf2d->Lock2D(&scan0, &pitch))) {
+    locked_2d = true;
+  } else {
+    raw_buf.Reset();
+    if (SUCCEEDED(sample->ConvertToContiguousBuffer(&raw_buf))) {
+      BYTE *p = NULL;
+      DWORD len = 0;
+      if (SUCCEEDED(raw_buf->Lock(&p, NULL, &len))) {
+        LONG abs_st = def_stride < 0 ? -def_stride : def_stride;
+        if (abs_st >= (LONG)(src_w * 4) && len >= (DWORD)((size_t)abs_st * (size_t)std::min(src_h, dec_h))) {
+          scan0 = def_stride < 0 ? (p + (size_t)(dec_h - 1) * (size_t)abs_st) : p;
+          pitch = def_stride;
+          locked_1d = true;
+        } else {
+          raw_buf->Unlock();
+        }
+      }
+    }
+  }
+  if (!locked_2d && !locked_1d) return false;
+  out_w = std::min(src_w, dec_w);
+  out_h = std::min(src_h, dec_h);
+  bgra.resize((size_t)out_w * (size_t)out_h * 4);
+  for (int y = 0; y < out_h; y++) {
+    const uint8_t *s = scan0 + (ptrdiff_t)y * pitch;
+    uint8_t *d = bgra.data() + (size_t)y * (size_t)out_w * 4;
+    for (int x = 0; x < out_w; x++) {
+      d[x * 4 + 0] = s[x * 4 + 0];
+      d[x * 4 + 1] = s[x * 4 + 1];
+      d[x * 4 + 2] = s[x * 4 + 2];
+      d[x * 4 + 3] = 255;
+    }
+  }
+  if (locked_2d) buf2d->Unlock2D();
+  else raw_buf->Unlock();
+  return true;
+}
+
+static void trim_blit_scaled(const uint8_t *src, int sw, int sh, uint8_t *dst, int dst_w, int dx, int dw, int dh,
+                             bool cover) {
+  int cx0 = 0, cy0 = 0, cw = sw, ch = sh;
+  if (cover && sw > 0 && sh > 0) {
+    double s_asp = (double)sw / sh, d_asp = (double)dw / dh;
+    if (s_asp > d_asp) {
+      cw = std::max(1, std::min(sw, (int)(sh * d_asp + 0.5)));
+      cx0 = (sw - cw) / 2;
+    } else {
+      ch = std::max(1, std::min(sh, (int)(sw / d_asp + 0.5)));
+      cy0 = (sh - ch) / 2;
+    }
+  }
+  for (int y = 0; y < dh; y++) {
+    int y0 = cy0 + y * ch / dh, y1 = std::min(sh, std::max(y0 + 1, cy0 + (y + 1) * ch / dh));
+    uint8_t *d = dst + ((size_t)y * (size_t)dst_w + (size_t)dx) * 4;
+    for (int x = 0; x < dw; x++) {
+      int x0 = cx0 + x * cw / dw, x1 = std::min(sw, std::max(x0 + 1, cx0 + (x + 1) * cw / dw));
+      uint32_t sb = 0, sg = 0, sr = 0, cnt = 0;
+      for (int yy = y0; yy < y1; yy++) {
+        const uint8_t *srp = src + (size_t)yy * (size_t)sw * 4;
+        for (int xx = x0; xx < x1; xx++, cnt++) {
+          sb += srp[xx * 4 + 0];
+          sg += srp[xx * 4 + 1];
+          sr += srp[xx * 4 + 2];
+        }
+      }
+      if (cnt == 0) cnt = 1;
+      d[x * 4 + 0] = (uint8_t)(sb / cnt);
+      d[x * 4 + 1] = (uint8_t)(sg / cnt);
+      d[x * 4 + 2] = (uint8_t)(sr / cnt);
+      d[x * 4 + 3] = 255;
+    }
+  }
+}
+
+static bool trim_seek_read_bgra(IMFSourceReader *r, int src_w, int src_h, int &dec_w, int &dec_h, LONG &def_stride,
+                                int target_ms, int &last_ms, std::vector<uint8_t> &bgra, int &bw, int &bh,
+                                int &actual_ms) {
+  LONGLONG target_hns = (LONGLONG)target_ms * 10000LL;
+  if (last_ms < 0 || target_ms < last_ms || target_ms - last_ms > 800) {
+    PROPVARIANT pv;
+    PropVariantInit(&pv);
+    pv.vt = VT_I8;
+    pv.hVal.QuadPart = target_hns;
+    r->SetCurrentPosition(GUID_NULL, pv);
+    PropVariantClear(&pv);
+  }
+  ComPtr<IMFSample> best;
+  LONGLONG best_ts = 0;
+  for (int guard = 0; guard < 180; guard++) {
+    DWORD sidx = 0, flags = 0;
+    LONGLONG ts = 0;
+    ComPtr<IMFSample> smp;
+    HRESULT hr = r->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &sidx, &flags, &ts, &smp);
+    if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
+    if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
+      ComPtr<IMFMediaType> cur;
+      if (SUCCEEDED(r->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, &cur)) && cur) {
+        UINT32 fw = 0, fh = 0;
+        if (SUCCEEDED(MFGetAttributeSize(cur.Get(), MF_MT_FRAME_SIZE, &fw, &fh)) && fw > 0 && fh > 0) {
+          dec_w = (int)fw;
+          dec_h = (int)fh;
+        }
+        UINT32 raw_st = 0;
+        if (SUCCEEDED(cur->GetUINT32(MF_MT_DEFAULT_STRIDE, &raw_st)) && raw_st != 0) def_stride = (LONG)raw_st;
+      }
+    }
+    if (smp) {
+      best = smp;
+      best_ts = ts;
+      if (ts >= target_hns) break;
+    }
+  }
+  if (!best) return false;
+  actual_ms = (int)(best_ts / 10000LL);
+  last_ms = actual_ms;
+  return trim_decode_sample_bgra(best.Get(), src_w, src_h, dec_w, dec_h, def_stride, bgra, bw, bh);
+}
+
+static DWORD WINAPI trim_worker(LPVOID) {
+  HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  bool mf_ok = mf_begin();
+  ComPtr<IMFSourceReader> reader;
+  std::wstring reader_path;
+  int dec_w = 0, dec_h = 0;
+  LONG def_stride = 0;
+  int last_ms = -1;
+  std::vector<uint8_t> bgra;
+
+  for (;;) {
+    bool do_strip = false, do_frame = false, stop_now = false;
+    int s_gen = 0, s_cnt = 0, s_tw = 0, s_th = 0, s_sw = 0, s_sh = 0;
+    int64_t s_total = 0;
+    std::wstring s_path;
+    int f_id = 0, f_ms = 0, f_mw = 0, f_mh = 0, f_sw = 0, f_sh = 0;
+    std::wstring f_path;
+    LONG sess = InterlockedCompareExchange(&T.session, 0, 0);
+
+    AcquireSRWLockExclusive(&T.lock);
+    if (T.stop_req) {
+      stop_now = true;
+    } else if (T.has_frame) {
+      do_frame = true;
+      T.has_frame = false;
+      f_id = T.frame_id;
+      f_ms = T.frame_ms;
+      f_mw = T.frame_mw;
+      f_mh = T.frame_mh;
+      f_path = T.frame_path;
+      f_sw = T.frame_src_w;
+      f_sh = T.frame_src_h;
+    } else if (T.has_strip) {
+      do_strip = true;
+      T.has_strip = false;
+      s_gen = T.strip_gen;
+      s_cnt = T.strip_cnt;
+      s_tw = T.strip_tw;
+      s_th = T.strip_th;
+      s_path = T.strip_path;
+      s_total = T.strip_total_ms;
+      s_sw = T.strip_src_w;
+      s_sh = T.strip_src_h;
+    }
+    ReleaseSRWLockExclusive(&T.lock);
+
+    if (stop_now) break;
+    if (!do_frame && !do_strip) {
+      WaitForSingleObject(T.wake, 5000);
+      AcquireSRWLockShared(&T.lock);
+      bool idle_exit = T.stop_req || (!T.has_frame && !T.has_strip);
+      ReleaseSRWLockShared(&T.lock);
+      if (idle_exit && !T.has_frame && !T.has_strip) {
+        reader.Reset();
+        reader_path.clear();
+        last_ms = -1;
+      }
+      continue;
+    }
+    if (!mf_ok) continue;
+
+    if (do_frame && !f_path.empty()) {
+      if (!reader || reader_path != f_path) {
+        reader.Reset();
+        reader_path.clear();
+        last_ms = -1;
+        dec_w = f_sw;
+        dec_h = f_sh;
+        def_stride = (LONG)(f_sw * 4);
+        if (trim_open_reader(f_path, reader, dec_w, dec_h, def_stride)) reader_path = f_path;
+      }
+      int bw = 0, bh = 0, ams = f_ms;
+      if (reader && trim_seek_read_bgra(reader.Get(), f_sw, f_sh, dec_w, dec_h, def_stride, f_ms, last_ms, bgra, bw, bh,
+                                        ams)) {
+        if (InterlockedCompareExchange(&T.session, 0, 0) == sess) {
+          double s = std::min(1.0, std::min((double)f_mw / std::max(1, bw), (double)f_mh / std::max(1, bh)));
+          int ow = std::max(2, (int)(bw * s + 0.5));
+          int oh = std::max(2, (int)(bh * s + 0.5));
+          std::vector<uint8_t> bmp(54 + (size_t)ow * (size_t)oh * 4);
+          trim_write_bmp_hdr(bmp.data(), ow, oh);
+          trim_blit_scaled(bgra.data(), bw, bh, bmp.data() + 54, ow, 0, ow, oh, false);
+          char j[128];
+          int n = snprintf(j, sizeof j, "{\"do\":\"rec-frame\",\"id\":%d,\"ms\":%d,\"w\":%d,\"h\":%d}", f_id, ams, ow, oh);
+          if (n > 0) mb_post("ps", j, (size_t)n, bmp.data(), bmp.size());
+        }
+      }
+    } else if (do_strip && !s_path.empty()) {
+      ComPtr<IMFSourceReader> sr;
+      int sdw = s_sw, sdh = s_sh;
+      LONG sst = (LONG)(s_sw * 4);
+      if (trim_open_reader(s_path, sr, sdw, sdh, sst)) {
+        int total_w = s_cnt * s_tw;
+        std::vector<uint8_t> bmp(54 + (size_t)total_w * (size_t)s_th * 4, 0);
+        trim_write_bmp_hdr(bmp.data(), total_w, s_th);
+        int slast = -1;
+        bool any = false;
+        for (int i = 0; i < s_cnt; i++) {
+          if (InterlockedCompareExchange(&T.session, 0, 0) != sess) break;
+          int tms = s_cnt > 1 ? (int)((double)s_total * ((double)i + 0.5) / (double)s_cnt) : 0;
+          int bw = 0, bh = 0, ams = tms;
+          if (trim_seek_read_bgra(sr.Get(), s_sw, s_sh, sdw, sdh, sst, tms, slast, bgra, bw, bh, ams)) {
+            trim_blit_scaled(bgra.data(), bw, bh, bmp.data() + 54, total_w, i * s_tw, s_tw, s_th, true);
+            any = true;
+          }
+        }
+        if (any && InterlockedCompareExchange(&T.session, 0, 0) == sess) {
+          char j[128];
+          int n = snprintf(j, sizeof j, "{\"do\":\"rec-strip\",\"gen\":%d,\"w\":%d,\"h\":%d}", s_gen, total_w, s_th);
+          if (n > 0) mb_post("ps", j, (size_t)n, bmp.data(), bmp.size());
+        }
+      }
+    }
+  }
+
+  reader.Reset();
+  if (mf_ok) mf_end();
+  if (SUCCEEDED(co)) CoUninitialize();
+  return 0;
+}
+
+static void trim_ensure_worker() {
+  if (!T.wake) T.wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+  if (!T.thread) {
+    T.stop_req = false;
+    T.thread = CreateThread(NULL, 0, trim_worker, NULL, 0, NULL);
+  }
 }
 
 extern "C" {
@@ -3424,7 +3803,8 @@ void ps_rec_stop(int32_t cancel) {
   if (R.wake_ev) SetEvent(R.wake_ev);
 }
 
-int32_t ps_rec_export(moonbit_bytes_t dest_path, int32_t fmt, int32_t quality, int32_t max_side, int32_t gif_fps) {
+int32_t ps_rec_export(moonbit_bytes_t dest_path, int32_t fmt, int32_t quality, int32_t max_side, int32_t gif_fps,
+                      int32_t start_ms, int32_t end_ms) {
   if (InterlockedCompareExchange(&R.exporting, 0, 0) != 0 && R.exp_thread &&
       WaitForSingleObject(R.exp_thread, 3000) != WAIT_OBJECT_0)
     return 0;
@@ -3454,6 +3834,8 @@ int32_t ps_rec_export(moonbit_bytes_t dest_path, int32_t fmt, int32_t quality, i
   job->quality = quality;
   job->max_side = max_side;
   job->gif_fps = gif_fps;
+  job->start_ms = start_ms;
+  job->end_ms = end_ms;
   job->gen = InterlockedIncrement(&R.exp_gen);
   InterlockedExchange(&R.exporting, 1);
   R.exp_thread = CreateThread(NULL, 0, export_worker, job, 0, NULL);
@@ -3463,6 +3845,74 @@ int32_t ps_rec_export(moonbit_bytes_t dest_path, int32_t fmt, int32_t quality, i
     return 0;
   }
   return 1;
+}
+
+void ps_rec_strip(int32_t gen, int32_t count, int32_t thumb_w, int32_t thumb_h) {
+  std::wstring path;
+  int64_t total_ms = 0;
+  int sw = 0, sh = 0;
+  AcquireSRWLockShared(&R.lock);
+  path = R.master_path;
+  total_ms = R.master_ms;
+  sw = R.master_w;
+  sh = R.master_h;
+  ReleaseSRWLockShared(&R.lock);
+  if (path.empty() || sw <= 0 || sh <= 0) return;
+  AcquireSRWLockExclusive(&T.lock);
+  trim_ensure_worker();
+  T.strip_gen = gen;
+  T.strip_cnt = std::max(1, std::min(20, (int)count));
+  T.strip_tw = std::max(16, std::min(160, (int)thumb_w));
+  T.strip_th = std::max(16, std::min(120, (int)thumb_h));
+  T.strip_path = path;
+  T.strip_total_ms = std::max<int64_t>(1, total_ms);
+  T.strip_src_w = sw;
+  T.strip_src_h = sh;
+  T.has_strip = true;
+  ReleaseSRWLockExclusive(&T.lock);
+  if (T.wake) SetEvent(T.wake);
+}
+
+void ps_rec_frame(int32_t req_id, int32_t ms, int32_t max_w, int32_t max_h) {
+  std::wstring path;
+  int sw = 0, sh = 0;
+  AcquireSRWLockShared(&R.lock);
+  path = R.master_path;
+  sw = R.master_w;
+  sh = R.master_h;
+  ReleaseSRWLockShared(&R.lock);
+  if (path.empty() || sw <= 0 || sh <= 0) return;
+  AcquireSRWLockExclusive(&T.lock);
+  trim_ensure_worker();
+  T.frame_id = req_id;
+  T.frame_ms = ms < 0 ? 0 : ms;
+  T.frame_mw = std::max(32, std::min(1920, (int)max_w));
+  T.frame_mh = std::max(32, std::min(1080, (int)max_h));
+  T.frame_path = path;
+  T.frame_src_w = sw;
+  T.frame_src_h = sh;
+  T.has_frame = true;
+  ReleaseSRWLockExclusive(&T.lock);
+  if (T.wake) SetEvent(T.wake);
+}
+
+void ps_rec_trim_close(void) {
+  InterlockedIncrement(&T.session);
+  HANDLE th = NULL;
+  AcquireSRWLockExclusive(&T.lock);
+  T.has_frame = false;
+  T.has_strip = false;
+  T.frame_path.clear();
+  T.strip_path.clear();
+  T.stop_req = true;
+  th = T.thread;
+  T.thread = NULL;
+  ReleaseSRWLockExclusive(&T.lock);
+  if (T.wake) SetEvent(T.wake);
+  if (th) {
+    WaitForSingleObject(th, 1500);
+    CloseHandle(th);
+  }
 }
 
 void ps_rec_export_cancel(void) { InterlockedIncrement(&R.exp_gen); }
@@ -3533,12 +3983,16 @@ moonbit_bytes_t ps_rec_preview(void) {
 }
 
 struct EndedRec {
-  HANDLE rec_thread, exp_thread;
+  HANDLE rec_thread, exp_thread, trim_thread;
   std::wstring master_path;
 };
 
 static DWORD WINAPI rec_reaper(LPVOID arg) {
   EndedRec *e = (EndedRec *)arg;
+  if (e->trim_thread) {
+    WaitForSingleObject(e->trim_thread, INFINITE);
+    CloseHandle(e->trim_thread);
+  }
   if (e->rec_thread) {
     WaitForSingleObject(e->rec_thread, INFINITE);
     CloseHandle(e->rec_thread);
@@ -3555,6 +4009,18 @@ static DWORD WINAPI rec_reaper(LPVOID arg) {
 void ps_rec_end(void) {
   rec_frame_hide();
   rec_draw_close();
+  InterlockedIncrement(&T.session);
+  HANDLE tth = NULL;
+  AcquireSRWLockExclusive(&T.lock);
+  T.has_frame = false;
+  T.has_strip = false;
+  T.frame_path.clear();
+  T.strip_path.clear();
+  T.stop_req = true;
+  tth = T.thread;
+  T.thread = NULL;
+  ReleaseSRWLockExclusive(&T.lock);
+  if (T.wake) SetEvent(T.wake);
   AcquireSRWLockExclusive(&R.lock);
   InterlockedIncrement(&R.session);
   EndedRec *e = new EndedRec();
@@ -3570,10 +4036,11 @@ void ps_rec_end(void) {
   InterlockedIncrement(&R.exp_gen);
   e->rec_thread = R.rec_thread;
   e->exp_thread = R.exp_thread;
+  e->trim_thread = tth;
   R.rec_thread = NULL;
   R.exp_thread = NULL;
   R.prepared = 0;
-  if (!e->rec_thread && !e->exp_thread) {
+  if (!e->rec_thread && !e->exp_thread && !e->trim_thread) {
     if (!e->master_path.empty()) DeleteFileW(e->master_path.c_str());
     delete e;
     return;

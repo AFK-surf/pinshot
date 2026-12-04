@@ -222,6 +222,9 @@ extern "C" fn ps_rec_exclude(wid : Int) -> Unit = "ps_rec_exclude"
 extern "C" fn ps_next_win_clear() -> Unit = "ps_next_win_clear"
 extern "C" fn ps_next_win_clear_active() -> Unit = "ps_next_win_clear_active"
 extern "C" fn ps_rec_input_show(on : Int) -> Unit = "ps_rec_input_show"
+extern "C" fn ps_rec_strip(gen : Int, count : Int, thumb_w : Int, thumb_h : Int) -> Unit = "ps_rec_strip"
+extern "C" fn ps_rec_frame(req_id : Int, ms : Int, max_w : Int, max_h : Int) -> Unit = "ps_rec_frame"
+extern "C" fn ps_rec_trim_close() -> Unit = "ps_rec_trim_close"
 
 extern "C" fn ps_install_kind() -> Int = "ps_install_kind"
 extern "C" fn ps_update_cleanup() -> Unit = "ps_update_cleanup"
@@ -244,7 +247,7 @@ extern "C" fn ps_rect_shown(x : Int, y : Int, w : Int, h : Int) -> Int = "ps_rec
 extern "C" fn c_ps_popup_menu(wid : Int, s : Ptr, sl : Int64) -> Ptr = "pion_ps_popup_menu"
 extern "C" fn c_ps_ocr(id : Int, png : Ptr, pl : Int64) -> Int = "pion_ps_ocr"
 extern "C" fn c_ps_ocr_now(png : Ptr, pl : Int64) -> Ptr = "pion_ps_ocr_now"
-extern "C" fn c_ps_rec_export(dest : Ptr, dl : Int64, fmt : Int, quality : Int, max_side : Int, gif_fps : Int) -> Int = "pion_ps_rec_export"
+extern "C" fn c_ps_rec_export(dest : Ptr, dl : Int64, fmt : Int, quality : Int, max_side : Int, gif_fps : Int, start_ms : Int, end_ms : Int) -> Int = "pion_ps_rec_export"
 extern "C" fn c_ps_rec_reuse(src : Ptr, sl : Int64, dst : Ptr, dl : Int64) -> Int = "pion_ps_rec_reuse"
 extern "C" fn c_ps_update_path(name : Ptr, nl : Int64) -> Ptr = "pion_ps_update_path"
 extern "C" fn c_ps_fetch(u : Ptr, ul : Int64, p : Ptr, pl : Int64, s : Ptr, sl : Int64, a : Ptr, al : Int64) -> Int = "pion_ps_fetch"
@@ -323,8 +326,8 @@ fn ps_ocr(id : Int, png : Bytes) -> Int {
 fn ps_ocr_now(png : Bytes) -> Bytes {
   take_mb_bytes(c_ps_ocr_now(bytes_data_ptr(png), png.length().to_int64()))
 }
-fn ps_rec_export(dest_path : Bytes, fmt : Int, quality : Int, max_side : Int, gif_fps : Int) -> Int {
-  c_ps_rec_export(bytes_data_ptr(dest_path), dest_path.length().to_int64(), fmt, quality, max_side, gif_fps)
+fn ps_rec_export(dest_path : Bytes, fmt : Int, quality : Int, max_side : Int, gif_fps : Int, start_ms : Int, end_ms : Int) -> Int {
+  c_ps_rec_export(bytes_data_ptr(dest_path), dest_path.length().to_int64(), fmt, quality, max_side, gif_fps, start_ms, end_ms)
 }
 fn ps_rec_reuse(src_path : Bytes, dst_path : Bytes) -> Int {
   c_ps_rec_reuse(bytes_data_ptr(src_path), src_path.length().to_int64(), bytes_data_ptr(dst_path), dst_path.length().to_int64())
@@ -628,7 +631,26 @@ fn shortcut_mod() -> Int {
 }
 
 fn file_in(dir : String, name : String) -> String {
-  dir + (if hostapi::platform() == 3 { "\\" } else { "/" }) + name
+  let sep = if hostapi::platform() == 3 { "\\" } else { "/" }
+  let n = dir.length()
+  let mut end = n
+  while end > 1 {
+    let c = dir[end - 1].to_int()
+    if c == 47 || c == 92 {
+      if end == 3 && dir[1].to_int() == 58 {
+        break
+      }
+      end = end - 1
+    } else {
+      break
+    }
+  }
+  let base = if end == n { dir } else { str_slice_bytes(dir, 0, end) }
+  if base == "/" || (base.length() == 3 && base[1].to_int() == 58 && (base[2].to_int() == 92 || base[2].to_int() == 47)) {
+    base + name
+  } else {
+    base + sep + name
+  }
 }
 
 fn assert_eq[T](a : T, b : T) -> Unit {

@@ -44,7 +44,7 @@ fn is_line_tool(t : Tool) -> Bool {
 
 fn is_pen_tool(t : Tool) -> Bool {
   match t {
-    Pen | Eraser => true
+    Pen | Highlighter | Eraser => true
     _ => false
   }
 }
@@ -65,6 +65,7 @@ fn tool_glyph(t : Tool) -> String {
     Arrow => "arrow"
     Line => "line"
     Pen => "pen"
+    Highlighter => "highlighter"
     Eraser => "eraser"
     Mosaic => "mosaic"
     MosaicBrush => "mosaic-brush"
@@ -83,6 +84,7 @@ fn tool_label(t : Tool) -> String {
     Arrow => "箭头（按住 Shift 水平、垂直或 45°）"
     Line => "直线（按住 Shift 水平、垂直或 45°）"
     Pen => "画笔"
+    Highlighter => "荧光笔（按住 Shift 拉直线）"
     Eraser => "橡皮擦（涂抹擦除画笔）"
     Mosaic => "像素马赛克（框选打码）"
     MosaicBrush => "涂抹马赛克（按住涂抹打码）"
@@ -98,7 +100,9 @@ let shape_variants : Array[Tool] = [Box, Oval, Focus]
 
 let line_variants : Array[Tool] = [Arrow, Line]
 
-let pen_variants : Array[Tool] = [Pen, Eraser]
+let pen_variants : Array[Tool] = [Pen, Highlighter, Eraser]
+
+let pen_tool : signals::Signal[Tool] = signals::signal(Pen)
 
 let mosaic_variants : Array[Tool] = [Mosaic, MosaicBrush, Blur]
 
@@ -302,10 +306,16 @@ fn toolbar(stage : view::View) -> Unit {
             },
             slot_views=Some((2, tool_views)),
           )
-          tool_button(
+          tool_group_button(
             tg,
-            "pen",
-            "画笔",
+            fn() {
+              let t = tool.get()
+              tool_glyph(if t == Pen || t == Highlighter { t } else { pen_tool.get() })
+            },
+            fn() {
+              let t = tool.get()
+              tool_label(if t == Pen || t == Highlighter { t } else { pen_tool.get() })
+            },
             fn() { is_pen_tool(tool.get()) },
             fn() {
               if words_open.untracked().is_some() {
@@ -315,7 +325,7 @@ fn toolbar(stage : view::View) -> Unit {
                 tool.set(Move)
               } else {
                 selected.set(None)
-                tool.set(Pen)
+                tool.set(pen_tool.untracked())
               }
             },
             slot_views=Some((3, tool_views)),
@@ -532,6 +542,9 @@ fn pick_sub_tool(grp : Int, which : Tool) -> Unit {
     tool.set(which)
   } else if grp == 3 {
     selected.set(None)
+    if which == Pen || which == Highlighter {
+      pen_tool.set(which)
+    }
     tool.set(which)
   } else if grp == 4 {
     mosaic_tool.set(which)
@@ -649,8 +662,8 @@ fn sub_tool_strip(left_slot : view::View, shown_grp : signals::Signal[Int]) -> U
 
 fn style_left_width(grp : Int) -> Double {
   match grp {
-    1 | 4 => 3.0 * 28.0 + 2.0 * bar_gap + bar_gap + bar_rule + bar_gap
-    2 | 3 => 2.0 * 28.0 + bar_gap + bar_gap + bar_rule + bar_gap
+    1 | 3 | 4 => 3.0 * 28.0 + 2.0 * bar_gap + bar_gap + bar_rule + bar_gap
+    2 => 2.0 * 28.0 + bar_gap + bar_gap + bar_rule + bar_gap
     _ => 0.0
   }
 }
@@ -969,6 +982,19 @@ fn glyph(name : String) -> pixels::Vector {
     "top" => lines(["M9 15V5", "M5 9l4-4 4 4", "M4 2.8h10"])
     "pause" => lines(["M6.5 4.2v9.6", "M11.5 4.2v9.6"])
     "play" => pixels::Vector::{ w: 18.0, h: 18.0, layers: [fill_layer("M6 4.2 14 9 6 13.8z", 0x000000FFL)] }
+    "trim" =>
+      lines([
+        oval_path(2.8, 3.6, 3.4, 3.4),
+        oval_path(2.8, 11.0, 3.4, 3.4),
+        "M5.8 6.4 14.8 12.2",
+        "M5.8 11.6 14.8 5.8",
+      ])
+    "highlighter" =>
+      lines([
+        "M9.8 3.2 14.8 8.2 7.6 15.4 3.4 15.4 3.4 11.2z",
+        "M7.6 5.4 12.6 10.4",
+        "M3.0 15.4h12.0",
+      ])
     "record" =>
       pixels::Vector::{
         w: 18.0,
