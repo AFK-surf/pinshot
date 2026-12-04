@@ -84,7 +84,12 @@ fn tool_label(t : Tool) -> String {
     Arrow => "箭头（按住 Shift 水平、垂直或 45°）"
     Line => "直线（按住 Shift 水平、垂直或 45°）"
     Pen => "画笔"
-    Highlighter => "荧光笔（按住 Shift 拉直线）"
+    Highlighter =>
+      if hostapi::platform() == 0 {
+        "荧光笔（按住 ⌥ 自由涂抹 · ⇧ 直线）"
+      } else {
+        "荧光笔（按住 Alt 自由涂抹 · Shift 直线）"
+      }
     Eraser => "橡皮擦（涂抹擦除画笔）"
     Mosaic => "像素马赛克（框选打码）"
     MosaicBrush => "涂抹马赛克（按住涂抹打码）"
@@ -808,6 +813,27 @@ fn style_row(row : view::View) -> Unit {
         }
       })
 
+      let is_hl_palette = fn() -> Bool {
+        let t = tool.get()
+        if t == Highlighter {
+          true
+        } else if t == Move {
+          match selected.get() {
+            Some(id) =>
+              match mark_index(id) {
+                Some(i) => marks.get()[i].tool == Highlighter
+                None =>
+                  match draft.get() {
+                    Some(d) if d.id == id => d.tool == Highlighter
+                    _ => false
+                  }
+              }
+            None => false
+          }
+        } else {
+          false
+        }
+      }
       let col_w = bar_gap + bar_rule + bar_gap + colors.length().to_double() * 28.0 + (colors.length() - 1).to_double() * bar_gap
       let _ = clip.box(fn(csec) {
         csec_ref.v = Some(csec)
@@ -822,7 +848,8 @@ fn style_row(row : view::View) -> Unit {
         .alpha(view::Live::By(fn() { color_a.shown(csec) }))
         .presses(view::Live::By(fn() { shown_col.get() }))
         bar_rule_node(csec)
-        for c in colors {
+        for ci in 0..<colors.length() {
+          let col_at = fn() { if is_hl_palette() { hl_colors[ci] } else { colors[ci] } }
           let _ = csec.box(fn(b) {
             let live = fn() { shown_col.get() }
             let hov = smooth_hover(b, live=live, ms=100.0)
@@ -835,22 +862,32 @@ fn style_row(row : view::View) -> Unit {
             .lies_along(view::Live::Is(view::Lies::Middle))
             .presses(view::Live::By(live))
             .cursor(view::Live::By(fn() { if live() { Some(view::Cursor::Hand) } else { None } }))
-            .says(view::Live::Is(Some(view::said(view::Role::Button, label=hex6((c >> 8).to_int())))))
+            .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=hex6((col_at() >> 8).to_int()))) }))
             .on_press(fn() {
               if !shown_col.untracked() {
                 return
               }
-              color_now.set(c)
+              let use_hl = signals::untracked(is_hl_palette)
+              let c = if use_hl { hl_colors[ci] } else { colors[ci] }
+              if use_hl {
+                hl_color_now.set(c)
+              } else {
+                color_now.set(c)
+              }
               restyle_selected(c=c)
             })
             .ground(view::Live::By(fn() { mix_rgba(0L, 0xFFFFFF17L, hov()) }))
             let _ = b.box(fn(sw) {
-              let on_c = motion::eased_on(sw, fn() { color_now.get() == c }, motion::tween(120.0, ease=ui::Ease::Out))
+              let is_on = fn() {
+                let c = col_at()
+                if is_hl_palette() { hl_color_now.get() == c } else { color_now.get() == c }
+              }
+              let on_c = motion::eased_on(sw, is_on, motion::tween(120.0, ease=ui::Ease::Out))
               let _ = sw
               .width(view::Live::Is(Some(16.0)))
               .height(view::Live::Is(Some(16.0)))
               .radius(view::Live::Is(5.0))
-              .ground(view::Live::Is(c))
+              .ground(view::Live::By(col_at))
               .scale(view::Live::By(fn() { 1.0 + 0.08 * on_c.shown(sw) }))
               .edge(view::Live::By(fn() {
                 let p = on_c.shown(sw)
@@ -990,11 +1027,15 @@ fn glyph(name : String) -> pixels::Vector {
         "M5.8 11.6 14.8 5.8",
       ])
     "highlighter" =>
-      lines([
-        "M9.8 3.2 14.8 8.2 7.6 15.4 3.4 15.4 3.4 11.2z",
-        "M7.6 5.4 12.6 10.4",
-        "M3.0 15.4h12.0",
-      ])
+      pixels::Vector::{
+        w: 18.0,
+        h: 18.0,
+        layers: [
+          stroke_layer("M10.6 2.9 15.1 7.4 9.2 13.3 4.7 8.8z", 0x000000FFL, 1.6),
+          stroke_layer("M4.7 8.8 3.2 12.6 5.4 14.8 9.2 13.3", 0x000000FFL, 1.6),
+          fill_layer("M2 15.4h8.6v2H2z", 0x00000073L),
+        ],
+      }
     "record" =>
       pixels::Vector::{
         w: 18.0,

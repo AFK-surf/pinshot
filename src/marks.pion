@@ -45,7 +45,11 @@ let tool : signals::Signal[Tool] = signals::signal_by(Move, same=fn(a, b) { a ==
 
 let colors : Array[Int64] = [0xD84A2FFFL, 0xFFB020FFL, 0x2ECC71FFL, 0x2F80EDFFL, 0xFFFFFFFFL, 0x111214FFL]
 
+let hl_colors : Array[Int64] = [0xFFD60AFFL, 0x4ADE80FFL, 0x60A5FAFFL, 0xF472B6FFL, 0xFB923CFFL, 0xA78BFAFFL]
+
 let color_now : signals::Signal[Int64] = signals::signal(0xD84A2FFFL)
+
+let hl_color_now : signals::Signal[Int64] = signals::signal(0xFFD60AFFL)
 
 let size_now : signals::Signal[Int] = signals::signal(1)
 
@@ -74,7 +78,11 @@ fn highlighter_pt(size : Int) -> Double {
 }
 
 fn highlighter_color(c : Int64) -> Int64 {
-  (c & 0xFFFFFF00L) | 0x6BL
+  (c & 0xFFFFFF00L) | 0x66L
+}
+
+fn highlighter_hover_color(c : Int64) -> Int64 {
+  (c & 0xFFFFFF00L) | 0x2EL
 }
 
 fn rounded_rect_path(x : Double, y : Double, w : Double, h : Double, r : Double) -> String {
@@ -180,7 +188,7 @@ fn new_mark(t : Tool, pts : Array[(Double, Double)]) -> Mark {
     id: mark_ids.v,
     tool: t,
     pts,
-    color: color_now.untracked(),
+    color: if t == Highlighter { hl_color_now.untracked() } else { color_now.untracked() },
     size: size_now.untracked(),
     n,
     words: "",
@@ -263,18 +271,19 @@ fn mark_layers(m : Mark, k : Double) -> Array[pixels::VectorPath] {
     Highlighter => {
       let hc = highlighter_color(m.color)
       if m.n == 1 {
-        let out : Array[pixels::VectorPath] = []
+        let sb = StringBuilder::new()
         let mut i = 0
         while i + 1 < m.pts.length() {
           let (x0, y0) = m.pts[i]
           let (x1, y1) = m.pts[i + 1]
           let rw = dmax(1.0, (x1 - x0).abs())
           let rh = dmax(1.0, (y1 - y0).abs())
-          let rad = dmin(3.5 * k, rh * 0.25)
-          out.push(fill_layer(rounded_rect_path(dmin(x0, x1), dmin(y0, y1), rw, rh, rad), hc))
+          let rad = dmin(3.0 * k, rh * 0.2)
+          sb.write_string(rounded_rect_path(dmin(x0, x1), dmin(y0, y1), rw, rh, rad))
           i = i + 2
         }
-        out
+        let d = sb.to_string()
+        if d == "" { [] } else { [fill_layer(d, hc)] }
       } else {
         let hw = highlighter_pt(m.size) * k
         let sb = StringBuilder::new()

@@ -135,11 +135,55 @@ fn hl_snap_rects(
     let py0 = r.y.to_double() + ly0 * rh
     let px1 = r.x.to_double() + lx1 * rw
     let py1 = r.y.to_double() + ly1 * rh
-    let pad_y = dmax(1.5 * k, (py1 - py0) * 0.08)
-    out.push((dmax(r.x.to_double(), px0 - pad_x), dmax(r.y.to_double(), py0 - pad_y)))
-    out.push((dmin(r.right().to_double(), px1 + pad_x), dmin(r.bottom().to_double(), py1 + pad_y)))
+    let pad_y = dmax(1.5 * k, (py1 - py0) * 0.12)
+    let mut t_y = dmax(r.y.to_double(), py0 - pad_y)
+    let b_y = dmin(r.bottom().to_double(), py1 + pad_y)
+    if out.length() >= 2 {
+      let prev_i = out.length() - 1
+      let (prx, pby) = out[prev_i]
+      if pby > t_y {
+        let mid = (pby + t_y) * 0.5
+        out[prev_i] = (prx, mid)
+        t_y = mid
+      }
+    }
+    out.push((dmax(r.x.to_double(), px0 - pad_x), t_y))
+    out.push((dmin(r.right().to_double(), px1 + pad_x), b_y))
   }
   if out.length() >= 2 { Some(out) } else { None }
+}
+
+fn hl_hover_word_rect(
+  words : Array[OcrWord],
+  r : Rect,
+  x : Double,
+  y : Double,
+  k : Double,
+) -> Option[(Double, Double, Double, Double)] {
+  if words.length() == 0 || r.w <= 0 || r.h <= 0 {
+    return None
+  }
+  let rw = r.w.to_double()
+  let rh = r.h.to_double()
+  let u = (x - r.x.to_double()) / rw
+  let v = (y - r.y.to_double()) / rh
+  let i = ocr_hit_word(words, u, v, rw, rh)
+  if i < 0 {
+    return None
+  }
+  let w = words[i]
+  let px0 = r.x.to_double() + w.x * rw
+  let py0 = r.y.to_double() + w.y * rh
+  let px1 = px0 + w.w * rw
+  let py1 = py0 + w.h * rh
+  let pad_x = 2.0 * k
+  let pad_y = dmax(1.5 * k, (py1 - py0) * 0.12)
+  Some((
+    dmax(r.x.to_double(), px0 - pad_x),
+    dmax(r.y.to_double(), py0 - pad_y),
+    dmin(r.right().to_double(), px1 + pad_x),
+    dmin(r.bottom().to_double(), py1 + pad_y),
+  ))
 }
 
 fn ocr_parse_boxes(raw : String) -> Array[OcrWord] {

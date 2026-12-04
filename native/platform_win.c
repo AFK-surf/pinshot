@@ -1671,6 +1671,7 @@ moonbit_bytes_t ps_window_rect(int32_t wid) {
 }
 
 int32_t ps_shift_down(void) { return GetKeyState(VK_SHIFT) < 0; }
+int32_t ps_alt_down(void) { return GetKeyState(VK_MENU) < 0; }
 
 int32_t ps_reduce_motion(void) {
   const char *env = getenv("PINSHOT_REDUCE_MOTION");

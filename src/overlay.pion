@@ -88,7 +88,13 @@ fn overlay_cursor() -> Option[view::Cursor] {
       let t = tool.get()
       match handle_at(r, x, y) {
         Some((0, 0)) =>
-          if t == Pen || t == Highlighter || t == Eraser {
+          if t == Highlighter {
+            if ps_alt_down() == 0 && hl_hover_word_rect(hl_ocr_words.get(), r, x, y, mon_scale.get()).is_some() {
+              Some(view::Cursor::IBeam)
+            } else {
+              Some(view::Cursor::Crosshair)
+            }
+          } else if t == Pen || t == Eraser {
             Some(view::Cursor::Crosshair)
           } else if t == Move || mark_at(x, y, false).is_some() {
             Some(view::Cursor::Arrow)
@@ -433,6 +439,41 @@ fn marks_layer(parent : view::View, editing~ : Bool) -> Unit {
   let _ = parent.box(fn(layer) {
     let _ = layer.over(view::Live::Is(true))
     let _ = layer.box(fn(f) { let _ = f.over(view::Live::Is(true)).presses(view::Live::Is(false)).picture(view::Live::By(focus_picture)) })
+    if editing {
+      let _ = layer.box(fn(hl_hov) {
+        let _ = hl_hov
+        .over(view::Live::Is(true))
+        .presses(view::Live::Is(false))
+        .picture(view::Live::By(fn() {
+          if tool.get() != Highlighter || ps_alt_down() != 0 {
+            return None
+          }
+          match hand.get() {
+            Free => ()
+            _ => return None
+          }
+          let r = match sel.get() {
+            Some(v) => v
+            None => return None
+          }
+          let k = mon_scale.get()
+          let (px, py) = pointer_px.get()
+          let (x0, y0, x1, y1) = match hl_hover_word_rect(hl_ocr_words.get(), r, px, py, k) {
+            Some(b) => b
+            None => return None
+          }
+          let rw = dmax(1.0, x1 - x0)
+          let rh = dmax(1.0, y1 - y0)
+          let rad = dmin(3.0 * k, rh * 0.2)
+          let c = highlighter_hover_color(hl_color_now.get())
+          Some(pixels::Vector::{
+            w: mon.v.w.to_double(),
+            h: mon.v.h.to_double(),
+            layers: [fill_layer(rounded_rect_path(x0, y0, rw, rh, rad), c)],
+          })
+        }))
+      })
+    }
     layer.each(fn() { marks.get() }, fn(m) { m.id }, fn(row, m) {
       let _ = row.over(view::Live::Is(true)).presses(view::Live::Is(false))
       mark_node(row, signals::untracked(fn() { m.get() }))
@@ -799,9 +840,13 @@ fn press_down(x : Double, y : Double) -> Unit {
             if cur_tool == Highlighter {
               hl_ocr_ensure()
               hl_drag_anchor.v = (x, y)
-              match hl_snap_rects(hl_ocr_words.untracked(), r, x, y, x, y, mon_scale.untracked()) {
-                Some(snapped) => draft.set(Some(Mark::{ ..new_mark(Highlighter, snapped), n: 1 }))
-                None => draft.set(Some(new_mark(Highlighter, [(x, y), (x, y)])))
+              if ps_alt_down() == 0 {
+                match hl_snap_rects(hl_ocr_words.untracked(), r, x, y, x, y, mon_scale.untracked()) {
+                  Some(snapped) => draft.set(Some(Mark::{ ..new_mark(Highlighter, snapped), n: 1 }))
+                  None => draft.set(Some(new_mark(Highlighter, [(x, y), (x, y)])))
+                }
+              } else {
+                draft.set(Some(new_mark(Highlighter, [(x, y), (x, y)])))
               }
             } else {
               draft.set(Some(new_mark(Pen, [(x, y), (x, y)])))
