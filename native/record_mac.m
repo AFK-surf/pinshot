@@ -7,6 +7,8 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import <stdatomic.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 extern void mb_post(const char *, const char *, size_t, const uint8_t *, size_t);
 extern void mb_app_window_clear(int wid);
@@ -2498,7 +2500,51 @@ void ps_rec_frame(int32_t req_id, int32_t ms, int32_t max_w, int32_t max_h) {
   });
 }
 
+static int masterRdFd = -1;
+static NSString *masterRdPath;
+
+static void recMasterRdClose(void) {
+  @synchronized(@"pinshot.master.rd") {
+    if (masterRdFd >= 0) {
+      close(masterRdFd);
+      masterRdFd = -1;
+    }
+    masterRdPath = nil;
+  }
+}
+
+double ps_rec_master_size(void) {
+  NSString *p = masterPath;
+  if (!p.length) return 0.0;
+  return (double)fileSize(p);
+}
+
+moonbit_bytes_t ps_rec_master_read(double offset, int32_t length) {
+  if (length <= 0 || offset < 0.0) return moonbit_make_bytes(0, 0);
+  NSString *p = masterPath;
+  if (!p.length) return moonbit_make_bytes(0, 0);
+  moonbit_bytes_t out = moonbit_make_bytes(length, 0);
+  ssize_t got = 0;
+  @synchronized(@"pinshot.master.rd") {
+    if (masterRdFd < 0 || ![masterRdPath isEqualToString:p]) {
+      if (masterRdFd >= 0) close(masterRdFd);
+      masterRdFd = open(p.fileSystemRepresentation, O_RDONLY);
+      masterRdPath = masterRdFd >= 0 ? p : nil;
+    }
+    if (masterRdFd >= 0) {
+      got = pread(masterRdFd, out, (size_t)length, (off_t)offset);
+      if (got < 0) got = 0;
+    }
+  }
+  if ((int32_t)got == length) return out;
+  moonbit_bytes_t trimmed = moonbit_make_bytes((int32_t)got, 0);
+  if (got > 0) memcpy(trimmed, out, (size_t)got);
+  moonbit_decref(out);
+  return trimmed;
+}
+
 void ps_rec_trim_close(void) {
+  recMasterRdClose();
   atomic_fetch_add(&trimSession, 1);
   @synchronized(@"pinshot.trim.pend") {
     trimPendPath = nil;

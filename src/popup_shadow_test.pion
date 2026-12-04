@@ -78,6 +78,9 @@ test "floating popups: rec_window (ready, recording + discard pill, export card)
   t.resize(tw, th)
   t.frame(ms=16.0)
   t.assert_shadow_clip(sigma=3.0, label="rec_window-trim-editor")
+  rec_trim_drag.set(4)
+  t.frame(ms=16.0)
+  t.assert_shadow_clip(sigma=3.0, label="rec_window-trim-editor-range-drag")
 
   rec_trim_drag.set(0)
   rec_trim_open.set(false)
@@ -87,6 +90,8 @@ test "floating popups: rec_window (ready, recording + discard pill, export card)
   rec_path.set("")
   rec_root.v = None
   rec_content.v = None
+  rec_shell.v = None
+  rec_pre_trim_rect.v = None
   rec_confirm_discard.set(false)
   t.dispose()
 }

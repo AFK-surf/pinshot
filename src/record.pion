@@ -17,6 +17,10 @@ let rec_root : signals::Ref[Option[view::View]] = signals::ref_new(None)
 
 let rec_content : signals::Ref[Option[view::View]] = signals::ref_new(None)
 
+let rec_shell : signals::Ref[Option[view::View]] = signals::ref_new(None)
+
+let rec_pre_trim_rect : signals::Ref[Option[(Int, Int, Int, Int)]] = signals::ref_new(None)
+
 let rec_from_bar : signals::Ref[Option[(Double, Double, Double, Double)]] = signals::ref_new(None)
 
 let rec_closing_overlay : signals::Ref[Bool] = signals::ref_new(false)
@@ -336,6 +340,7 @@ fn rec_trim_viewport_size() -> (Double, Double) {
 }
 
 fn rec_trim_clear_media() -> Unit {
+  rec_player_close()
   (rec_trim_play_cancel.v)()
   rec_trim_play_cancel.v = fn() {  }
   rec_trim_playing.set(false)
@@ -360,6 +365,7 @@ fn rec_trim_clear_media() -> Unit {
 }
 
 fn rec_trim_reset_bounds() -> Unit {
+  rec_trim_set_playing(false)
   let total = rec_ms.untracked()
   signals::start_batch()
   rec_trim_start.set(0)
@@ -367,10 +373,19 @@ fn rec_trim_reset_bounds() -> Unit {
   rec_trim_at.set(0)
   signals::end_batch()
   rec_sync_combo_state()
+  rec_trim_request_frame(0, force=true)
 }
 
 fn rec_trim_request_frame(ms : Int, force~ : Bool = false) -> Unit {
   if rec_wid.v == 0 || !rec_trim_open.untracked() {
+    return
+  }
+  if rec_player_ready.untracked() {
+    if force || rec_trim_drag.untracked() == 0 {
+      rec_player_seek(ms.to_double())
+    } else {
+      rec_player_scrub(ms.to_double())
+    }
     return
   }
   if rec_trim_frame_in_flight.v && !force {
@@ -393,17 +408,27 @@ fn rec_trim_set_playing(on : Bool) -> Unit {
   rec_trim_play_cancel.v = fn() {  }
   if !on || !rec_trim_open.untracked() || rec_wid.v == 0 {
     rec_trim_playing.set(false)
+    if rec_player_ready.untracked() {
+      rec_player_set_playing(false)
+    }
     return
   }
   let (s, e) = rec_trim_bounds_now()
   if e - s <= 40 {
     rec_trim_playing.set(false)
+    if rec_player_ready.untracked() {
+      rec_player_set_playing(false)
+    }
     return
   }
   if rec_trim_at.untracked() >= e - 40 || rec_trim_at.untracked() < s {
     rec_trim_at.set(s)
   }
   rec_trim_playing.set(true)
+  if rec_player_ready.untracked() {
+    rec_player_set_playing(true)
+    return
+  }
   rec_trim_play_last.v = hostapi::now()
   let step : signals::Ref[() -> Unit] = signals::ref_new(fn() {  })
   step.v = fn() {
@@ -443,22 +468,49 @@ fn rec_trim_open_now() -> Unit {
     return
   }
   rec_disarm_discard()
+  (rec_shrink_cancel.v)()
+  rec_shrink_cancel.v = fn() {  }
+  let prev = numbers_of(text_of(ps_window_rect(rec_wid.v)))
+  if prev.length() >= 4 && prev[2] > 20.0 && prev[3] > 20.0 {
+    rec_pre_trim_rect.v = Some((prev[0].round().to_int(), prev[1].round().to_int(), prev[2].round().to_int(), prev[3].round().to_int()))
+  }
+  let (vp_w, vp_h) = rec_trim_viewport_size()
+  let stage_w = dmax(480.0, vp_w)
+  let card_w = stage_w + 20.0
+  let card_h = vp_h + 112.0
+  let k = if rec_scale.v > 0.0 { rec_scale.v } else { 1.0 }
+  let win_w = ((card_w + rec_pad_l + rec_pad_r) * k).ceil().to_int()
+  let win_h = ((card_h + rec_pad_t + rec_pad_b) * k).ceil().to_int()
+  let wk = rec_work.v
+  let cx = rec_clamp_x(wk.x + (wk.w - win_w) / 2, win_w)
+  let cy = rec_clamp_y(wk.y + (wk.h - win_h) / 2, win_h)
+  rec_placed_size.v = (win_w, win_h)
+  let do_focus = ui::env("PINSHOT_TEST_CLOAKED") == ""
+  ps_place(rec_wid.v, cx, cy, win_w, win_h, 1, if do_focus { 1 } else { 0 })
+  ps_hit_inset(
+    rec_wid.v,
+    (rec_pad_l * k).round().to_int(),
+    (rec_pad_t * k).round().to_int(),
+    (rec_pad_r * k).round().to_int(),
+    (rec_pad_b * k).round().to_int(),
+  )
   let (s, e) = rec_trim_bounds_now()
+  let init_at = clampi(rec_trim_at.untracked(), s, e)
   signals::start_batch()
   rec_trim_start.set(s)
   rec_trim_end.set(e)
-  rec_trim_at.set(clampi(rec_trim_at.untracked(), s, e))
+  rec_trim_at.set(init_at)
   rec_trim_open.set(true)
   signals::end_batch()
+  let has_stream = rec_player_open(init_at)
   rec_trim_strip_gen.v += 1
-  let (vw, _) = rec_trim_viewport_size()
-  let track_w = dmax(480.0, vw)
   let count = 10
-  let k = if rec_scale.v > 0.0 { rec_scale.v } else { 1.0 }
-  let tw = clampi((track_w / count.to_double() * k).round().to_int(), 32, 128)
+  let tw = clampi((stage_w / count.to_double() * k).round().to_int(), 32, 128)
   let th = clampi((46.0 * k).round().to_int(), 32, 96)
   ps_rec_strip(rec_trim_strip_gen.v, count, tw, th)
-  rec_trim_request_frame(rec_trim_at.untracked(), force=true)
+  if !has_stream {
+    rec_trim_request_frame(init_at, force=true)
+  }
   rec_schedule_fit(true)
 }
 
@@ -466,8 +518,27 @@ fn rec_trim_close_now() -> Unit {
   if !rec_trim_open.untracked() {
     return
   }
+  (rec_shrink_cancel.v)()
+  rec_shrink_cancel.v = fn() {  }
   let (s, _) = rec_trim_bounds_now()
   rec_trim_clear_media()
+  match rec_pre_trim_rect.v {
+    Some((px, py, pw, ph)) if rec_wid.v != 0 && pw > 20 && ph > 20 => {
+      rec_placed_size.v = (pw, ph)
+      let do_focus = ui::env("PINSHOT_TEST_CLOAKED") == ""
+      ps_place(rec_wid.v, px, py, pw, ph, 1, if do_focus { 1 } else { 0 })
+      let k = if rec_scale.v > 0.0 { rec_scale.v } else { 1.0 }
+      ps_hit_inset(
+        rec_wid.v,
+        (rec_pad_l * k).round().to_int(),
+        (rec_pad_t * k).round().to_int(),
+        (rec_pad_r * k).round().to_int(),
+        (rec_pad_b * k).round().to_int(),
+      )
+    }
+    _ => ()
+  }
+  rec_pre_trim_rect.v = None
   rec_trim_open.set(false)
   rec_sync_combo_state()
   if rec_wid.v != 0 && rec_ms.untracked() > 0 {
@@ -478,7 +549,12 @@ fn rec_trim_close_now() -> Unit {
   } else {
     ps_rec_trim_close()
   }
-  rec_schedule_fit(true)
+  match rec_root.v {
+    Some(root) => {
+      let _ = root.at_moment(root.cause_at() + 1.0, fn() { rec_fit_window(true, allow_shrink=true) }, later=true)
+    }
+    None => ()
+  }
 }
 
 fn rec_strip_told(gen : Int, _w : Int, _h : Int, bytes : Option[Bytes]) -> Unit {
@@ -888,6 +964,20 @@ fn rec_sync_hit_inset(win_w : Int, win_h : Int, cw : Double, ch : Double) -> Uni
     return
   }
   let k = rec_scale.v
+  match rec_shell.v {
+    Some(sh) => {
+      let (sx, sy, sw, shh) = sh.laid_window_now()
+      if sw > 20.0 && shh > 20.0 && win_w > 0 && win_h > 0 {
+        let il = clampi((sx * k).round().to_int(), 0, win_w)
+        let it = clampi((sy * k).round().to_int(), 0, win_h)
+        let ir = clampi(win_w - ((sx + sw) * k).round().to_int(), 0, win_w)
+        let ib = clampi(win_h - ((sy + shh) * k).round().to_int(), 0, win_h)
+        ps_hit_inset(rec_wid.v, il, it, ir, ib)
+        return
+      }
+    }
+    None => ()
+  }
   let extra_l = if win_w > 0 && cw > 20.0 { dmax(0.0, win_w.to_double() - cw * k) } else { 0.0 }
   let extra_b = if win_h > 0 && ch > 20.0 { dmax(0.0, win_h.to_double() - ch * k) } else { 0.0 }
   ps_hit_inset(
@@ -956,7 +1046,10 @@ fn rec_fit_window(focus : Bool, allow_shrink~ : Bool = false) -> Unit {
   rec_shrink_cancel.v = fn() {  }
   let r = numbers_of(text_of(ps_window_rect(rec_wid.v)))
   let anchor_bottom = rec_phase.untracked() == 0 && rec_fps_up.untracked() && ph > 0 && (target_h - ph).abs() > 1
-  let (x, y) = if r.length() >= 4 && r[2] > 0.0 && r[3] > 0.0 {
+  let (x, y) = if rec_trim_open.untracked() {
+    let wk = rec_work.v
+    (rec_clamp_x(wk.x + (wk.w - target_w) / 2, target_w), rec_clamp_y(wk.y + (wk.h - target_h) / 2, target_h))
+  } else if r.length() >= 4 && r[2] > 0.0 && r[3] > 0.0 {
     let cur_x = r[0].round().to_int()
     let cur_y = r[1].round().to_int()
     let next_y = if anchor_bottom {
@@ -1275,6 +1368,8 @@ fn rec_gone() -> Unit {
   }
   rec_root.v = None
   rec_content.v = None
+  rec_shell.v = None
+  rec_pre_trim_rect.v = None
   rec_from_bar.v = None
   rec_morph_in.set(false)
   rec_placed_size.v = (0, 0)
@@ -2075,14 +2170,8 @@ fn rec_window(root : view::View) -> Unit {
   let _ = root.box(fn(page) {
     let _ = page
     .over(view::Live::Is(true))
-    .lines_up(view::Live::Is(Some(view::Along::End)))
-    .presses(view::Live::Is(true))
-    .on_press(fn() {
-      if rec_fps_open.untracked() {
-        rec_fps_open.set(false)
-      }
-      rec_disarm_discard()
-    })
+    .lines_up(view::Live::By(fn() { Some(if rec_trim_open.get() { view::Along::Middle } else { view::Along::End }) }))
+    .presses(view::Live::Is(false))
 
     let _ = page.box(fn(content) {
       rec_content.v = Some(content)
@@ -2092,6 +2181,7 @@ fn rec_window(root : view::View) -> Unit {
       .lines_up(view::Live::Is(Some(view::Along::Start)))
 
       let _ = content.box(fn(shell) {
+        rec_shell.v = Some(shell)
         let is_exp = fn() { rec_phase.get() >= 4 }
         let exp_p = motion::eased_on(shell, is_exp, motion_tween(185.0))
         let rec_moves_ref : signals::Ref[Option[motion::Moves]] = signals::ref_new(None)
@@ -3139,7 +3229,7 @@ fn rec_window(root : view::View) -> Unit {
         }, at_once=true)
 
         shell.show(fn() { rec_phase.get() >= 4 && rec_trim_open.get() }, fn(ed) {
-          enter_reveal(ed, ms=140.0, dy=0.0, from_scale=0.985)
+          enter_reveal(ed, ms=160.0, dy=6.0, from_scale=0.96)
           let (vp_w, vp_h) = rec_trim_viewport_size()
           let stage_w = dmax(480.0, vp_w)
           let track_w = stage_w - 48.0
@@ -3185,6 +3275,18 @@ fn rec_window(root : view::View) -> Unit {
               .image_fades(view::Live::Is(false))
             })
 
+            stage.show(fn() { rec_player_ready.get() }, fn(sv) {
+              let _ = sv.over(view::Live::Is(true)).presses(view::Live::Is(false))
+              match rec_player_stream.v {
+                Some(s) => {
+                  let _ = ui::stream(sv, s, fit=ui::Fit::FitContain, closes=false)
+                  .over(view::Live::Is(true))
+                  .presses(view::Live::Is(false))
+                }
+                None => ()
+              }
+            }, at_once=true)
+
             let _ = stage.box(fn(play_ov) {
               let _ = play_ov
               .width(view::Live::Is(Some(44.0)))
@@ -3224,7 +3326,14 @@ fn rec_window(root : view::View) -> Unit {
               let _ = cur_pill.box(fn(tx) {
                 let _ = tx
                 .shrink(view::Live::Is(0.0))
-                .words(view::Live::By(fn() { rec_fmt_time_short_tenth(rec_trim_at.get()) }), look=view::WordsLook::{ ..view::words_plain,
+                .words(view::Live::By(fn() {
+                  let ms = if rec_player_ready.get() {
+                    rec_player_pos_drawn(tx).round().to_int()
+                  } else {
+                    rec_trim_at.get()
+                  }
+                  rec_fmt_time_short_tenth(ms)
+                }), look=view::WordsLook::{ ..view::words_plain,
                   size: 11.0,
                   weight: 600,
                   line: 14.0,
@@ -3286,9 +3395,13 @@ fn rec_window(root : view::View) -> Unit {
                 let (_, e) = rec_trim_bounds()
                 clamp(e.to_double() / total_d(), 0.0, 1.0) * film_w
               }
-              let play_px_fn = fn() -> Double {
-                let at = rec_trim_at.get()
-                clamp(at.to_double() / total_d(), 0.0, 1.0) * film_w
+              let play_px_of = fn(v : view::View) -> Double {
+                let at = if rec_player_ready.get() {
+                  rec_player_pos_drawn(v)
+                } else {
+                  rec_trim_at.get().to_double()
+                }
+                clamp(at / total_d(), 0.0, 1.0) * film_w
               }
               let ms_from_x = fn(x : Double, w : Double) -> Int {
                 let fw = dmax(1.0, w - handle_w * 2.0)
@@ -3296,6 +3409,11 @@ fn rec_window(root : view::View) -> Unit {
                 let total = rec_ms.untracked()
                 clampi((u * total.to_double()).round().to_int(), 0, total)
               }
+              let drag_down_x : signals::Ref[Double] = signals::ref_new(0.0)
+              let drag_orig_s : signals::Ref[Int] = signals::ref_new(0)
+              let drag_orig_e : signals::Ref[Int] = signals::ref_new(0)
+              let drag_orig_at : signals::Ref[Int] = signals::ref_new(0)
+              let drag_moved : signals::Ref[Bool] = signals::ref_new(false)
               let apply_drag = fn(mode : Int, x : Double, w : Double) -> Unit {
                 let total = rec_ms.untracked()
                 if total <= 0 {
@@ -3319,9 +3437,28 @@ fn rec_window(root : view::View) -> Unit {
                   signals::end_batch()
                   rec_trim_request_frame(ne)
                 } else if mode == 3 {
-                  let na = clampi(tms, s, e)
+                  let na = clampi(tms, 0, total)
                   rec_trim_at.set(na)
                   rec_trim_request_frame(na)
+                } else if mode == 4 {
+                  if !drag_moved.v {
+                    if (x - drag_down_x.v).abs() < 4.0 {
+                      return
+                    }
+                    drag_moved.v = true
+                  }
+                  let fw = dmax(1.0, w - handle_w * 2.0)
+                  let delta_ms = ((x - drag_down_x.v) / fw * total.to_double()).round().to_int()
+                  let dur = drag_orig_e.v - drag_orig_s.v
+                  let ns = clampi(drag_orig_s.v + delta_ms, 0, if total > dur { total - dur } else { 0 })
+                  let ne = ns + dur
+                  let na = clampi(drag_orig_at.v + (ns - drag_orig_s.v), ns, ne)
+                  signals::start_batch()
+                  rec_trim_start.set(ns)
+                  rec_trim_end.set(ne)
+                  rec_trim_at.set(na)
+                  signals::end_batch()
+                  rec_trim_request_frame(if delta_ms >= 0 { ne } else { ns })
                 }
               }
               let _ = track
@@ -3330,10 +3467,10 @@ fn rec_window(root : view::View) -> Unit {
               .shrink(view::Live::Is(0.0))
               .presses(view::Live::Is(true))
               .cursor(view::Live::By(fn() {
-                if rec_trim_drag.get() == 1 || rec_trim_drag.get() == 2 {
-                  Some(view::Cursor::ResizeX)
-                } else {
-                  Some(view::Cursor::Hand)
+                match rec_trim_drag.get() {
+                  1 | 2 => Some(view::Cursor::ResizeX)
+                  4 => Some(view::Cursor::Grabbing)
+                  _ => Some(if rec_is_trimmed() { view::Cursor::Grab } else { view::Cursor::Hand })
                 }
               }))
               .on_drag(fn(d) {
@@ -3345,20 +3482,39 @@ fn rec_window(root : view::View) -> Unit {
                     let total = rec_ms.untracked()
                     let td = if total > 0 { total.to_double() } else { 1.0 }
                     let (s, e) = rec_trim_bounds_now()
+                    let at_now = if rec_player_ready.untracked() {
+                      rec_player_pos_now().round().to_int()
+                    } else {
+                      rec_trim_at.untracked()
+                    }
                     let ix = clamp(s.to_double() / td, 0.0, 1.0) * fw
                     let ox = handle_w + clamp(e.to_double() / td, 0.0, 1.0) * fw
+                    let px = handle_w + clamp(at_now.to_double() / td, 0.0, 1.0) * fw
                     let dist_in = (d.x - (ix + handle_w * 0.5)).abs()
                     let dist_out = (d.x - (ox + handle_w * 0.5)).abs()
+                    let dist_play = (d.x - px).abs()
                     let reach = handle_w * 0.5 + 8.0
+                    let in_sel = d.x > ix + handle_w && d.x < ox && (e - s) < total
                     let mode = if dist_in <= reach && dist_in <= dist_out {
                       1
                     } else if dist_out <= reach {
                       2
+                    } else if dist_play <= 7.0 {
+                      3
+                    } else if in_sel {
+                      4
                     } else {
                       3
                     }
+                    drag_down_x.v = d.x
+                    drag_orig_s.v = s
+                    drag_orig_e.v = e
+                    drag_orig_at.v = at_now
+                    drag_moved.v = false
                     rec_trim_drag.set(mode)
-                    apply_drag(mode, d.x, w)
+                    if mode != 4 {
+                      apply_drag(mode, d.x, w)
+                    }
                   }
                   view::DragIs::Moved => {
                     let mode = rec_trim_drag.untracked()
@@ -3368,9 +3524,18 @@ fn rec_window(root : view::View) -> Unit {
                   }
                   view::DragIs::Up | view::DragIs::Off => {
                     let mode = rec_trim_drag.untracked()
+                    let moved = drag_moved.v
                     rec_trim_drag.set(0)
-                    if mode == 1 || mode == 2 {
+                    if mode == 4 && !moved {
+                      let (s, e) = rec_trim_bounds_now()
+                      let na = clampi(ms_from_x(d.x, w), s, e)
+                      rec_trim_at.set(na)
+                      rec_trim_request_frame(na, force=true)
+                    } else if mode == 1 || mode == 2 || mode == 4 {
                       rec_sync_combo_state()
+                      rec_trim_request_frame(rec_trim_at.untracked(), force=true)
+                    } else if mode == 3 {
+                      rec_trim_request_frame(rec_trim_at.untracked(), force=true)
                     }
                   }
                 }
@@ -3418,7 +3583,7 @@ fn rec_window(root : view::View) -> Unit {
                 .over_at(view::Live::By(fn() { (Some(handle_w + in_px_fn()), Some(4.0), None, None) }))
                 .width(view::Live::By(fn() { Some(dmax(0.0, out_px_fn() - in_px_fn())) }))
                 .height(view::Live::Is(Some(2.0)))
-                .ground(view::Live::Is(0xF5B82EFFL))
+                .ground(view::Live::By(fn() { if rec_trim_drag.get() == 4 { 0xFCD34DFFL } else { 0xF5B82EFFL } }))
                 .presses(view::Live::Is(false))
               })
 
@@ -3427,7 +3592,7 @@ fn rec_window(root : view::View) -> Unit {
                 .over_at(view::Live::By(fn() { (Some(handle_w + in_px_fn()), None, None, Some(4.0)) }))
                 .width(view::Live::By(fn() { Some(dmax(0.0, out_px_fn() - in_px_fn())) }))
                 .height(view::Live::Is(Some(2.0)))
-                .ground(view::Live::Is(0xF5B82EFFL))
+                .ground(view::Live::By(fn() { if rec_trim_drag.get() == 4 { 0xFCD34DFFL } else { 0xF5B82EFFL } }))
                 .presses(view::Live::Is(false))
               })
 
@@ -3436,7 +3601,7 @@ fn rec_window(root : view::View) -> Unit {
                 .over_at(view::Live::By(fn() { (Some(in_px_fn()), Some(4.0), None, Some(4.0)) }))
                 .width(view::Live::Is(Some(handle_w)))
                 .corners(view::Live::Is(Some((8.0, 0.0, 0.0, 8.0))))
-                .ground(view::Live::By(fn() { if rec_trim_drag.get() == 1 { 0xFCD34DFFL } else { 0xF5B82EFFL } }))
+                .ground(view::Live::By(fn() { if rec_trim_drag.get() == 1 || rec_trim_drag.get() == 4 { 0xFCD34DFFL } else { 0xF5B82EFFL } }))
                 .lines_up(view::Live::Is(Some(view::Along::Middle)))
                 .lies_along(view::Live::Is(view::Lies::Middle))
                 .presses(view::Live::Is(false))
@@ -3454,7 +3619,7 @@ fn rec_window(root : view::View) -> Unit {
                 .over_at(view::Live::By(fn() { (Some(handle_w + out_px_fn()), Some(4.0), None, Some(4.0)) }))
                 .width(view::Live::Is(Some(handle_w)))
                 .corners(view::Live::Is(Some((0.0, 8.0, 8.0, 0.0))))
-                .ground(view::Live::By(fn() { if rec_trim_drag.get() == 2 { 0xFCD34DFFL } else { 0xF5B82EFFL } }))
+                .ground(view::Live::By(fn() { if rec_trim_drag.get() == 2 || rec_trim_drag.get() == 4 { 0xFCD34DFFL } else { 0xF5B82EFFL } }))
                 .lines_up(view::Live::Is(Some(view::Along::Middle)))
                 .lies_along(view::Live::Is(view::Lies::Middle))
                 .presses(view::Live::Is(false))
@@ -3469,23 +3634,27 @@ fn rec_window(root : view::View) -> Unit {
 
               let _ = track.box(fn(needle) {
                 let _ = needle
-                .over_at(view::Live::By(fn() { (Some(handle_w + play_px_fn() - 1.5), Some(0.0), None, Some(0.0)) }))
+                .over_at(view::Live::Is((Some(handle_w - 1.5), Some(0.0), None, Some(0.0))))
                 .width(view::Live::Is(Some(3.0)))
                 .radius(view::Live::Is(1.5))
                 .ground(view::Live::Is(0xFFFFFFFFL))
                 .edge(view::Live::Is((0.75, 0x00000088L)))
+                .drawn_off(view::Live::By(fn() { (play_px_of(needle), 0.0) }), exact=true)
                 .presses(view::Live::Is(false))
               })
 
-              track.show(fn() { rec_trim_drag.get() == 1 || rec_trim_drag.get() == 2 }, fn(bub) {
+              track.show(fn() { rec_trim_drag.get() == 1 || rec_trim_drag.get() == 2 || rec_trim_drag.get() == 4 }, fn(bub) {
                 let _ = bub
                 .over_at(view::Live::By(fn() {
-                  let cx = if rec_trim_drag.get() == 1 {
-                    in_px_fn() + handle_w * 0.5
+                  let mode = rec_trim_drag.get()
+                  let (cx, bw) = if mode == 1 {
+                    (in_px_fn() + handle_w * 0.5, 48.0)
+                  } else if mode == 2 {
+                    (handle_w + out_px_fn() + handle_w * 0.5, 48.0)
                   } else {
-                    handle_w + out_px_fn() + handle_w * 0.5
+                    (handle_w + (in_px_fn() + out_px_fn()) * 0.5, 96.0)
                   }
-                  let bx = clamp(cx - 24.0, 0.0, dmax(0.0, track_w - 48.0))
+                  let bx = clamp(cx - bw * 0.5, 0.0, dmax(0.0, track_w - bw))
                   (Some(bx), Some(-22.0), None, None)
                 }))
                 .height(view::Live::Is(Some(20.0)))
@@ -3502,7 +3671,12 @@ fn rec_window(root : view::View) -> Unit {
                   .words(
                     view::Live::By(fn() {
                       let (s, e) = rec_trim_bounds()
-                      rec_fmt_time_short_tenth(if rec_trim_drag.get() == 1 { s } else { e })
+                      let mode = rec_trim_drag.get()
+                      if mode == 4 {
+                        rec_fmt_time_short_tenth(s) + " – " + rec_fmt_time_short_tenth(e)
+                      } else {
+                        rec_fmt_time_short_tenth(if mode == 1 { s } else { e })
+                      }
                     }),
                     look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 600, line: 13.0, wrap: false },
                   )
@@ -3639,10 +3813,9 @@ fn rec_window(root : view::View) -> Unit {
           })
         }, at_once=true)
 
-        // Register moves_for LAST so all .show() structural additions/removals complete BEFORE FLIP measures the new length/size!
         let rec_moves = motion::moves_for(
           shell,
-          fn() { rec_phase.get() * 4 + (if rec_morph_in.get() { 1 } else { 0 }) + (if rec_trim_open.get() { 2 } else { 0 }) },
+          fn() { rec_phase.get() * 2 + (if rec_morph_in.get() { 1 } else { 0 }) },
           spec=motion_tween(185.0),
         )
         rec_moves_ref.v = Some(rec_moves)

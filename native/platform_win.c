@@ -1245,7 +1245,16 @@ static void ps_hit_inset_sync(HWND h) {
   LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
   if (!packed || test_run()) {
     RemovePropW(h, L"PinShot.HitHeld");
-    if (ex & WS_EX_TRANSPARENT) SetWindowLongPtrW(h, GWL_EXSTYLE, ex & ~WS_EX_TRANSPARENT);
+    LONG_PTR next = ex & ~WS_EX_TRANSPARENT;
+    if (GetPropW(h, L"PinShot.HitLayered") != NULL) {
+      RemovePropW(h, L"PinShot.HitLayered");
+      next &= ~WS_EX_LAYERED;
+    }
+    if (next != ex) {
+      SetWindowLongPtrW(h, GWL_EXSTYLE, next);
+      SetWindowPos(h, NULL, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
     return;
   }
   int il = (int)(packed & 0xFFFF);
@@ -1266,9 +1275,20 @@ static void ps_hit_inset_sync(HWND h) {
   }
   BOOL keep_solid = inside || GetCapture() == h || (btn_down && GetPropW(h, L"PinShot.HitHeld") != NULL);
   BOOL want_pass = !keep_solid;
+  if (!(ex & WS_EX_LAYERED)) {
+    SetPropW(h, L"PinShot.HitLayered", (HANDLE)1);
+    ex |= WS_EX_LAYERED;
+    SetWindowLongPtrW(h, GWL_EXSTYLE, want_pass ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT));
+    SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
+    SetWindowPos(h, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    return;
+  }
   BOOL is_pass = (ex & WS_EX_TRANSPARENT) != 0;
   if (want_pass != is_pass) {
     SetWindowLongPtrW(h, GWL_EXSTYLE, want_pass ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT));
+    SetWindowPos(h, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
   }
 }
 
@@ -1278,8 +1298,13 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
     case WM_WINDOWPOSCHANGED: {
       HWND f = (HWND)GetPropW(h, L"PinShot.Follower");
       if (f && IsWindow(f) && (HWND)GetPropW(f, L"PinShot.FollowOf") == h) follow_place(f);
+      if (GetPropW(h, L"PinShot.HitInset")) ps_hit_inset_sync(h);
       break;
     }
+    case WM_MOUSEMOVE:
+    case WM_NCMOUSEMOVE:
+      if (GetPropW(h, L"PinShot.HitInset")) ps_hit_inset_sync(h);
+      break;
     case WM_QUERYENDSESSION:
       return TRUE;
     case WM_ENDSESSION:
@@ -1385,6 +1410,7 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
       RemovePropW(h, L"PinShot.Pin");
       RemovePropW(h, L"PinShot.HitInset");
       RemovePropW(h, L"PinShot.HitHeld");
+      RemovePropW(h, L"PinShot.HitLayered");
       RemoveWindowSubclass(h, own_proc, 1);
       break;
   }
@@ -1418,7 +1444,7 @@ void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b) {
                     (((UINT_PTR)(b & 0xFFFF)) << 48);
   SetPropW(h, L"PinShot.HitInset", (HANDLE)packed);
   ps_hit_inset_sync(h);
-  if (!test_run()) SetTimer(h, 0x5054, 16, NULL);
+  if (!test_run()) SetTimer(h, 0x5054, 10, NULL);
 }
 
 extern void mb_app_window_keep_cloaked(int wid, int on);

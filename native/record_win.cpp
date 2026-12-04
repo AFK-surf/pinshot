@@ -3896,7 +3896,63 @@ void ps_rec_frame(int32_t req_id, int32_t ms, int32_t max_w, int32_t max_h) {
   if (T.wake) SetEvent(T.wake);
 }
 
+static SRWLOCK g_master_rd_lock = SRWLOCK_INIT;
+static HANDLE g_master_rd_h = INVALID_HANDLE_VALUE;
+static std::wstring g_master_rd_path;
+
+static void rec_master_rd_close(void) {
+  AcquireSRWLockExclusive(&g_master_rd_lock);
+  if (g_master_rd_h != INVALID_HANDLE_VALUE) {
+    CloseHandle(g_master_rd_h);
+    g_master_rd_h = INVALID_HANDLE_VALUE;
+  }
+  g_master_rd_path.clear();
+  ReleaseSRWLockExclusive(&g_master_rd_lock);
+}
+
+double ps_rec_master_size(void) {
+  AcquireSRWLockShared(&R.lock);
+  std::wstring p = R.master_path;
+  ReleaseSRWLockShared(&R.lock);
+  if (p.empty()) return 0.0;
+  WIN32_FILE_ATTRIBUTE_DATA fa = {};
+  if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &fa)) return 0.0;
+  return (double)(((uint64_t)fa.nFileSizeHigh << 32) | (uint64_t)fa.nFileSizeLow);
+}
+
+moonbit_bytes_t ps_rec_master_read(double offset, int32_t length) {
+  if (length <= 0 || offset < 0.0) return moonbit_make_bytes(0, 0);
+  AcquireSRWLockShared(&R.lock);
+  std::wstring p = R.master_path;
+  ReleaseSRWLockShared(&R.lock);
+  if (p.empty()) return moonbit_make_bytes(0, 0);
+  moonbit_bytes_t out = moonbit_make_bytes(length, 0);
+  DWORD got = 0;
+  AcquireSRWLockExclusive(&g_master_rd_lock);
+  if (g_master_rd_h == INVALID_HANDLE_VALUE || g_master_rd_path != p) {
+    if (g_master_rd_h != INVALID_HANDLE_VALUE) CloseHandle(g_master_rd_h);
+    g_master_rd_h = CreateFileW(p.c_str(), GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    g_master_rd_path = (g_master_rd_h != INVALID_HANDLE_VALUE) ? p : L"";
+  }
+  if (g_master_rd_h != INVALID_HANDLE_VALUE) {
+    OVERLAPPED ov = {};
+    uint64_t off = (uint64_t)offset;
+    ov.Offset = (DWORD)off;
+    ov.OffsetHigh = (DWORD)(off >> 32);
+    if (!ReadFile(g_master_rd_h, out, (DWORD)length, &got, &ov)) got = 0;
+  }
+  ReleaseSRWLockExclusive(&g_master_rd_lock);
+  if ((int32_t)got == length) return out;
+  moonbit_bytes_t trimmed = moonbit_make_bytes((int32_t)got, 0);
+  if (got) memcpy(trimmed, out, got);
+  moonbit_decref(out);
+  return trimmed;
+}
+
 void ps_rec_trim_close(void) {
+  rec_master_rd_close();
   InterlockedIncrement(&T.session);
   HANDLE th = NULL;
   AcquireSRWLockExclusive(&T.lock);
@@ -4007,6 +4063,7 @@ static DWORD WINAPI rec_reaper(LPVOID arg) {
 }
 
 void ps_rec_end(void) {
+  rec_master_rd_close();
   rec_frame_hide();
   rec_draw_close();
   InterlockedIncrement(&T.session);
@@ -4089,6 +4146,7 @@ void ps_rec_sweep_temp(void) {
 }
 
 void ps_rec_quit(void) {
+  rec_master_rd_close();
   AcquireSRWLockShared(&R.lock);
   std::wstring p = R.master_path;
   ReleaseSRWLockShared(&R.lock);

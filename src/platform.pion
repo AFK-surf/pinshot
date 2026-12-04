@@ -226,6 +226,8 @@ extern "C" fn ps_rec_input_show(on : Int) -> Unit = "ps_rec_input_show"
 extern "C" fn ps_rec_strip(gen : Int, count : Int, thumb_w : Int, thumb_h : Int) -> Unit = "ps_rec_strip"
 extern "C" fn ps_rec_frame(req_id : Int, ms : Int, max_w : Int, max_h : Int) -> Unit = "ps_rec_frame"
 extern "C" fn ps_rec_trim_close() -> Unit = "ps_rec_trim_close"
+extern "C" fn ps_rec_master_size() -> Double = "ps_rec_master_size"
+extern "C" fn c_ps_rec_master_read(offset : Double, length : Int) -> Ptr = "ps_rec_master_read"
 
 extern "C" fn ps_install_kind() -> Int = "ps_install_kind"
 extern "C" fn ps_update_cleanup() -> Unit = "ps_update_cleanup"
@@ -281,6 +283,7 @@ fn ps_long_preview(w : Int, h : Int, from_row : Int) -> Bytes { take_mb_bytes(c_
 fn ps_long_png() -> Bytes { take_mb_bytes(c_ps_long_png()) }
 fn ps_rec_rect() -> Bytes { take_mb_bytes(c_ps_rec_rect()) }
 fn ps_rec_preview() -> Bytes { take_mb_bytes(c_ps_rec_preview()) }
+fn ps_rec_master_read(offset : Double, length : Int) -> Bytes { take_mb_bytes(c_ps_rec_master_read(offset, length)) }
 
 fn ps_tray_note(title : Bytes, text : Bytes) -> Unit {
   c_ps_tray_note(bytes_data_ptr(title), title.length().to_int64(), bytes_data_ptr(text), text.length().to_int64())
