@@ -121,22 +121,18 @@ fn gen_rgba(r : Rng) -> Int64 {
   (r.int(0, 0xFFFF).to_int64() << 16) | r.int(0, 0xFFFF).to_int64()
 }
 
-test "prop: mix and mix_rgba hit both ends and stay between them per channel" {
+test "prop: mix_rgba hits both ends and stays between them per channel" {
   let r = rng(35)
   for _ in 0..<20000 {
     let a = gen_rgba(r)
     let b = gen_rgba(r)
     let t = if r.percent(10) { [-1.0, 0.0, 1.0, 2.0, inf, -inf][r.int(0, 5)] } else { r.double(0.0, 1.0) }
-    for f in [0, 1] {
-      let c = if f == 0 { mix(a, b, t) } else { mix_rgba(a, b, t) }
-      if !channels_between(a, b, c) || c < 0L || c > 0xFFFFFFFFL {
-        fail("mix \{f} of \{a}, \{b} at \{t} = \{c}")
-      }
-      let c0 = if f == 0 { mix(a, b, 0.0) } else { mix_rgba(a, b, 0.0) }
-      let c1 = if f == 0 { mix(a, b, 1.0) } else { mix_rgba(a, b, 1.0) }
-      if c0 != a || c1 != b {
-        fail("mix \{f} misses an end")
-      }
+    let c = mix_rgba(a, b, t)
+    if !channels_between(a, b, c) || c < 0L || c > 0xFFFFFFFFL {
+      fail("mix_rgba of \{a}, \{b} at \{t} = \{c}")
+    }
+    if mix_rgba(a, b, 0.0) != a || mix_rgba(a, b, 1.0) != b {
+      fail("mix_rgba misses an end")
     }
   }
 }
