@@ -111,7 +111,11 @@ $p = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "`"$cmdFile`"" -NoNew
 $null = $p.Handle
 $p.WaitForExit()
 if ($p.ExitCode -ne 0) {
-    if (Test-Path $buildLog) { Get-Content $buildLog | Select-Object -Last 60 }
+    if (Test-Path $buildLog) {
+        # (a failed test's panic line is printed long before the last 60 lines)
+        Select-String -Path $buildLog -Pattern 'pion panic|\.\.\. FAILED' | ForEach-Object { $_.Line }
+        Get-Content $buildLog | Select-Object -Last 60
+    }
     throw "build failed (exit $($p.ExitCode)); full log in $buildLog"
 }
 git -C $root rev-parse --short HEAD 2>$null | Set-Content -Encoding ASCII (Join-Path $outDir "build.txt")
