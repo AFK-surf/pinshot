@@ -143,7 +143,7 @@ fn choice_named(choices : Array[(String, Int, Int)], name : String) -> Int {
   0
 }
 
-fn default_settings() -> Settings {
+fn settings_with(save_dir : String) -> Settings {
   Settings::{
     capture_key: hotkey_of(key_choices[0]),
     pin_key: hotkey_of(pin_choices[0]),
@@ -154,7 +154,7 @@ fn default_settings() -> Settings {
     pin_alpha: 255,
     save_format: 0,
     ask_where: true,
-    save_dir: text_of(ps_pictures_dir()),
+    save_dir: save_dir,
     keep_copies: false,
     capture_keep: true,
     sound: true,
@@ -176,36 +176,11 @@ fn default_settings() -> Settings {
   }
 }
 
-let settings : signals::Signal[Settings] = signals::signal_by(Settings::{
-  capture_key: hotkey_of(key_choices[0]),
-  pin_key: hotkey_of(pin_choices[0]),
-  confirm_key: hotkey_of(confirm_choices[0]),
-  restore_key: hotkey_of(restore_choices[0]),
-  translate_key: Hotkey::{ mods: 0, vk: 0 },
-  pin_top: true,
-  pin_alpha: 255,
-  save_format: 0,
-  ask_where: true,
-  save_dir: "",
-  keep_copies: false,
-  capture_keep: true,
-  sound: true,
-  show_tray: true,
-  language: 0,
-  auto_update: false,
-  tr_provider: "google",
-  tr_key_deepseek: "",
-  tr_key_openai: "",
-  tr_base: "",
-  tr_model_deepseek: "",
-  tr_model_openai: "",
-  tr_llm: "deepseek",
-  tr_key_openrouter: "",
-  tr_key_custom: "",
-  tr_model_openrouter: "",
-  tr_model_custom: "",
-  tr_target: "auto",
-}, same=fn(a, b) { a == b })
+fn default_settings() -> Settings {
+  settings_with(text_of(ps_pictures_dir()))
+}
+
+let settings : signals::Signal[Settings] = signals::signal_by(settings_with(""), same=fn(a, b) { a == b })
 
 let capture_key_ok : signals::Signal[Bool] = signals::signal(true)
 
