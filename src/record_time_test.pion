@@ -1,0 +1,50 @@
+fn parse_mm_ss(s : String) -> Option[(Int, Int, Int, Int)] {
+  let parts = s.split(":")
+  if parts.length() != 2 {
+    return None
+  }
+  for c in str_chars(s) {
+    if c != ':' && (c < '0' || c > '9') {
+      return None
+    }
+  }
+  match (parts[0].to_int(), parts[1].to_int()) {
+    (Some(m), Some(sec)) => Some((m, sec, parts[0].length(), parts[1].length()))
+    _ => None
+  }
+}
+
+test "record: the timer reads whole minutes and seconds (MM:SS), never tenths, for any elapsed time" {
+  let r = rng(21)
+  let cases : Array[Int] = [0, 1, 99, 100, 999, 1000, 1001, 9999, 10000, 59999, 60000, 60999, 61000, 599999, 600000, 3599999, 3600000, 5999999, 6000000, 86400000, 2147483647]
+  for _ in 0..<3000 {
+    cases.push(r.int(0, 7200000))
+  }
+  for _ in 0..<200 {
+    cases.push(r.int(0, 2147483647))
+  }
+  let mut prev = ""
+  let mut prev_ms = -1
+  for ms in cases {
+    let s = rec_fmt_time(ms)
+    match parse_mm_ss(s) {
+      Some((m, sec, ml, sl)) => {
+        if m * 60 + sec != ms / 1000 || sec >= 60 || sl != 2 || ml < 2 || (m < 100 && ml != 2) {
+          panic("rec_fmt_time(\{ms}) = \"\{s}\" is not the whole seconds as MM:SS")
+        }
+      }
+      None => panic("rec_fmt_time(\{ms}) = \"\{s}\" is not MM:SS")
+    }
+    if ms < 6000000 && s.length() != 5 {
+      panic("rec_fmt_time(\{ms}) = \"\{s}\" changes width")
+    }
+    if ms >= prev_ms && prev_ms >= 0 && prev_ms < 6000000 && ms < 6000000 && s < prev {
+      panic("rec_fmt_time not monotonic: \{prev_ms} -> \"\{prev}\", \{ms} -> \"\{s}\"")
+    }
+    if ms / 1000 == prev_ms / 1000 && prev_ms >= 0 && s != prev {
+      panic("rec_fmt_time(\{ms}) = \"\{s}\" ticks within a second (\{prev_ms} gave \"\{prev}\")")
+    }
+    prev = s
+    prev_ms = ms
+  }
+}
