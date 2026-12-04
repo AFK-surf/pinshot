@@ -199,15 +199,11 @@ extern "C" fn ps_set_autostart(on : Int) -> Int = "ps_set_autostart"
 extern "C" fn c_ps_clipboard_image() -> Ptr = "ps_clipboard_image"
 
 extern "C" fn ps_long_begin(x : Int, y : Int, w : Int, h : Int) -> Int = "ps_long_begin"
-extern "C" fn ps_long_stop() -> Unit = "ps_long_stop"
 extern "C" fn ps_long_pause(on : Int) -> Unit = "ps_long_pause"
 extern "C" fn ps_long_reset() -> Unit = "ps_long_reset"
 extern "C" fn ps_long_end() -> Unit = "ps_long_end"
-extern "C" fn c_ps_long_info() -> Ptr = "ps_long_info"
 extern "C" fn c_ps_long_preview(w : Int, h : Int, from_row : Int) -> Ptr = "ps_long_preview"
-extern "C" fn c_ps_long_png() -> Ptr = "ps_long_png"
 extern "C" fn ps_long_export(req_id : Int) -> Int = "ps_long_export"
-extern "C" fn ps_long_preview_free() -> Unit = "ps_long_preview_free"
 extern "C" fn ps_long_exclude(wid : Int) -> Unit = "ps_long_exclude"
 
 extern "C" fn ps_rec_prepare(x : Int, y : Int, w : Int, h : Int) -> Int = "ps_rec_prepare"
@@ -278,9 +274,7 @@ fn ps_pictures_dir() -> Bytes { take_mb_bytes(c_ps_pictures_dir()) }
 fn ps_wallpaper() -> Bytes { take_mb_bytes(c_ps_wallpaper()) }
 fn ps_stamp() -> Bytes { take_mb_bytes(c_ps_stamp()) }
 fn ps_clipboard_image() -> Bytes { take_mb_bytes(c_ps_clipboard_image()) }
-fn ps_long_info() -> Bytes { take_mb_bytes(c_ps_long_info()) }
 fn ps_long_preview(w : Int, h : Int, from_row : Int) -> Bytes { take_mb_bytes(c_ps_long_preview(w, h, from_row)) }
-fn ps_long_png() -> Bytes { take_mb_bytes(c_ps_long_png()) }
 fn ps_rec_rect() -> Bytes { take_mb_bytes(c_ps_rec_rect()) }
 fn ps_rec_preview() -> Bytes { take_mb_bytes(c_ps_rec_preview()) }
 fn ps_rec_master_read(offset : Double, length : Int) -> Bytes { take_mb_bytes(c_ps_rec_master_read(offset, length)) }
@@ -526,33 +520,11 @@ fn str_replace_all(s : String, old : String, rep : String) -> String {
 }
 
 fn bytes_from_arr(arr : Array[Byte]) -> Bytes {
-  let sb = StringBuilder::new()
-  let mut i = 0
-  while i < arr.length() {
-    sb.write_byte(arr[i])
-    i += 1
-  }
-  sb.to_string().to_bytes()
+  bytes_from_ptr(array_data_ptr(arr), arr.length())
 }
 
 fn bytes_from_fixed(arr : FixedArray[Byte]) -> Bytes {
-  let sb = StringBuilder::new()
-  let mut i = 0
-  while i < arr.length() {
-    sb.write_byte(arr[i])
-    i += 1
-  }
-  sb.to_string().to_bytes()
-}
-
-fn make_array[T](n : Int, v : T) -> Array[T] {
-  let out : Array[T] = []
-  let mut i = 0
-  while i < n {
-    out.push(v)
-    i += 1
-  }
-  out
+  bytes_from_ptr(fixed_array_data_ptr(arr), arr.length())
 }
 
 fn numbers_of(s : String) -> Array[Double] {

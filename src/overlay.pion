@@ -572,6 +572,17 @@ fn words_mark(b : view::View, m : Mark, k : Double) -> Unit {
   })
 }
 
+fn size_badge_at(rx : Double, ry : Double, work : (Double, Double, Double, Double)) -> (Double, Double) {
+  let (wx0, wy0, wx1, wy1) = work
+  let x = clamp(rx, wx0 + 8.0, dmax(wx0 + 8.0, wx1 - 160.0))
+  let y = if ry >= wy0 + 34.0 {
+    ry - 32.0
+  } else {
+    clamp(ry + 8.0, wy0 + 8.0, dmax(wy0 + 8.0, wy1 - 32.0))
+  }
+  (x, y)
+}
+
 fn size_label(stage : view::View) -> Unit {
   let _ = stage.box(fn(o) {
     let _ = o.over(view::Live::Is(true)).presses(view::Live::Is(false)).lines_up(view::Live::Is(Some(view::Along::Start)))
@@ -598,17 +609,7 @@ fn size_label(stage : view::View) -> Unit {
       .offset(view::Live::By(fn() {
         let k = mon_scale.get()
         match shown_whole(l) {
-          Some(r) => {
-            let (wx0, wy0, wx1, wy1) = work_pt()
-            let x = clamp(r.x.to_double() / k, wx0 + 8.0, dmax(wx0 + 8.0, wx1 - 160.0))
-            let ry = r.y.to_double() / k
-            let y = if ry >= wy0 + 34.0 {
-              ry - 32.0
-            } else {
-              clamp(ry + 8.0, wy0 + 8.0, dmax(wy0 + 8.0, wy1 - 32.0))
-            }
-            (x, y)
-          }
+          Some(r) => size_badge_at(r.x.to_double() / k, r.y.to_double() / k, work_pt())
           None => (0.0, 0.0)
         }
       }))

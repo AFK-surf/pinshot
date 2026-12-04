@@ -1,0 +1,23 @@
+test "capture translate: only the capture opening within 3 s of the key translates, and only once" {
+  let r = rng(73)
+  for _ in 0..<500 {
+    let fresh = r.chance(2)
+    let age = if fresh { r.double(0.0, 2500.0) } else { r.double(3500.0, 600000.0) }
+    capture_translate_asked.v = ps_now_ms() - age
+    if r.chance(3) {
+      capture_translate_opening()
+      if capture_translating.untracked() != fresh {
+        panic("a capture opening \{age} ms after the key: translating \{capture_translating.untracked()}")
+      }
+    }
+    capture_translate_opening()
+    if capture_translating.untracked() && !fresh {
+      panic("a capture opening after a key \{age} ms ago that never opened one translates")
+    }
+    capture_translate_opening()
+    if capture_translating.untracked() {
+      panic("a second capture after one key press translates too")
+    }
+  }
+  capture_translating.set(false)
+}

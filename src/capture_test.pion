@@ -1,0 +1,150 @@
+fn rect_area(r : Rect) -> Int {
+  r.w * r.h
+}
+
+test "capture: a window's part is picked only where it shows and only of the window found" {
+  let r = rng(111)
+  let mw = 1920
+  let mh = 1080
+  for _ in 0..<2500 {
+    let ws : Array[Rect] = []
+    let owner : Array[Int] = []
+    let vis : Array[Bool] = []
+    for _ in 0..<r.int(0, 5) {
+      let top = Rect::{ x: r.int(-200, 1800), y: r.int(-200, 1000), w: r.int(40, 1600), h: r.int(40, 1000) }
+      let at = ws.length()
+      ws.push(top)
+      owner.push(-1)
+      vis.push(true)
+      for _ in 0..<r.int(0, 4) {
+        let w = r.int(1, top.w)
+        let h = r.int(1, top.h)
+        ws.push(Rect::{ x: top.x + r.int(0, top.w - w), y: top.y + r.int(0, top.h - h), w, h })
+        owner.push(if r.chance(5) { -1 } else { at })
+        vis.push(r.chance(2))
+      }
+    }
+    let x = r.int(0, mw - 1).to_double() + 0.5
+    let y = r.int(0, mh - 1).to_double() + 0.5
+    let shows = fn(of : Int, j : Int) { owner[j] == of && vis[j] }
+    let got = match pick_window(ws, x, y, mw, mh, shows) {
+      Some(g) => g
+      None => panic("no window picked")
+    }
+    let mut first = -1
+    for i, w in ws {
+      if first < 0 && w.contains(x, y) {
+        first = i
+      }
+    }
+    if first < 0 {
+      if got != Rect::{ x: 0, y: 0, w: mw, h: mh } {
+        panic("no window under the pointer, but not the whole monitor picked")
+      }
+      continue
+    }
+    let mut ok = ws[first].within(mw, mh) == Some(got)
+    let mut j = first + 1
+    while j < ws.length() && inside(ws[j], ws[first]) {
+      let c = ws[j]
+      if c.within(mw, mh) == Some(got) && c.contains(x, y) && shows(first, j) {
+        ok = true
+      }
+      if c.contains(x, y) && shows(first, j) && rect_area(c) < rect_area(got) {
+        panic("a smaller part showing under the pointer was passed over")
+      }
+      j += 1
+    }
+    if !ok {
+      panic("picked a part that does not show there or is not of the window found")
+    }
+  }
+}
+
+test "capture: a click on the background laid round the part leaves the part as it is" {
+  let r = rng(112)
+  let saved_on = beauty_on.untracked()
+  let saved_beauty = beauty.untracked()
+  mon.v = Rect::{ x: 0, y: 0, w: 3840, h: 2160 }
+  mon_scale.set(2.0)
+  reset_marks()
+  tool.set(Move)
+  for n in 0..<1500 {
+    let part = Rect::{ x: r.int(200, 1800), y: r.int(200, 1000), w: r.int(40, 1600), h: r.int(40, 900) }
+    sel.set(Some(part))
+    beauty.set(Beauty::{ ..saved_beauty, room: r.int(0, 2) })
+    let on = n % 4 != 0
+    beauty_on.set(on)
+    let p = (beauty_rooms[beauty.untracked().room] * 2.0).round()
+    let side = r.int(0, 3)
+    let d = r.double(13.0, p - 1.0)
+    let (x, y) = match side {
+      0 => (part.x.to_double() - d, r.double(part.y.to_double() - p + 1.0, part.bottom().to_double() + p - 1.0))
+      1 => (part.right().to_double() + d, r.double(part.y.to_double() - p + 1.0, part.bottom().to_double() + p - 1.0))
+      2 => (r.double(part.x.to_double() - p + 1.0, part.right().to_double() + p - 1.0), part.y.to_double() - d)
+      _ => (r.double(part.x.to_double() - p + 1.0, part.right().to_double() + p - 1.0), part.bottom().to_double() + d)
+    }
+    if handle_at(part, x, y).is_some() {
+      continue
+    }
+    hand.set(Free)
+    press_down(x, y)
+    let drawing = match hand.untracked() {
+      Drawing(_, _) => true
+      _ => false
+    }
+    if on && (drawing || sel.untracked() != Some(part)) {
+      panic("a click on the background at (\{x}, \{y}) began a new part")
+    }
+    if !on && !drawing {
+      panic("a click outside the part with no background did not begin a new part")
+    }
+    hand.set(Free)
+    let ox = if r.chance(2) { part.x.to_double() - p - r.double(2.0, 150.0) } else { part.right().to_double() + p + r.double(2.0, 150.0) }
+    press_down(ox, r.double(0.0, 2000.0))
+    match hand.untracked() {
+      Drawing(_, _) => ()
+      _ => panic("a click beyond the background did not begin a new part")
+    }
+    hand.set(Free)
+  }
+  sel.set(None)
+  beauty_on.set(saved_on)
+  beauty.set(saved_beauty)
+}
+
+test "capture: Ctrl+A picks the whole monitor while nothing is marked" {
+  let r = rng(113)
+  mon.v = Rect::{ x: 0, y: 0, w: 3840, h: 2160 }
+  mon_work.v = Rect::{ x: 0, y: 0, w: 3840, h: 2160 }
+  mon_scale.set(2.0)
+  reset_marks()
+  tool.set(Move)
+  hand.set(Free)
+  sel.set(None)
+  capturing.set(true)
+  let t = ui::Tester::tree(overlay_window, w=1920.0, h=1080.0, scale=2.0, transitions_only=false)
+  t.motion_unjudged(true)
+  t.frame(ms=16.0)
+  for n in 0..<12 {
+    let part = Rect::{ x: r.int(0, 1800), y: r.int(0, 1000), w: r.int(10, 1800), h: r.int(10, 1000) }
+    sel.set(if r.chance(4) { None } else { Some(part) })
+    let marked = n % 3 == 2
+    if marked {
+      add_mark(new_mark(Box, [(10.0, 10.0), (90.0, 90.0)]))
+    }
+    let before = sel.untracked()
+    t.frame(ms=16.0)
+    t.key(ui::key_of_char('a'), mods=shortcut_mod())
+    t.frame(ms=16.0)
+    let want = if marked { before } else { Some(Rect::{ x: 0, y: 0, w: 3840, h: 2160 }) }
+    if sel.untracked() != want {
+      panic("Ctrl+A (marked: \{marked}) left the part wrong")
+    }
+    reset_marks()
+  }
+  sel.set(None)
+  capturing.set(false)
+  overlay_root.v = None
+  t.dispose()
+}

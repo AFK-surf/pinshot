@@ -1,5 +1,3 @@
-// The translation drawn into a copy of the picture off the main thread (as trpic_win.cpp): backgrounds from the ring
-// round each block, words laid out by Core Text in the block's place, the place of every word kept for selecting.
 #import "mac_platform.h"
 #import <CoreText/CoreText.h>
 #import <ImageIO/ImageIO.h>

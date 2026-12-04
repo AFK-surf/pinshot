@@ -1,0 +1,144 @@
+import "json"
+
+fn gen_text(r : Rng) -> String {
+  let bits = ["a", "Z", "0", " ", "\"", "\\", "/", "\n", "\t", "\u{1}", "字", "é", "😀", "{", "}", ":", ",", "sk-", "https://"]
+  let sb = StringBuilder::new()
+  for _ in 0..<r.int(0, 10) {
+    sb.write_string(bits[r.int(0, bits.length() - 1)])
+  }
+  sb.to_string()
+}
+
+fn gen_hotkey(r : Rng) -> Hotkey {
+  Hotkey::{ mods: r.int(0, 15), vk: if r.percent(20) { 0 } else { r.int(0, 255) } }
+}
+
+fn gen_settings(r : Rng) -> Settings {
+  let nonempty = fn(s : String) { if s == "" { "x" } else { s } }
+  let any = fn(pool : Array[String]) { pool[r.int(0, pool.length() - 1)] }
+  let providers = ["google", "deepseek", "openai", "openrouter", "custom"]
+  let s = Settings::{
+    capture_key: gen_hotkey(r),
+    pin_key: gen_hotkey(r),
+    confirm_key: gen_hotkey(r),
+    restore_key: gen_hotkey(r),
+    translate_key: gen_hotkey(r),
+    pin_top: r.percent(50),
+    pin_alpha: r.int(25, 255),
+    save_format: r.int(0, 2),
+    ask_where: r.percent(50),
+    save_dir: nonempty(gen_text(r)),
+    keep_copies: r.percent(50),
+    capture_keep: r.percent(50),
+    language: r.int(0, 2),
+    sound: r.percent(50),
+    show_tray: r.percent(50),
+    auto_update: r.percent(50),
+    tr_provider: any(providers),
+    tr_key_deepseek: gen_text(r),
+    tr_key_openai: gen_text(r),
+    tr_base: gen_text(r),
+    tr_model_deepseek: gen_text(r),
+    tr_model_openai: gen_text(r),
+    tr_llm: any(tr_llms),
+    tr_key_openrouter: gen_text(r),
+    tr_key_custom: gen_text(r),
+    tr_model_openrouter: gen_text(r),
+    tr_model_custom: gen_text(r),
+    tr_target: any(tr_targets),
+  }
+  tr_settings_settled(s)
+}
+
+fn hotkey_ok(h : Hotkey) -> Bool {
+  h.mods >= 0 && h.mods <= 15 && h.vk >= 0 && h.vk <= 255
+}
+
+fn settings_in_range(s : Settings) -> Bool {
+  hotkey_ok(s.capture_key) && hotkey_ok(s.pin_key) && hotkey_ok(s.confirm_key) && hotkey_ok(s.restore_key) &&
+  hotkey_ok(s.translate_key) && s.pin_alpha >= 25 && s.pin_alpha <= 255 && s.save_format >= 0 && s.save_format <= 2 &&
+  s.language >= 0 && s.language <= 2 && (s.tr_provider == "google" || tr_llms.contains(s.tr_provider)) &&
+  tr_llms.contains(s.tr_llm) && tr_targets.contains(s.tr_target) && s.save_dir != ""
+}
+
+test "prop: settings saved and loaded again are the same settings" {
+  let r = rng(91)
+  let d = default_settings()
+  for _ in 0..<2000 {
+    let s = gen_settings(r)
+    let text = settings_text(s)
+    if text == "" {
+      fail("settings_text gave nothing for provider \{s.tr_provider} dir '\{s.save_dir}'")
+    }
+    let back = settings_of(json_of(text), d)
+    if back != s {
+      fail("settings changed through settings.json: \{text}")
+    }
+  }
+}
+
+test "prop: recording export choices saved and loaded again are the same" {
+  let r = rng(92)
+  let keep = (rec_fps.untracked(), rec_cursor.untracked(), rec_audio.untracked(), rec_input.untracked(), rec_exp_fmt.untracked(), rec_exp_qual.untracked(), rec_exp_scale.untracked(), rec_exp_gif_scale.untracked(), rec_exp_gif_fps.untracked())
+  let d = default_settings()
+  for _ in 0..<500 {
+    let want = ([30, 60, 90, 120][r.int(0, 3)], r.percent(50), r.percent(50), r.percent(50), r.int(0, 3), r.int(0, 3), [0, 75, 50][r.int(0, 2)], [0, 720, 1080][r.int(0, 2)], [10, 15, 20][r.int(0, 2)])
+    rec_fps.set(want.0)
+    rec_cursor.set(want.1)
+    rec_audio.set(want.2)
+    rec_input.set(want.3)
+    rec_exp_fmt.set(want.4)
+    rec_exp_qual.set(want.5)
+    rec_exp_scale.set(want.6)
+    rec_exp_gif_scale.set(want.7)
+    rec_exp_gif_fps.set(want.8)
+    let text = settings_text(d)
+    rec_fps.set(0)
+    rec_exp_fmt.set(-1)
+    rec_settings_from(json_of(text))
+    if rec_fps.untracked() != want.0 || rec_cursor.untracked() != want.1 || rec_audio.untracked() != want.2 || rec_input.untracked() != want.3 ||
+    rec_exp_fmt.untracked() != want.4 || rec_exp_qual.untracked() != want.5 || rec_exp_scale.untracked() != want.6 ||
+    rec_exp_gif_scale.untracked() != want.7 || rec_exp_gif_fps.untracked() != want.8 {
+      fail("recording choices changed through settings.json: \{text}")
+    }
+  }
+  rec_fps.set(keep.0)
+  rec_cursor.set(keep.1)
+  rec_audio.set(keep.2)
+  rec_input.set(keep.3)
+  rec_exp_fmt.set(keep.4)
+  rec_exp_qual.set(keep.5)
+  rec_exp_scale.set(keep.6)
+  rec_exp_gif_scale.set(keep.7)
+  rec_exp_gif_fps.set(keep.8)
+}
+
+test "prop: any settings.json, however damaged, loads as settings in range that can be saved again" {
+  let r = rng(93)
+  let d = default_settings()
+  let bases = [
+    settings_text(gen_settings(r)),
+    settings_text(d),
+    "{\"capture_key\":{\"mods\":-1,\"vk\":1e300},\"pin_key\":{\"mods\":99999,\"vk\":-5},\"pin_alpha\":1e999,\"save_format\":\"gif\",\"language\":\"fr\",\"tr_provider\":\"bing\",\"tr_llm\":7,\"tr_target\":\"xx\",\"save_dir\":\"\",\"rec_fps\":-1}",
+    "{\"capture_keys\":\"F1\",\"pin_keys\":\"nope\",\"confirm_key\":[],\"restore_key\":null,\"tr_base\":\"https://example.com\",\"tr_key_openai\":\"k\",\"tr_provider\":\"openai\"}",
+    "[1,2,3]",
+    "",
+  ]
+  for i in 0..<4000 {
+    let base = bases[i % bases.length()]
+    let text = if i < bases.length() { base } else { mutate_text(r, base) }
+    let s = settings_of(json_of(text), d)
+    if !settings_in_range(s) {
+      fail("out of range settings from: \{text}")
+    }
+    if settings_text(s) == "" {
+      fail("loaded settings cannot be saved: \{text}")
+    }
+    rec_settings_from(json_of(text))
+    let f = rec_fps.untracked()
+    if !(f == 30 || f == 60 || f == 90 || f == 120) || rec_exp_fmt.untracked() < 0 || rec_exp_fmt.untracked() > 3 {
+      fail("out of range recording choices from: \{text}")
+    }
+  }
+  rec_settings_from(json_of(settings_text(d)))
+}

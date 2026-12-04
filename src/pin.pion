@@ -515,7 +515,7 @@ fn shown_bytes(w : Int, h : Int, px : Bytes) -> Bytes {
     return pixels::png(w, h, pixels::bytes_to_fixed(px))
   }
   let size = 54 + n * 4
-  let b = Array::make(size, (0x00 as Byte))
+  let b = Bytes::new(size)
   let le32 = fn(at : Int, v : Int) {
     b[at] = (v & 0xFF).to_byte()
     b[at + 1] = ((v >> 8) & 0xFF).to_byte()
@@ -540,7 +540,7 @@ fn shown_bytes(w : Int, h : Int, px : Bytes) -> Bytes {
     b[o + 2] = px[s]
     b[o + 3] = (0xff as Byte)
   }
-  bytes_from_arr(b)
+  b
 }
 
 fn picture_rgba(b : Bytes) -> Option[(Int, Int, Bytes)] {
@@ -570,12 +570,15 @@ fn bmp_rgba(b : Bytes) -> Option[(Int, Int, Bytes)] {
   if w <= 0 || h <= 0 || (bpp != 32 && bpp != 24) || (comp != 0 && comp != 3) || (comp == 3 && bpp != 32) {
     return None
   }
+  if off < 0 || off > n || w.to_int64() * h.to_int64() > 0x10000000L {
+    return None
+  }
   if comp == 3 && (le32(54) != 0x00FF0000 || le32(58) != 0x0000FF00 || le32(62) != 0x000000FF) {
     return None
   }
   let bpx = bpp / 8
   let stride = (w * bpx + 3) / 4 * 4
-  if off + stride * h > n {
+  if stride * h > n - off {
     return None
   }
   let mut any_alpha = false
@@ -648,13 +651,28 @@ fn size_pin(p : Pin, s : PinSizing) -> Unit {
   if q.length() < 2 || s.w <= 0.0 || s.h <= 0.0 {
     return
   }
-  let (dx, dy) = (q[0] - s.px, q[1] - s.py)
+  let (zx, zy, nx, ny, nw, nh) = pin_sized(s, p.w, p.h, q[0] - s.px, q[1] - s.py, ps_shift_down() == 0)
+  signals::start_batch()
+  p.zx.set(zx)
+  p.zy.set(zy)
+  p.zoomed_at.set(now_of(p))
+  signals::end_batch()
+  ps_place(p.wid.v, nx.round().to_int(), ny.round().to_int(), nw.to_int(), nh.to_int(), 0, 0)
+}
+
+fn pin_sized(
+  s : PinSizing,
+  pw : Int,
+  ph : Int,
+  dx : Double,
+  dy : Double,
+  keep_aspect : Bool,
+) -> (Double, Double, Double, Double, Double, Double) {
   let (l, r, t, b) = ((s.edge & 1) != 0, (s.edge & 2) != 0, (s.edge & 4) != 0, (s.edge & 8) != 0)
   let sx = (s.w + (if r { dx } else if l { -dx } else { 0.0 })) / s.w
   let sy = (s.h + (if b { dy } else if t { -dy } else { 0.0 })) / s.h
   let across = l || r
   let down = t || b
-  let keep_aspect = ps_shift_down() == 0
   let (kx, ky) = if keep_aspect {
     let raw = if across && down {
       (sx * s.w * s.w + sy * s.h * s.h) / (s.w * s.w + s.h * s.h)
@@ -672,8 +690,8 @@ fn size_pin(p : Pin, s : PinSizing) -> Unit {
   }
   let zx = clamp(s.zx * kx, 0.1, 8.0)
   let zy = clamp(s.zy * ky, 0.1, 8.0)
-  let nw = dmax(16.0, (p.w.to_double() * zx).round())
-  let nh = dmax(16.0, (p.h.to_double() * zy).round())
+  let nw = dmax(16.0, (pw.to_double() * zx).round())
+  let nh = dmax(16.0, (ph.to_double() * zy).round())
   let nx = if l {
     s.x + s.w - nw
   } else if r {
@@ -692,12 +710,7 @@ fn size_pin(p : Pin, s : PinSizing) -> Unit {
   } else {
     s.y
   }
-  signals::start_batch()
-  p.zx.set(zx)
-  p.zy.set(zy)
-  p.zoomed_at.set(now_of(p))
-  signals::end_batch()
-  ps_place(p.wid.v, nx.round().to_int(), ny.round().to_int(), nw.to_int(), nh.to_int(), 0, 0)
+  (zx, zy, nx, ny, nw, nh)
 }
 
 let pin_roots : Map[Int, view::View] = Map::new()
@@ -716,13 +729,17 @@ fn set_alpha(p : Pin, a : Int) -> Unit {
   p.zoomed_at.set(now_of(p))
 }
 
-fn copy_pin(p : Pin) -> Unit {
+fn copy_picture(png : Bytes) -> Unit {
   let test_to = ui::env("PINSHOT_TEST_COPY")
   if test_to != "" {
-    let _ = ps_write_file(cstr(test_to), pin_out_picture(p))
-    return
+    let _ = ps_write_file(cstr(test_to), png)
+  } else {
+    hostapi::clipboard_set_image(png)
   }
-  hostapi::clipboard_set_image(pin_out_picture(p))
+}
+
+fn copy_pin(p : Pin) -> Unit {
+  copy_picture(pin_out_picture(p))
 }
 
 fn save_pin(p : Pin) -> Unit {
@@ -1226,11 +1243,15 @@ fn ocr_sel_down(p : Pin, u : Double, v : Double, pw : Double, ph : Double, x : D
 /// The selection begun by `ocr_sel_down` carried on by drag `d`, now at (`u`, `v`): stretched while it moves; on its
 /// release, a click (one, two or three: none, the word, the line).
 fn ocr_sel_drag(p : Pin, d : view::Drag, u : Double, v : Double) -> Unit {
+  ocr_sel_move(p, d.kind == view::DragIs::Moved, d.x, d.y, d.at, u, v)
+}
+
+fn ocr_sel_move(p : Pin, moved : Bool, x : Double, y : Double, at : Double, u : Double, v : Double) -> Unit {
   match pin_sel_state(p) {
     Ready(ws, _) if ws.length() > 0 => {
-      if d.kind == view::DragIs::Moved {
+      if moved {
         if !p.ocr_drag_moved.v &&
-           (d.x - p.ocr_down_x.v).abs() + (d.y - p.ocr_down_y.v).abs() >= 3.0 {
+           (x - p.ocr_down_x.v).abs() + (y - p.ocr_down_y.v).abs() >= 3.0 {
           p.ocr_drag_moved.v = true
         }
         if p.ocr_drag_moved.v {
@@ -1248,10 +1269,10 @@ fn ocr_sel_drag(p : Pin, d : view::Drag, u : Double, v : Double) -> Unit {
             p.ocr_clicks.v = 0
           } else if idx >= 0 && idx < ws.length() {
             let prev_i = p.ocr_click_word.v
-            let same = d.at - p.ocr_click_at.v <= 420.0 &&
+            let same = at - p.ocr_click_at.v <= 420.0 &&
               (prev_i == idx || (prev_i >= 0 && prev_i < ws.length() && ws[prev_i].line == ws[idx].line))
             let clicks = if same { (p.ocr_clicks.v % 3) + 1 } else { 1 }
-            p.ocr_click_at.v = d.at
+            p.ocr_click_at.v = at
             p.ocr_click_word.v = idx
             p.ocr_clicks.v = clicks
             if clicks == 1 {

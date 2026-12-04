@@ -69,8 +69,6 @@ let rec_exp_gif_fps : signals::Signal[Int] = signals::signal(15)
 
 let rec_ms : signals::Signal[Int] = signals::signal(0)
 
-let rec_frames : signals::Signal[Int] = signals::signal(0)
-
 let rec_master_bytes : signals::Signal[Double] = signals::signal(0.0)
 
 let rec_master_audio : signals::Signal[Bool] = signals::signal(false)
@@ -750,7 +748,6 @@ fn rec_out() -> Unit {
   rec_morph_in.set(from_bar.is_some())
   rec_phase.set(0)
   rec_ms.set(0)
-  rec_frames.set(0)
   rec_master_bytes.set(0.0)
   rec_master_audio.set(false)
   rec_exp_bytes.set(0.0)
@@ -809,10 +806,10 @@ fn rec_clamp_y(y : Int, h : Int) -> Int {
   clampi(y, wk.y - (rec_pad_t * k).round().to_int(), wk.bottom() - h + (rec_pad_b * k).round().to_int())
 }
 
-fn rec_place_initial(pt_w : Double, pt_h : Double, focus : Bool) -> Unit {
+fn rec_initial_rect(pt_w : Double, pt_h : Double) -> (Int, Int, Int, Int) {
   let m = rec_mon.v
   let k = rec_scale.v
-  let (x, y, w, h) = match rec_from_bar.v {
+  match rec_from_bar.v {
     Some((bx, by, bw, bh)) => {
       let ww = ((bw + rec_pad_l + rec_pad_r) * k).ceil().to_int()
       let hh = ((bh + rec_pad_t + rec_pad_b) * k).ceil().to_int()
@@ -839,6 +836,10 @@ fn rec_place_initial(pt_w : Double, pt_h : Double, focus : Bool) -> Unit {
       (xx, yy, ww, hh)
     }
   }
+}
+
+fn rec_place_initial(pt_w : Double, pt_h : Double, focus : Bool) -> Unit {
+  let (x, y, w, h) = rec_initial_rect(pt_w, pt_h)
   rec_placed_size.v = (w, h)
   let do_focus = focus && ui::env("PINSHOT_TEST_CLOAKED") == ""
   ps_place(rec_wid.v, x, y, w, h, 1, if do_focus { 1 } else { 0 })
@@ -985,7 +986,6 @@ fn rec_start_now() -> Unit {
   let aud = if rec_audio.untracked() { 1 } else { 0 }
   signals::start_batch()
   rec_ms.set(0)
-  rec_frames.set(0)
   rec_err.set("")
   rec_fps_open.set(false)
   rec_clear_exports()
@@ -1284,7 +1284,6 @@ fn rec_told(
         rec_phase.set(1)
       }
       rec_ms.set(ms)
-      rec_frames.set(frames)
       rec_master_audio.set(audio != 0)
       if codec != "" {
         rec_codec.set(codec)
@@ -1297,7 +1296,6 @@ fn rec_told(
         rec_phase.set(2)
       }
       rec_ms.set(ms)
-      rec_frames.set(frames)
       signals::end_batch()
     }
     "saving" => rec_phase.set(3)
@@ -1332,7 +1330,6 @@ fn rec_told(
       )
       signals::start_batch()
       rec_ms.set(ms)
-      rec_frames.set(frames)
       rec_master_bytes.set(bytes)
       rec_master_audio.set(audio != 0)
       rec_trim_start.set(0)
@@ -1518,7 +1515,7 @@ fn rec_fmt_secs_tenth(ms : Int) -> String {
 fn rec_fmt_size(bytes : Double) -> String {
   if bytes < 1024.0 {
     "\{bytes.to_int()} B"
-  } else if bytes < 1024.0 * 1024.0 {
+  } else if (bytes / 1024.0).round() < 1024.0 {
     let kb = (bytes / 1024.0).round().to_int()
     "\{kb} KB"
   } else {
@@ -1780,6 +1777,7 @@ fn rec_inline_opt(
   label_fn : () -> String,
   active : () -> Bool,
   press : () -> Unit,
+  tab~ : Bool = false,
   done_dot~ : () -> Bool  = fn() { false },
 ) -> Unit {
   let _ = row.box(fn(b) {
@@ -1789,6 +1787,7 @@ fn rec_inline_opt(
     let act = motion::eased_on(b, active, motion_tween(130.0))
     tactile_press(b, live=live, sink_px=0.9)
     hig_focus(b)
+    let pad = if tab { 9.0 } else { 8.5 }
     let _ = b
     .row(view::Live::Is(true))
     .height(view::Live::Is(Some(26.0)))
@@ -1813,21 +1812,31 @@ fn rec_inline_opt(
       if active() {
         0L
       } else {
-        mix_rgba(0L, 0xFFFFFF16L, hov())
+        mix_rgba(0L, if tab { 0xFFFFFF18L } else { 0xFFFFFF16L }, hov())
       }
     }))
+    let look = if tab {
+      view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 600, line: 14.0, wrap: false }
+    } else {
+      view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false }
+    }
     let _ = b.box(fn(t) {
       let _ = t
       .shrink(view::Live::Is(0.0))
-      .words(view::Live::By(label_fn), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false })
+      .words(view::Live::By(label_fn), look=look)
       .ink(view::Live::By(fn() {
         let rest = mix_rgba(0xA6ADBCFFL, 0xE2E6F0FFL, hov())
-        mix_rgba(rest, 0xF8F9FCFFL, act.shown(t))
+        mix_rgba(rest, if tab { 0x121317FFL } else { 0xF8F9FCFFL }, act.shown(t))
       }))
     })
     b.show(done_dot, fn(d) {
       enter_reveal(d, ms=130.0, dy=0.0, from_scale=0.4)
-      let _ = d.width(view::Live::Is(Some(4.5))).height(view::Live::Is(Some(4.5))).shrink(view::Live::Is(0.0)).radius(view::Live::Is(2.25)).ground(view::Live::Is(0x34D399FFL))
+      let _ = d
+      .width(view::Live::Is(Some(4.5)))
+      .height(view::Live::Is(Some(4.5)))
+      .shrink(view::Live::Is(0.0))
+      .radius(view::Live::Is(2.25))
+      .ground(if tab { view::Live::By(fn() { mix_rgba(0x34D399FFL, 0x10B981FFL, act.shown(d)) }) } else { view::Live::Is(0x34D399FFL) })
     }, at_once=true)
   })
 }

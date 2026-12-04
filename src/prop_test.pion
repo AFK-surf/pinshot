@@ -1,0 +1,77 @@
+struct Rng {
+  mut s : UInt64
+}
+
+fn rng(seed : Int) -> Rng {
+  let r = Rng::{ s: 0x9E3779B97F4A7C15UL ^ seed.to_int64().to_uint64() }
+  for _ in 0..<4 {
+    let _ = r.next()
+  }
+  r
+}
+
+fn Rng::next(self : Rng) -> UInt64 {
+  let mut x = self.s
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  self.s = x
+  x
+}
+
+fn Rng::int(self : Rng, lo : Int, hi : Int) -> Int {
+  let span = (hi.to_int64() - lo.to_int64() + 1L).to_uint64()
+  (lo.to_int64() + (self.next() % span).to_int64()).to_int()
+}
+
+fn Rng::double(self : Rng, lo : Double, hi : Double) -> Double {
+  let u = (self.next() >> 11).to_double() / 9007199254740992.0
+  lo + (hi - lo) * u
+}
+
+fn Rng::chance(self : Rng, one_in : Int) -> Bool {
+  self.int(0, one_in - 1) == 0
+}
+
+fn Rng::pick(self : Rng, xs : Array[Int]) -> Int {
+  xs[self.int(0, xs.length() - 1)]
+}
+
+fn Rng::percent(self : Rng, pct : Int) -> Bool {
+  self.int(0, 99) < pct
+}
+
+fn Rng::pick_double(self : Rng, lo : Double, hi : Double) -> Double {
+  match self.int(0, 9) {
+    0 => lo
+    1 => hi
+    2 => self.int(lo.to_int(), hi.to_int()).to_double()
+    3 => (self.double(lo, hi) * 2.0).round() / 2.0
+    _ => self.double(lo, hi)
+  }
+}
+
+let nan : Double = 0.0 / 0.0
+
+let inf : Double = 1.0 / 0.0
+
+let odd_doubles : Array[Double] = [0.0, -0.0, 0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, 1.0e300, -1.0e300, 5.0e-324, 2147483648.0, -2147483649.0]
+
+fn fail(what : String) -> Unit {
+  panic(what)
+}
+
+test "prop: rng is deterministic and covers its range" {
+  let a = rng(7)
+  let b = rng(7)
+  let seen : Map[Int, Bool] = Map::new()
+  for _ in 0..<2000 {
+    let x = a.int(-3, 3)
+    if x != b.int(-3, 3) { panic("rng not deterministic") }
+    if x < -3 || x > 3 { panic("rng out of range: \{x}") }
+    seen[x] = true
+  }
+  if seen.length() != 7 { panic("rng missed values: \{seen.length()}") }
+  let d = a.double(2.0, 5.0)
+  if d < 2.0 || d >= 5.0 { panic("rng double out of range: \{d}") }
+}

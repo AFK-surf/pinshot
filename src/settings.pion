@@ -143,7 +143,7 @@ fn choice_named(choices : Array[(String, Int, Int)], name : String) -> Int {
   0
 }
 
-fn default_settings() -> Settings {
+fn settings_with(save_dir : String) -> Settings {
   Settings::{
     capture_key: hotkey_of(key_choices[0]),
     pin_key: hotkey_of(pin_choices[0]),
@@ -154,7 +154,7 @@ fn default_settings() -> Settings {
     pin_alpha: 255,
     save_format: 0,
     ask_where: true,
-    save_dir: text_of(ps_pictures_dir()),
+    save_dir: save_dir,
     keep_copies: false,
     capture_keep: true,
     sound: true,
@@ -176,36 +176,11 @@ fn default_settings() -> Settings {
   }
 }
 
-let settings : signals::Signal[Settings] = signals::signal_by(Settings::{
-  capture_key: hotkey_of(key_choices[0]),
-  pin_key: hotkey_of(pin_choices[0]),
-  confirm_key: hotkey_of(confirm_choices[0]),
-  restore_key: hotkey_of(restore_choices[0]),
-  translate_key: Hotkey::{ mods: 0, vk: 0 },
-  pin_top: true,
-  pin_alpha: 255,
-  save_format: 0,
-  ask_where: true,
-  save_dir: "",
-  keep_copies: false,
-  capture_keep: true,
-  sound: true,
-  show_tray: true,
-  language: 0,
-  auto_update: false,
-  tr_provider: "google",
-  tr_key_deepseek: "",
-  tr_key_openai: "",
-  tr_base: "",
-  tr_model_deepseek: "",
-  tr_model_openai: "",
-  tr_llm: "deepseek",
-  tr_key_openrouter: "",
-  tr_key_custom: "",
-  tr_model_openrouter: "",
-  tr_model_custom: "",
-  tr_target: "auto",
-}, same=fn(a, b) { a == b })
+fn default_settings() -> Settings {
+  settings_with(text_of(ps_pictures_dir()))
+}
+
+let settings : signals::Signal[Settings] = signals::signal_by(settings_with(""), same=fn(a, b) { a == b })
 
 let capture_key_ok : signals::Signal[Bool] = signals::signal(true)
 
@@ -226,8 +201,11 @@ fn init_key_choices() -> Unit {
   pin_choices.clear()
   confirm_choices.clear()
   restore_choices.clear()
+  translate_choices.clear()
   restore_choices.push((if hostapi::platform() == 0 { "⌃3" } else { "Ctrl+3" }, 2, 0x33))
   restore_choices.push(("不用快捷键", 0, 0))
+  translate_choices.push(("不用快捷键", 0, 0))
+  translate_choices.push((if hostapi::platform() == 0 { "⌃⌥T" } else { "Ctrl+Alt+T" }, 3, 0x54))
   if hostapi::platform() == 0 {
     for c in [("⌃⌥A", 3, 0x41), ("⌃1", 2, 0x31), ("F1", 0, 0x70), ("⌃⇧A", 6, 0x41)] {
       key_choices.push(c)
@@ -251,11 +229,9 @@ fn init_key_choices() -> Unit {
   }
 }
 
-fn load_settings() -> Unit {
-  init_key_choices()
-  let d = default_settings()
-  let read = json_of(text_of(ps_read_file(cstr(settings_path()))))
-  let s = match read {
+/// The settings `read` from settings.json says, `d` where it says nothing usable.
+fn settings_of(read : Option[json::Json], d : Settings) -> Settings {
+  match read {
     Some(json::Json::Object(o)) => {
       let num = fn(name : String, dflt : Int) { jnum(o, name, dflt.to_double()).to_int() }
       let flag = fn(name : String, dflt : Bool) { jbool(o, name, dflt) }
@@ -318,6 +294,9 @@ fn load_settings() -> Unit {
     }
     _ => d
   }
+}
+
+fn rec_settings_from(read : Option[json::Json]) -> Unit {
   match read {
     Some(json::Json::Object(o)) => {
       let rnum = fn(name : String, dflt : Int) { jnum(o, name, dflt.to_double()).to_int() }
@@ -338,6 +317,13 @@ fn load_settings() -> Unit {
     }
     _ => ()
   }
+}
+
+fn load_settings() -> Unit {
+  init_key_choices()
+  let read = json_of(text_of(ps_read_file(cstr(settings_path()))))
+  let s = settings_of(read, default_settings())
+  rec_settings_from(read)
   settings.set(s)
   apply_language(s.language)
   ps_set_capture_keep(if s.capture_keep { 1 } else { 0 })
@@ -345,8 +331,7 @@ fn load_settings() -> Unit {
   autostart.set(ps_autostart() == 1)
 }
 
-fn save_settings() -> Unit {
-  let s = settings.untracked()
+fn settings_text(s : Settings) -> String {
   let o : Map[String, json::Json] = Map::new()
   let hotkey = fn(h : Hotkey) {
     let k : Map[String, json::Json] = Map::new()
@@ -391,7 +376,11 @@ fn save_settings() -> Unit {
   o["rec_exp_scale"] = json_num(rec_exp_scale.untracked().to_double())
   o["rec_exp_gif_scale"] = json_num(rec_exp_gif_scale.untracked().to_double())
   o["rec_exp_gif_fps"] = json_num(rec_exp_gif_fps.untracked().to_double())
-  let _ = ps_write_file(cstr(settings_path()), utf8_encode(json_stringify(json_obj_map(o))))
+  json_stringify(json_obj_map(o))
+}
+
+fn save_settings() -> Unit {
+  let _ = ps_write_file(cstr(settings_path()), utf8_encode(settings_text(settings.untracked())))
 }
 
 fn change_settings(f : (Settings) -> Settings) -> Unit {
@@ -460,6 +449,14 @@ fn apply_keys() -> Unit {
 }
 
 let settings_wid : signals::Ref[Int] = signals::ref_new(0)
+
+/// The settings page a tray menu item opens on (-1: the one last shown).
+fn tray_menu_tab(item : String) -> Int {
+  match item {
+    "check-update" => 4
+    _ => -1
+  }
+}
 
 fn open_settings(tab~ : Int = -1) -> Unit {
   if tab >= 0 && tab < settings_tabs.length() {
@@ -1129,7 +1126,7 @@ fn about_page(p : view::View) -> Unit {
       } else {
         tr("免费、无广告，不收集任何数据；只在你点「翻译」时联网。")
       }
-    }, 12.0, set_muted)
+    }, 12.0, set_muted, wrap=true)
     set_words(b, fn() { "© 2026 pengx17" }, 12.0, set_muted)
   })
 }
@@ -1303,9 +1300,9 @@ fn sponsor_card(parent : view::View) -> Unit {
   })
 }
 
-fn set_words(parent : view::View, text : () -> String, size : Double, ink : Int64, weight~ : Int = 400) -> Unit {
+fn set_words(parent : view::View, text : () -> String, size : Double, ink : Int64, weight~ : Int = 400, wrap~ : Bool = false) -> Unit {
   let _ = parent.box(fn(w) {
-    let _ = w.words(view::Live::By(text), look=view::WordsLook::{ ..view::words_plain, size, weight, line: (size * 1.45).round(), wrap: false }).ink(view::Live::Is(ink))
+    let _ = w.words(view::Live::By(text), look=view::WordsLook::{ ..view::words_plain, size, weight, line: (size * 1.45).round(), wrap }).ink(view::Live::Is(ink))
   })
 }
 

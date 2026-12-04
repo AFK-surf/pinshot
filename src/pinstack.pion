@@ -1,7 +1,6 @@
 import "hostapi"
 import "json"
 import "pixels"
-import "signals"
 import "ui"
 
 struct Shelved {
@@ -128,18 +127,23 @@ fn shelf_push(items : Array[Shelved], s : Shelved) -> Array[Shelved] {
   out
 }
 
+/// The stack with room for one more: its newest shelf_most - 1, and the lowest slot none of them uses.
+fn shelf_room(items : Array[Shelved]) -> (Array[Shelved], Int) {
+  let kept : Array[Shelved] = []
+  let start = if items.length() >= shelf_most { items.length() - shelf_most + 1 } else { 0 }
+  for i in start..<items.length() {
+    kept.push(items[i])
+  }
+  (kept, shelf_free_slot(kept))
+}
+
 /// `p` kept on `items` (its picture written to a free slot); the stack as it is then.
 fn shelve_into(items : Array[Shelved], p : Pin) -> Array[Shelved] {
   let r = numbers_of(text_of(ps_window_rect(p.wid.v)))
   if r.length() < 4 {
     return items
   }
-  let kept : Array[Shelved] = []
-  let start = if items.length() >= shelf_most { items.length() - shelf_most + 1 } else { 0 }
-  for i in start..<items.length() {
-    kept.push(items[i])
-  }
-  let slot = shelf_free_slot(kept)
+  let (kept, slot) = shelf_room(items)
   if slot < 0 {
     return items
   }

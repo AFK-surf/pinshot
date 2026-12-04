@@ -405,11 +405,7 @@ fn mosaic_layers(m : Mark, k : Double) -> Array[pixels::VectorPath] {
   out
 }
 
-fn mosaic_brush_layers(m : Mark, k : Double) -> Array[pixels::VectorPath] {
-  if m.pts.length() == 0 {
-    return []
-  }
-  let cell = dmax(2.0, (mosaic_pt(m.size) * k).round()).to_int()
+fn brush_cells(m : Mark, k : Double, cell : Int) -> (Int, Int, Int, Int, Array[Bool]) {
   let rad = mosaic_brush_pt(m.size) * k / 2.0
   let (bx0, by0, bx1, by1) = mark_box(m, k)
   let max_gx = (mon.v.w + cell - 1) / cell
@@ -418,7 +414,6 @@ fn mosaic_brush_layers(m : Mark, k : Double) -> Array[pixels::VectorPath] {
   let gy0 = clampi((by0 / cell.to_double()).floor().to_int(), 0, max_gy)
   let gx1 = clampi(((bx1 + cell.to_double() - 1.0) / cell.to_double()).ceil().to_int(), 0, max_gx)
   let gy1 = clampi(((by1 + cell.to_double() - 1.0) / cell.to_double()).ceil().to_int(), 0, max_gy)
-  let by_color : Map[Int, StringBuilder] = Map::new()
   let half = cell.to_double() / 2.0
   let gw = gx1 - gx0
   let gh = gy1 - gy0
@@ -451,6 +446,17 @@ fn mosaic_brush_layers(m : Mark, k : Double) -> Array[pixels::VectorPath] {
       }
     }
   }
+  (gx0, gy0, gx1, gy1, hit)
+}
+
+fn mosaic_brush_layers(m : Mark, k : Double) -> Array[pixels::VectorPath] {
+  if m.pts.length() == 0 {
+    return []
+  }
+  let cell = dmax(2.0, (mosaic_pt(m.size) * k).round()).to_int()
+  let (gx0, gy0, gx1, gy1, hit) = brush_cells(m, k, cell)
+  let gw = gx1 - gx0
+  let by_color : Map[Int, StringBuilder] = Map::new()
   for gy in gy0..<gy1 {
     let mut run_color = -1
     let mut run_x = 0
@@ -559,50 +565,71 @@ fn blur_grid(m : Mark, k : Double) -> Option[BlurGrid] {
   let key = "mem:blur/\{frozen_key.untracked()}/\{cell}/\{sample}"
   if !blur_images.contains(key) {
     let t0 = ps_now_ms()
-    let px = Array::make(gw * gh * 4, (0x00 as Byte))
-    for j in 0..<gh {
-      for i in 0..<gw {
-        let c = cell_mean(i, j, cell, sample)
-        let at = (j * gw + i) * 4
-        px[at] = ((c >> 16) & 0xFF).to_byte()
-        px[at + 1] = ((c >> 8) & 0xFF).to_byte()
-        px[at + 2] = (c & 0xFF).to_byte()
-        px[at + 3] = (0xff as Byte)
-      }
-    }
-    ui::add_image(key, shown_bytes(gw, gh, bytes_from_arr(px)))
+    ui::add_image(key, blur_picture(gw, gh, cell, sample))
     blur_images[key] = true
     log("blur picture \{gw}x\{gh} in \{num(ps_now_ms() - t0)} ms")
   }
   Some(BlurGrid::{ key, r, cell, gw, gh })
 }
 
-fn cell_mean(gx : Int, gy : Int, cell : Int, sample : Int) -> Int {
+fn blur_picture(gw : Int, gh : Int, cell : Int, sample : Int) -> Bytes {
+  let px = Bytes::new(gw * gh * 4)
   let off = (sample - cell) / 2
+  let grid = mean_grid_of(cell, sample)
+  for j in 0..<gh {
+    for i in 0..<gw {
+      let c = match grid {
+        Some(g) => {
+          let at = j * g.gw + i
+          let v = g.means[at]
+          if v >= 0 {
+            v
+          } else {
+            let m = mean_color(i * cell - off, j * cell - off, sample)
+            g.means[at] = m
+            m
+          }
+        }
+        None => mean_color(i * cell - off, j * cell - off, sample)
+      }
+      let at = (j * gw + i) * 4
+      px[at] = ((c >> 16) & 0xFF).to_byte()
+      px[at + 1] = ((c >> 8) & 0xFF).to_byte()
+      px[at + 2] = (c & 0xFF).to_byte()
+      px[at + 3] = (0xff as Byte)
+    }
+  }
+  shown_bytes(gw, gh, px)
+}
+
+fn mean_grid_of(cell : Int, sample : Int) -> Option[MeanGrid] {
   let key = frozen_key.untracked()
+  if key == "" {
+    return None
+  }
   let gw = (mon.v.w + cell - 1) / cell + 1
   let gh = (mon.v.h + cell - 1) / cell + 1
-  if gx < 0 || gy < 0 || gx >= gw || gy >= gh || key == "" {
-    return mean_color(gx * cell - off, gy * cell - off, sample)
-  }
-  let mut found : Option[MeanGrid] = None
   for mg in mean_grids {
     if mg.key == key && mg.cell == cell && mg.sample == sample && mg.gw == gw && mg.gh == gh {
-      found = Some(mg)
-      break
+      return Some(mg)
     }
   }
-  let g = match found {
-    Some(g) => g
-    None => {
-      let g = MeanGrid::{ key, cell, sample, gw, gh, means: Array::make(gw * gh, -1) }
-      if mean_grids.length() >= 3 {
-        let _ = ui::array_remove_at(mean_grids, 0)
-      }
-      mean_grids.push(g)
-      g
-    }
+  let g = MeanGrid::{ key, cell, sample, gw, gh, means: Array::make(gw * gh, -1) }
+  if mean_grids.length() >= 3 {
+    let _ = ui::array_remove_at(mean_grids, 0)
   }
+  mean_grids.push(g)
+  Some(g)
+}
+
+fn cell_mean(gx : Int, gy : Int, cell : Int, sample : Int) -> Int {
+  let off = (sample - cell) / 2
+  let gw = (mon.v.w + cell - 1) / cell + 1
+  let gh = (mon.v.h + cell - 1) / cell + 1
+  if gx < 0 || gy < 0 || gx >= gw || gy >= gh || frozen_key.untracked() == "" {
+    return mean_color(gx * cell - off, gy * cell - off, sample)
+  }
+  guard mean_grid_of(cell, sample) is Some(g) else { return mean_color(gx * cell - off, gy * cell - off, sample) }
   let i = gy * gw + gx
   let v = g.means[i]
   if v >= 0 {
@@ -700,9 +727,24 @@ fn mark_hit(m : Mark, x : Double, y : Double, k : Double, inside : Bool) -> Bool
       let (x1, y1) = m.pts[m.pts.length() - 1]
       let rx = dmax((x1 - x0).abs() / 2.0, 0.5)
       let ry = dmax((y1 - y0).abs() / 2.0, 0.5)
-      let dx = (x - (x0 + x1) / 2.0) / rx
-      let dy = (y - (y0 + y1) / 2.0) / ry
-      (inside && dx * dx + dy * dy <= 1.0) || ((dx * dx + dy * dy).sqrt() - 1.0).abs() * dmin(rx, ry) <= reach
+      let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+      let dx = (x - cx) / rx
+      let dy = (y - cy) / ry
+      if inside && dx * dx + dy * dy <= 1.0 {
+        return true
+      }
+      // (the distance to the drawn ellipse, not |r - 1| * min(rx, ry): on a flat oval that let presses far past its
+      // ends take it)
+      let mut prev = (cx + rx, cy)
+      for i in 1..=64 {
+        let a = i.to_double() * 3.141592653589793 / 32.0
+        let p = (cx + rx * dmath::cos(a), cy + ry * dmath::sin(a))
+        if to_segment(x, y, prev, p) <= reach {
+          return true
+        }
+        prev = p
+      }
+      false
     }
     Mosaic | Blur => {
       let (x0, y0) = m.pts[0]
@@ -771,6 +813,16 @@ test "mark hit" {
   assert_false(mark_hit(oval, 50.0, 25.0, 1.0, false))
   let moved = moved_by(line, 10.0, 5.0)
   assert_true(moved.pts[1].0 == 110.0 && moved.pts[1].1 == 5.0)
+}
+
+test "oval hit: a flat ellipse does not grab presses past its ends" {
+  let m = Mark::{ id: 1, tool: Oval, pts: [(0.0, 0.0), (200.0, 20.0)], color: 0L, size: 1, n: 0, words: "" }
+  assert_false(mark_hit(m, 230.0, 10.0, 1.0, false))
+  assert_false(mark_hit(m, 230.0, 10.0, 1.0, true))
+  assert_true(mark_hit(m, 200.0, 10.0, 1.0, false))
+  assert_true(mark_hit(m, 100.0, 25.0, 1.0, false))
+  assert_true(mark_hit(m, 100.0, 10.0, 1.0, true))
+  assert_false(mark_hit(m, 100.0, 10.0, 1.0, false))
 }
 
 let selected : signals::Signal[Option[Int]] = signals::signal_by(None, same=fn(a, b) {

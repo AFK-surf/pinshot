@@ -3,7 +3,6 @@
 
 NSWindow *mb_app_window_of(int wid);
 void mb_app_window_clear(int wid);
-void mb_app_window_round(int wid, double radius);
 void ps_post(NSDictionary *event);
 moonbit_bytes_t ps_data(NSData *data);
 moonbit_bytes_t ps_string(NSString *string);

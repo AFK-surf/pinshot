@@ -26,3 +26,101 @@ test "settings: general page shows tray toggle and sidebar quit button" {
 
   settings.set(saved)
 }
+
+test "settings: the tray's Check for updates opens the settings on About" {
+  assert_eq(settings_tabs[tray_menu_tab("check-update")], "关于")
+  assert_eq(tray_menu_tab("settings"), -1)
+  assert_eq(tray_menu_tab("capture"), -1)
+}
+
+test "settings: About's version row holds still while updates are checked" {
+  let saved = settings.untracked()
+  let kind = install_kind.v
+  install_kind.v = 0
+  settings.set(default_settings())
+  settings_tab.set(4)
+  for en in [false, true] {
+    english.set(en)
+    let t = ui::Tester::tree(settings_window, w=680.0, h=450.0, platform=0, unnamed_press_held=false)
+    t.frame(ms=500.0)
+    let states = [
+      Update::Unasked, Update::Checking, Update::Latest, Update::Failed("下载更新失败"), Update::Unasked,
+      Update::Checking, Update::Installing,
+    ]
+    let mut first : Option[(Double, Double)] = None
+    for st in states {
+      update.set(st)
+      t.frame(ms=600.0)
+      let (_, ly, _, _) = match t.rect_of(tr("版本")) {
+        Some(b) => b
+        None => panic("no version row")
+      }
+      let words = signals::untracked(update_button_words)
+      let at = fn(o : Option[(Double, Double)]) {
+        match o {
+          Some((x, _)) => x
+          None => -1.0
+        }
+      }
+      let bx = dmax(at(t.find(words)), at(t.find_last(words)))
+      let now = (ly, bx)
+      match first {
+        None => first = Some(now)
+        Some((ly, bx)) =>
+          if (now.0 - ly).abs() > 0.5 || (now.1 - bx).abs() > 0.5 {
+            panic("english \{en}: version row moved to y \{now.0} (was \{ly}), button words centred at \{now.1} (was \{bx}) as '\{words}'")
+          }
+      }
+    }
+    t.dispose()
+  }
+  update.set(Update::Unasked)
+  english.set(false)
+  install_kind.v = kind
+  settings.set(saved)
+}
+
+test "settings: every page shows all its words, notes wrapping, in either language" {
+  let saved = settings.untracked()
+  settings.set(Settings::{ ..default_settings(), capture_keep: false })
+  let fails : Array[String] = []
+  for platform in [0, 3] {
+    for en in [false, true] {
+      english.set(en)
+      for tab in 0..<settings_tabs.length() {
+        settings_tab.set(tab)
+        let t = ui::Tester::tree(settings_window, w=680.0, h=1600.0, platform=platform, unnamed_press_held=false)
+        t.frame(ms=600.0)
+        let mut chars = 0
+        for w in t.words() {
+          let (s, x, _, ww, _, a) = w
+          if a > 0.01 && (x < -0.5 || x + ww > 680.5) {
+            fails.push("platform \{platform} english \{en} page \{tab}: '\{s}' laid from \{x} to \{x + ww}")
+          }
+          if a > 0.01 {
+            for c in str_chars(s) {
+              if c != ' ' {
+                chars += 1
+              }
+            }
+          }
+        }
+        let shown = t.glyphs_shown().length()
+        if shown != chars {
+          fails.push("platform \{platform} english \{en} page \{tab}: \{chars - shown} of \{chars} letters cut off")
+        }
+        let over = t.words_over_faults()
+        if over.length() > 0 {
+          fails.push("platform \{platform} english \{en} page \{tab}: \{over[0]}")
+        }
+        t.dispose()
+      }
+    }
+  }
+  english.set(false)
+  settings_tab.set(0)
+  settings.set(saved)
+  if fails.length() > 0 {
+    panic("\{fails.length()} pages not shown whole: \{fails.join(" || ")}")
+  }
+}

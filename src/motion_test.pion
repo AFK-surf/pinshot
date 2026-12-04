@@ -1,0 +1,166 @@
+fn thumb_fit(thumb : view::View, items : Array[view::View]) -> (Bool, Int) {
+  let tree = thumb.tree
+  let lit = match tree.drawn_of(thumb.id()) {
+    Some(d) => d.ground != 0L && d.alpha > 0.99
+    None => false
+  }
+  let (ox, oy, _, _) = thumb.laid_window_now()
+  let g = tree.ground_drawn_of(thumb.id())
+  let (gx, gy, gw, gh) = (ox + g.dx, oy + g.dy, g.dw, g.dh)
+  let mut at = -1
+  for i, v in items {
+    let (x, y, w, h) = v.laid_window_now()
+    if w > 0.5 && (x - gx).abs() < 0.5 && (y - gy).abs() < 0.5 && (w - gw).abs() < 0.5 && (h - gh).abs() < 0.5 {
+      at = i
+    }
+  }
+  (lit, at)
+}
+
+test "motion: a sliding thumb whose item was hidden comes back on the next one at once, not gliding from where it was" {
+  let r = rng(101)
+  let key = signals::signal(0)
+  let hidden = signals::signal(-1)
+  let views : Map[Int, view::View] = Map::new()
+  let row_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root) {
+    let _ = root.box(fn(row) {
+      row_ref.v = Some(row)
+      let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(6.0)).padding(view::Live::Is((20.0, 20.0, 0.0, 0.0)))
+      sliding_thumb(row, fn() { key.get() }, views, 6.0, fn() { 0xFFFFFF3DL })
+      for i in 0..<4 {
+        let _ = row.box(fn(b) {
+          views[i] = b
+          let _ = b
+          .width(view::Live::Is(Some(28.0)))
+          .height(view::Live::Is(Some(28.0)))
+          .laid_nowhere(view::Live::By(fn() { hidden.get() == i }))
+        })
+      }
+    })
+  }, w=300.0, h=80.0)
+  t.frame(ms=16.0)
+  t.frame(ms=400.0)
+  let parts = fn() {
+    let ks = match row_ref.v {
+      Some(row) => row.kids()
+      None => []
+    }
+    let items : Array[view::View] = []
+    for i in 1..<ks.length() {
+      items.push(ks[i])
+    }
+    (ks[0], items)
+  }
+  for _ in 0..<60 {
+    let a = r.int(0, 3)
+    let b = (a + r.int(1, 3)) % 4
+    let mut c = r.int(0, 3)
+    while c == a || c == b {
+      c = r.int(0, 3)
+    }
+    hidden.set(-1)
+    key.set(a)
+    t.frame(ms=400.0)
+    t.frame(ms=400.0)
+    hidden.set(b)
+    t.frame(ms=16.0)
+    key.set(b)
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    let (th, items) = parts()
+    let (gone, _) = thumb_fit(th, items)
+    if gone {
+      panic("thumb still shown on hidden item \{b}")
+    }
+    if r.chance(2) {
+      hidden.set(-1)
+      t.frame(ms=16.0)
+    }
+    key.set(c)
+    t.frame(ms=16.0)
+    let (lit, at) = thumb_fit(th, items)
+    if lit && at != c {
+      panic("thumb glided in from a stale place: shown off item \{c} (on \{at}) the frame after the key left hidden item \{b}")
+    }
+    t.frame(ms=400.0)
+    let (lit2, at2) = thumb_fit(th, items)
+    if !lit2 || at2 != c {
+      panic("thumb not on item \{c} after settling (lit \{lit2}, on \{at2})")
+    }
+  }
+  t.dispose()
+}
+
+fn choice_segs(root : view::View) -> Array[(view::View, Array[view::View])] {
+  let out : Array[(view::View, Array[view::View])] = []
+  let stack = [root]
+  while stack.length() > 0 {
+    let v = match stack.pop() {
+      Some(v) => v
+      None => break
+    }
+    let ks = v.kids()
+    if ks.length() >= 3 {
+      let (_, _, tw, th) = ks[0].laid_window_now()
+      let mut ok = tw == 0.0 && th == 0.0
+      for i in 1..<ks.length() {
+        let (_, _, w, h) = ks[i].laid_window_now()
+        if w <= 0.5 || h != 28.0 {
+          ok = false
+        }
+      }
+      if ok {
+        let items : Array[view::View] = []
+        for i in 1..<ks.length() {
+          items.push(ks[i])
+        }
+        out.push((ks[0], items))
+      }
+    }
+    for k in ks {
+      stack.push(k)
+    }
+  }
+  out
+}
+
+test "motion: a settings page's choice pills show as its tab is opened" {
+  let r = rng(102)
+  let saved = settings.untracked()
+  settings.set(default_settings())
+  settings_tab.set(0)
+  english.set(false)
+  let root_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root) {
+    root_ref.v = Some(root)
+    settings_window(root)
+  }, w=680.0, h=450.0, platform=0, unnamed_press_held=false)
+  t.motion_unjudged(true)
+  t.frame(ms=16.0)
+  t.frame(ms=400.0)
+  let root = match root_ref.v {
+    Some(v) => v
+    None => panic("no settings root")
+  }
+  let mut seen = 0
+  for _ in 0..<16 {
+    settings_tab.set(r.int(0, settings_tabs.length() - 1))
+    t.frame(ms=16.0)
+    t.frame(ms=400.0)
+    for seg in choice_segs(root) {
+      let (th, items) = seg
+      let (lit, at) = thumb_fit(th, items)
+      seen += 1
+      if !lit || at < 0 {
+        panic("tab \{settings_tab.untracked()}: a choice's pill is missing (lit \{lit}, on \{at})")
+      }
+    }
+  }
+  if seen == 0 {
+    panic("no choice control found on any settings page")
+  }
+  t.dispose()
+  settings_tab.set(0)
+  settings.set(saved)
+}

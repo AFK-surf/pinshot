@@ -1,0 +1,92 @@
+fn gen_version(r : Rng) -> String {
+  let n = r.int(2, 4)
+  let sb = StringBuilder::new()
+  for i in 0..<n {
+    if i > 0 {
+      sb.write_char('.')
+    }
+    let part = match r.int(0, 9) {
+      0 => r.int(0, 999999999)
+      1 => 0
+      _ => r.int(0, 12)
+    }
+    let digits = part.to_string()
+    if r.percent(10) && digits.length() < 9 {
+      sb.write_char('0')
+    }
+    sb.write_string(digits)
+  }
+  sb.to_string()
+}
+
+fn padded_cmp(a : String, b : String) -> Int {
+  let x = a.split(".")
+  let y = b.split(".")
+  let n = if x.length() > y.length() { x.length() } else { y.length() }
+  for i in 0..<n {
+    let p = if i < x.length() { parse_int_or(x[i], -1) } else { 0 }
+    let q = if i < y.length() { parse_int_or(y[i], -1) } else { 0 }
+    if p < 0 || q < 0 {
+      fail("model could not read a part")
+    }
+    if p != q {
+      return if p > q { 1 } else { -1 }
+    }
+  }
+  0
+}
+
+test "prop: newer is the strict order of zero-padded version numbers" {
+  let r = rng(51)
+  let pool : Array[String] = ["1.0", "1.0.0", "1.0.0.0", "1.0.44", "1.0.45", "1.1", "01.0.044", app_version]
+  for _ in 0..<60 {
+    pool.push(gen_version(r))
+  }
+  for a in pool {
+    if !plain_version(a) {
+      fail("generated version not plain: \{a}")
+    }
+    if newer(a, a) {
+      fail("newer is not irreflexive at \{a}")
+    }
+    for b in pool {
+      let c = padded_cmp(a, b)
+      if newer(a, b) != (c > 0) {
+        fail("newer(\{a}, \{b}) disagrees with the padded comparison")
+      }
+      if newer(a, b) && newer(b, a) {
+        fail("newer not asymmetric: \{a} \{b}")
+      }
+      for d in pool {
+        if newer(a, b) && newer(b, d) && !newer(a, d) {
+          fail("newer not transitive: \{a} > \{b} > \{d}")
+        }
+      }
+    }
+  }
+}
+
+test "prop: a plain version or sha has no character that could shift the signed message" {
+  let r = rng(52)
+  let alphabet = "0123456789.abcdefABCDEF \n\t-+x"
+  for _ in 0..<20000 {
+    let sb = StringBuilder::new()
+    for _ in 0..<r.int(0, 70) {
+      sb.write_char(int_to_char(alphabet.code_unit_at(r.int(0, alphabet.length() - 1))))
+    }
+    let s = sb.to_string()
+    if plain_version(s) {
+      if str_contains(s, "\n") || padded_cmp(s, s) != 0 {
+        fail("plain version \{s}")
+      }
+      for p in version_parts(s) {
+        if p < 0 || p > 999999999 {
+          fail("version part out of range in \{s}")
+        }
+      }
+    }
+    if plain_sha(s) && (s.length() != 64 || str_contains(s, "\n")) {
+      fail("plain sha \{s}")
+    }
+  }
+}

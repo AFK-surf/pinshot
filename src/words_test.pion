@@ -1,0 +1,29 @@
+test "words: the text box is as wide as its longest line's characters, whatever their bytes" {
+  let pool = ["a", "W", "你", "好", "é", "🙂", "ｱ", "1", " ", "한"]
+  let r = rng(89)
+  for _ in 0..<1500 {
+    let size = r.double(8.0, 96.0)
+    let lines = r.int(1, 4)
+    let sb = StringBuilder::new()
+    let plain = StringBuilder::new()
+    for l in 0..<lines {
+      if l > 0 {
+        sb.write_char('\n')
+        plain.write_char('\n')
+      }
+      for _ in 0..<r.int(0, 40) {
+        sb.write_string(pool[r.int(0, pool.length() - 1)])
+        plain.write_char('a')
+      }
+    }
+    let w = words_box_w(sb.to_string(), size)
+    let want = words_box_w(plain.to_string(), size)
+    if (w - want).abs() > 1.0e-9 {
+      panic("'\{sb.to_string()}' at \{size} pt: \{w} wide, its ASCII twin \{want}")
+    }
+    if w < 120.0 {
+      panic("text box narrower than 120: \{w}")
+    }
+  }
+  assert_true(words_box_w("", 20.0) == 120.0)
+}

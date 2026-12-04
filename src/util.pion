@@ -38,16 +38,6 @@ fn dmax(a : Double, b : Double) -> Double {
   }
 }
 
-fn mix(a : Int64, b : Int64, k : Double) -> Int64 {
-  let k = clamp(k, 0.0, 1.0)
-  let ch = fn(c : Int64, s : Int) -> Double { ((c >> s) & 0xFFL).to_double() }
-  let one = fn(s : Int) -> Int64 {
-    let v = ch(a, s) + (ch(b, s) - ch(a, s)) * k
-    (v.round().to_int64() & 0xFFL) << s
-  }
-  one(24) | one(16) | one(8) | one(0)
-}
-
 #derive(Eq)
 struct Rect {
   x : Int
@@ -141,8 +131,7 @@ test "rect_between and within" {
   assert_true(Rect::{ x: 20, y: 5, w: 20, h: 10 }.within(10, 10).is_none())
 }
 
-test "mix and num" {
-  assert_eq(mix(0x000000FFL, 0xFFFFFFFFL, 0.5), 0x808080FFL)
+test "num" {
   assert_eq(num(1.0), "1")
   assert_eq(num(1.256), "1.26")
 }

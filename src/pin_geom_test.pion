@@ -1,0 +1,70 @@
+fn pin_sizing_case(r : Rng, edge : Int) -> (PinSizing, Int, Int) {
+  let pw = if r.chance(8) { r.pick([16, 17, 4000]) } else { r.int(16, 3000) }
+  let ph = if r.chance(8) { r.pick([16, 17, 4000]) } else { r.int(16, 3000) }
+  let zx = if r.chance(6) { r.pick([1, 8]).to_double() * (if r.chance(2) { 0.1 } else { 1.0 }) } else { r.double(0.1, 8.0) }
+  let zy = if r.chance(2) { zx } else { r.double(0.1, 8.0) }
+  let w = dmax(16.0, (pw.to_double() * zx).round())
+  let h = dmax(16.0, (ph.to_double() * zy).round())
+  let x = r.double(-3000.0, 3000.0).round()
+  let y = r.double(-3000.0, 3000.0).round()
+  (PinSizing::{ edge, x, y, w, h, zx, zy, px: x + w, py: y + h }, pw, ph)
+}
+
+test "pin_geom: corner sizing follows the diagonal smoothly, keeps proportions and the opposite corner" {
+  let r = rng(71)
+  let corners = [1 | 4, 2 | 4, 1 | 8, 2 | 8]
+  for n in 0..<3000 {
+    let edge = corners[n % 4]
+    let (s, pw, ph) = pin_sizing_case(r, edge)
+    let sgn_x = if (edge & 2) != 0 { 1.0 } else { -1.0 }
+    let sgn_y = if (edge & 8) != 0 { 1.0 } else { -1.0 }
+    let (dx, dy) = if n % 3 == 0 {
+      let t = r.double(-0.9, 3.0)
+      (sgn_x * t * s.w + r.double(-1.0, 1.0), -sgn_y * t * s.h + r.double(-1.0, 1.0))
+    } else {
+      (r.double(-2.0 * s.w, 3.0 * s.w), r.double(-2.0 * s.h, 3.0 * s.h))
+    }
+    let (zx, zy, nx, ny, nw, nh) = pin_sized(s, pw, ph, dx, dy, true)
+    if zx < 0.1 || zx > 8.0 || zy < 0.1 || zy > 8.0 || nw < 16.0 || nh < 16.0 {
+      panic("pin sized out of bounds: z=(\{zx}, \{zy}) size=\{nw}x\{nh}")
+    }
+    if zx > 0.1 && zx < 8.0 && zy > 0.1 && zy < 8.0 && (zx / s.zx - zy / s.zy).abs() > 1e-9 {
+      panic("corner sizing lost the proportions: \{zx / s.zx} vs \{zy / s.zy}")
+    }
+    let ax = if (edge & 1) != 0 { nx + nw - (s.x + s.w) } else { nx - s.x }
+    let ay = if (edge & 4) != 0 { ny + nh - (s.y + s.h) } else { ny - s.y }
+    if ax.abs() > 1e-6 || ay.abs() > 1e-6 {
+      panic("opposite corner moved: (\{ax}, \{ay}) edge=\{edge}")
+    }
+    for _ in 0..<2 {
+      let ex = r.double(-1.0, 1.0)
+      let ey = r.double(-1.0, 1.0)
+      let (_, _, _, _, nw2, nh2) = pin_sized(s, pw, ph, dx + ex, dy + ey, true)
+      if (nw2 - nw).abs() > 3.0 || (nh2 - nh).abs() > 3.0 {
+        panic("corner sizing jumped \{nw}x\{nh} -> \{nw2}x\{nh2} for a pointer move of (\{ex}, \{ey}) at (\{dx}, \{dy}), pin \{s.w}x\{s.h}")
+      }
+    }
+  }
+}
+
+test "pin_geom: edge sizing and Shift sizing keep the opposite side and zoom within 0.1..8" {
+  let r = rng(72)
+  let edges = [1, 2, 4, 8, 1 | 4, 2 | 4, 1 | 8, 2 | 8]
+  for n in 0..<2000 {
+    let edge = edges[n % 8]
+    let (s, pw, ph) = pin_sizing_case(r, edge)
+    let dx = r.double(-3.0 * s.w, 3.0 * s.w)
+    let dy = r.double(-3.0 * s.h, 3.0 * s.h)
+    let keep = r.chance(2)
+    let (zx, zy, nx, ny, nw, nh) = pin_sized(s, pw, ph, dx, dy, keep)
+    if zx < 0.1 || zx > 8.0 || zy < 0.1 || zy > 8.0 || nw < 16.0 || nh < 16.0 {
+      panic("pin sized out of bounds: z=(\{zx}, \{zy}) size=\{nw}x\{nh}")
+    }
+    if (edge & 1) != 0 && (nx + nw - (s.x + s.w)).abs() > 1e-6 { panic("left sizing moved the right side") }
+    if (edge & 2) != 0 && (nx - s.x).abs() > 1e-6 { panic("right sizing moved the left side") }
+    if (edge & 4) != 0 && (ny + nh - (s.y + s.h)).abs() > 1e-6 { panic("top sizing moved the bottom side") }
+    if (edge & 8) != 0 && (ny - s.y).abs() > 1e-6 { panic("bottom sizing moved the top side") }
+    if !keep && (edge & 3) == 0 && zx != s.zx { panic("Shift sizing by a horizontal edge changed the width") }
+    if !keep && (edge & 12) == 0 && zy != s.zy { panic("Shift sizing by a vertical edge changed the height") }
+  }
+}

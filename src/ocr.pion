@@ -264,7 +264,9 @@ fn ocr_hit_word(words : Array[OcrWord], u : Double, v : Double, px_w : Double, p
     if u >= w.x - pad_x && u <= w.x + w.w + pad_x && v >= w.y - pad_y && v <= w.y + w.h + pad_y {
       let cx = w.x + w.w * 0.5
       let cy = w.y + w.h * 0.5
-      let d = (u - cx) * (u - cx) + (v - cy) * (v - cy)
+      let on = u >= w.x && u <= w.x + w.w && v >= w.y && v <= w.y + w.h
+      // (a word under the press wins over one it only reaches in the padding, however near that one's centre)
+      let d = (u - cx) * (u - cx) + (v - cy) * (v - cy) + (if on { 0.0 } else { 4.0 })
       if d < best_d {
         best_d = d
         best = i
@@ -441,10 +443,10 @@ fn pin_retry_ocr(p : Pin) -> Unit {
 
 fn pin_exit_ocr(p : Pin) -> Unit {
   p.ocr_selecting.v = false
-  p.tr_wanted.set(false)
   if p.tr.untracked() is TrWorking || p.tr_wanted.untracked() {
     pin_tr_clear(p)
   }
+  p.tr_wanted.set(false)
   signals::start_batch()
   p.tr_on.set(false)
   p.ocr_on.set(false)
@@ -1081,6 +1083,13 @@ test "ocr box parsing, joining and hit-testing" {
   assert_true(l0.0 == 0 && l0.1 == 2)
   let l4 = ocr_line_range(ws, 4)
   assert_true(l4.0 == 3 && l4.1 == 4)
+}
+
+test "ocr hit: a press on the end of a word picks it, not the narrow word touching it" {
+  let ws = ocr_parse_boxes("0\t0\t0.10\t0.10\t0.20\t0.02\tPinShot\n0\t0\t0.30\t0.10\t0.02\t0.02\t截\n")
+  assert_eq(ocr_hit_word(ws, 0.297, 0.11, 1000.0, 1000.0), 0)
+  assert_eq(ocr_hit_word(ws, 0.303, 0.11, 1000.0, 1000.0), 1)
+  assert_eq(ocr_hit_word(ws, 0.323, 0.11, 1000.0, 1000.0), 1)
 }
 
 fn tr_shown(p : Pin) -> Bool {

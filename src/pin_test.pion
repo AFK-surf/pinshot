@@ -13,3 +13,125 @@ test "pin: bytes_eq matches identical images and rejects differing lengths or by
     panic("expected differing length to fail")
   }
 }
+
+fn rand_png_like(r : Rng, n : Int, head : Array[Byte]) -> Array[Byte] {
+  let out : Array[Byte] = []
+  for i in 0..<n {
+    out.push(if i < head.length() { head[i] } else { r.int(0, 255).to_byte() })
+  }
+  out
+}
+
+test "pin: the same picture pinned again finds the open pin, any other picture does not" {
+  let r = rng(51)
+  let saved : Array[(String, Pin)] = []
+  for k in pins.keys() {
+    match pins.get(k) {
+      Some(p) => saved.push((k, p))
+      None => ()
+    }
+  }
+  pins.clear()
+  let head : Array[Byte] = [0x89 as Byte, 0x50 as Byte, 0x4E as Byte, 0x47 as Byte, 0x0D as Byte, 0x0A as Byte, 0x1A as Byte, 0x0A as Byte]
+  for round in 0..<40 {
+    pins.clear()
+    let kept : Array[Array[Byte]] = []
+    let n_pins = r.int(0, 6)
+    let len = r.int(8, 600)
+    for i in 0..<n_pins {
+      let a = rand_png_like(r, if r.chance(2) { len } else { r.int(8, 600) }, head)
+      kept.push(a)
+      let p = new_pin(bytes_from_arr(a), 10, 10)
+      pins["test:\{round}:\{i}"] = p
+    }
+    for q in 0..<60 {
+      let (want, query) = if kept.length() > 0 && r.chance(2) {
+        let a = kept[r.int(0, kept.length() - 1)]
+        let b : Array[Byte] = []
+        for x in a {
+          b.push(x)
+        }
+        match r.int(0, 3) {
+          0 => (true, b)
+          1 => {
+            let at = if r.chance(3) { b.length() - 1 } else { r.int(0, b.length() - 1) }
+            b[at] = ((b[at].to_int() + r.int(1, 255)) % 256).to_byte()
+            (false, b)
+          }
+          2 => {
+            let _ = b.pop()
+            (false, b)
+          }
+          _ => {
+            b.push(r.int(0, 255).to_byte())
+            (false, b)
+          }
+        }
+      } else {
+        (false, rand_png_like(r, if r.chance(2) { len } else { r.int(0, 600) }, head))
+      }
+      let mut same = false
+      for a in kept {
+        if a == query {
+          same = true
+        }
+      }
+      let got = find_pin_by_png(bytes_from_arr(query))
+      if got.is_some() != same {
+        panic("round \{round} query \{q}: found \{got.is_some()} for a picture \{if same { "already pinned" } else { "not pinned" }} (meant \{want}), \{query.length()} bytes, \{kept.length()} pins")
+      }
+      match got {
+        Some(p) => if !bytes_eq(p.png, bytes_from_arr(query)) { panic("round \{round}: found a pin with another picture") }
+        None => ()
+      }
+    }
+    if kept.length() > 0 {
+      let before_n = pin_n.v
+      let before = pins.length()
+      open_pin(bytes_from_arr(kept[r.int(0, kept.length() - 1)]), 0, 0, 10, 10)
+      if pin_n.v != before_n || pins.length() != before {
+        panic("round \{round}: pinning an open picture again made a new pin (\{before} -> \{pins.length()}, pin_n \{before_n} -> \{pin_n.v})")
+      }
+    }
+  }
+  for k in pins.keys() {
+    match pins.get(k) {
+      Some(p) => ui::forget_image(p.key_first)
+      None => ()
+    }
+  }
+  pins.clear()
+  for kp in saved {
+    pins[kp.0] = kp.1
+  }
+}
+
+test "pin: bmp_rgba refuses a BMP whose header points outside it or whose size overflows" {
+  let head = fn(w : Int, h : Int, bpp : Int, off : Int) -> Bytes {
+    let b : Array[Byte] = Array::make(64, (0x7F as Byte))
+    let put = fn(at : Int, v : Int) {
+      for k in 0..<4 {
+        b[at + k] = ((v >> (8 * k)) & 0xFF).to_byte()
+      }
+    }
+    b[0] = (66 as Byte)
+    b[1] = (77 as Byte)
+    put(10, off)
+    put(14, 40)
+    put(18, w)
+    put(22, h)
+    put(26, 1)
+    b[28] = bpp.to_byte()
+    b[29] = (0 as Byte)
+    put(30, 0)
+    bytes_from_arr(b)
+  }
+  assert_true(bmp_rgba(head(0x40000000, 1, 24, 54)).is_none())
+  assert_true(bmp_rgba(head(1, 1, 24, -52)).is_none())
+  assert_true(bmp_rgba(head(1, 1, 24, 0x7FFFFFF0)).is_none())
+  assert_true(bmp_rgba(head(2, 2, 24, 54)).is_none())
+  match bmp_rgba(head(1, 1, 24, 54)) {
+    Some((w, h, px)) => assert_true(w == 1 && h == 1 && px.length() == 4)
+    None => assert_true(false)
+  }
+}
