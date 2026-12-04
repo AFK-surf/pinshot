@@ -319,8 +319,8 @@ fn rec_trim_dur_ms() -> Int {
 fn rec_trim_viewport_size() -> (Double, Double) {
   let k = if rec_scale.v > 0.0 { rec_scale.v } else { 1.0 }
   let wk = rec_work.v
-  let max_w = if wk.w > 0 { dmin(560.0, dmax(520.0, wk.w.to_double() / k - 120.0)) } else { 560.0 }
-  let max_h = if wk.h > 0 { dmin(308.0, dmax(180.0, wk.h.to_double() / k - 340.0)) } else { 308.0 }
+  let max_w = if wk.w > 0 { clamp(wk.w.to_double() / k * 0.52, 660.0, 760.0) } else { 760.0 }
+  let max_h = if wk.h > 0 { clamp(dmin(wk.h.to_double() / k * 0.46, wk.h.to_double() / k - 300.0), 220.0, 428.0) } else { 428.0 }
   let sw = if rec_part.v.w > 0 { rec_part.v.w.to_double() } else { 16.0 }
   let sh = if rec_part.v.h > 0 { rec_part.v.h.to_double() } else { 9.0 }
   let asp = sw / sh
@@ -330,7 +330,7 @@ fn rec_trim_viewport_size() -> (Double, Double) {
     h = max_h
     w = h * asp
   }
-  (dmax(520.0, w.round()), dmax(180.0, h.round()))
+  (dmax(660.0, w.round()), dmax(220.0, h.round()))
 }
 
 fn rec_trim_clear_media() -> Unit {
@@ -1401,9 +1401,9 @@ fn rec_told(
       (rec_shrink_cancel.v)()
       rec_shrink_cancel.v = fn() {  }
       let (vp_w, vp_h) = rec_trim_viewport_size()
-      let stage_w = dmax(520.0, vp_w)
+      let stage_w = dmax(660.0, vp_w)
       let card_w = stage_w + 20.0
-      let card_h = vp_h + 250.0
+      let card_h = vp_h + 197.0
       let k = if rec_scale.v > 0.0 { rec_scale.v } else { 1.0 }
       let win_w = ((card_w + rec_pad_l + rec_pad_r) * k).ceil().to_int()
       let win_h = ((card_h + rec_pad_t + rec_pad_b) * k).ceil().to_int()
@@ -1816,11 +1816,11 @@ fn rec_tab_item(
     hig_focus(b)
     let _ = b
     .row(view::Live::Is(true))
-    .height(view::Live::Is(Some(28.0)))
+    .height(view::Live::Is(Some(26.0)))
     .gap(view::Live::Is(4.0))
-    .padding(view::Live::Is((9.0, 0.0, 9.0, 0.0)))
+    .padding(view::Live::Is((8.5, 0.0, 8.5, 0.0)))
     .shrink(view::Live::Is(0.0))
-    .radius(view::Live::Is(7.0))
+    .radius(view::Live::Is(6.5))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
     .presses(view::Live::Is(true))
@@ -1941,12 +1941,14 @@ fn rec_opt_group(
 ) -> Unit {
   let _ = parent.box(fn(r) {
     let _ = r.row(view::Live::Is(true)).gap(view::Live::Is(6.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).shrink(view::Live::Is(0.0))
-    let _ = r.box(fn(t) {
-      let _ = t
-      .shrink(view::Live::Is(0.0))
-      .words(view::Live::By(fn() { tr(label_key) }), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 15.0, wrap: false })
-      .ink(view::Live::Is(0x959CACFFL))
-    })
+    if label_key != "" {
+      let _ = r.box(fn(t) {
+        let _ = t
+        .shrink(view::Live::Is(0.0))
+        .words(view::Live::By(fn() { tr(label_key) }), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 15.0, wrap: false })
+        .ink(view::Live::Is(0x959CACFFL))
+      })
+    }
     let _ = r.box(fn(opts) {
       let _ = opts
       .row(view::Live::Is(true))
@@ -2472,13 +2474,14 @@ fn rec_window(root : view::View) -> Unit {
 
         shell.show(fn() { rec_phase.get() >= 4 }, fn(ed) {
           enter_reveal(ed, ms=150.0, dy=6.0, from_scale=0.975)
-          let (vp_w, vp_h) = rec_trim_viewport_size()
-          let stage_w = dmax(520.0, vp_w)
-          let track_w = stage_w - 48.0
+          let (init_w, init_h) = rec_trim_viewport_size()
+          let stage_w : signals::Signal[Double] = signals::signal(dmax(660.0, init_w))
+          let stage_h : signals::Signal[Double] = signals::signal(init_h)
           let handle_w = 10.0
-          let film_w = dmax(40.0, track_w - handle_w * 2.0)
+          let track_w_fn = fn() { stage_w.get() - 46.0 }
+          let film_w_fn = fn() { dmax(40.0, track_w_fn() - handle_w * 2.0) }
           let _ = ed
-          .width(view::Live::Is(Some(stage_w + 20.0)))
+          .width(view::Live::By(fn() { Some(stage_w.get() + 20.0) }))
           .shrink(view::Live::Is(0.0))
           .padding(view::Live::Is((10.0, 10.0, 10.0, 10.0)))
           .gap(view::Live::Is(8.0))
@@ -2487,8 +2490,8 @@ fn rec_window(root : view::View) -> Unit {
           let _ = ed.box(fn(hdr) {
             let _ = hdr
             .row(view::Live::Is(true))
-            .width(view::Live::Is(Some(stage_w)))
-            .height(view::Live::Is(Some(28.0)))
+            .width(view::Live::By(fn() { Some(stage_w.get()) }))
+            .height(view::Live::Is(Some(26.0)))
             .gap(view::Live::Is(6.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .shrink(view::Live::Is(0.0))
@@ -2570,7 +2573,7 @@ fn rec_window(root : view::View) -> Unit {
             let _ = hdr.box(fn(sp) {
               let _ = sp
               .grow(view::Live::Is(1.0))
-              .height(view::Live::Is(Some(28.0)))
+              .height(view::Live::Is(Some(26.0)))
               .presses(view::Live::Is(true))
               .on_drag(fn(d) {
                 if d.kind == view::DragIs::Down && rec_wid.v != 0 {
@@ -2578,6 +2581,24 @@ fn rec_window(root : view::View) -> Unit {
                   ps_move_window(rec_wid.v)
                 }
               }, whole=true)
+            })
+
+            let _ = hdr.box(fn(dim_tx) {
+              let _ = dim_tx
+              .shrink(view::Live::Is(0.0))
+              .words(
+                view::Live::By(fn() {
+                  let fmt = rec_exp_fmt.get()
+                  let (ow, oh) = rec_out_dims(rec_active_scale(fmt))
+                  if fmt == 2 {
+                    "\{ow}×\{oh} · \{rec_exp_gif_fps.get()} fps"
+                  } else {
+                    "\{ow}×\{oh}"
+                  }
+                }),
+                look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 500, line: 14.0, wrap: false },
+              )
+              .ink(view::Live::Is(0x7F8796FFL))
             })
 
             let _ = hdr.box(fn(cb) {
@@ -2591,12 +2612,12 @@ fn rec_window(root : view::View) -> Unit {
               )
               let _ = cb
               .row(view::Live::Is(true))
-              .min_width(view::Live::Is(Some(28.0)))
-              .height(view::Live::Is(Some(28.0)))
+              .min_width(view::Live::Is(Some(26.0)))
+              .height(view::Live::Is(Some(26.0)))
               .gap(view::Live::Is(4.0))
               .padding(view::Live::By(fn() { if rec_confirm_discard.get() { (9.0, 0.0, 10.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }))
               .shrink(view::Live::Is(0.0))
-              .radius(view::Live::Is(14.0))
+              .radius(view::Live::Is(13.0))
               .lines_up(view::Live::Is(Some(view::Along::Middle)))
               .lies_along(view::Live::Is(view::Lies::Middle))
               .presses(view::Live::Is(true))
@@ -2640,8 +2661,8 @@ fn rec_window(root : view::View) -> Unit {
             let live = fn() { !rec_busy.get() }
             let hov = smooth_hover(stage, live=live, ms=120.0)
             let _ = stage
-            .width(view::Live::Is(Some(stage_w)))
-            .height(view::Live::Is(Some(vp_h)))
+            .width(view::Live::By(fn() { Some(stage_w.get()) }))
+            .height(view::Live::By(fn() { Some(stage_h.get()) }))
             .shrink(view::Live::Is(0.0))
             .radius(view::Live::Is(11.0))
             .clips(view::Live::Is(true))
@@ -2662,10 +2683,10 @@ fn rec_window(root : view::View) -> Unit {
               let sw = if rec_part.v.w > 0 { rec_part.v.w.to_double() } else { 16.0 }
               let sh = if rec_part.v.h > 0 { rec_part.v.h.to_double() } else { 9.0 }
               let asp = sw / sh
-              let (fw, fh) = if stage_w / vp_h > asp {
-                (vp_h * asp, vp_h)
-              } else {
-                (stage_w, stage_w / asp)
+              let fit_dims = fn() -> (Double, Double) {
+                let cw = stage_w.get()
+                let ch = stage_h.get()
+                if cw / ch > asp { (ch * asp, ch) } else { (cw, cw / asp) }
               }
               let _ = pic_wrap
               .over(view::Live::Is(true))
@@ -2674,8 +2695,8 @@ fn rec_window(root : view::View) -> Unit {
               .presses(view::Live::Is(false))
               let _ = pic_wrap.box(fn(pic) {
                 let _ = pic
-                .width(view::Live::Is(Some(fw)))
-                .height(view::Live::Is(Some(fh)))
+                .width(view::Live::By(fn() { Some(fit_dims().0) }))
+                .height(view::Live::By(fn() { Some(fit_dims().1) }))
                 .presses(view::Live::Is(false))
                 .image(view::Live::By(fn() {
                   let fk = rec_trim_frame_key.get()
@@ -2763,8 +2784,8 @@ fn rec_window(root : view::View) -> Unit {
           let _ = ed.box(fn(tl_row) {
             let _ = tl_row
             .row(view::Live::Is(true))
-            .width(view::Live::Is(Some(stage_w)))
-            .height(view::Live::Is(Some(48.0)))
+            .width(view::Live::By(fn() { Some(stage_w.get()) }))
+            .height(view::Live::Is(Some(44.0)))
             .gap(view::Live::Is(8.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .shrink(view::Live::Is(0.0))
@@ -2776,8 +2797,8 @@ fn rec_window(root : view::View) -> Unit {
               hig_focus(pb)
               rec_tip_follow(pb, fn() { if rec_trim_playing.get() { "暂停" } else { "播放" } }, keys=fn() { "Space" }, live=live)
               let _ = pb
-              .width(view::Live::Is(Some(40.0)))
-              .height(view::Live::Is(Some(40.0)))
+              .width(view::Live::Is(Some(38.0)))
+              .height(view::Live::Is(Some(38.0)))
               .shrink(view::Live::Is(0.0))
               .radius(view::Live::Is(9.0))
               .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -2817,11 +2838,11 @@ fn rec_window(root : view::View) -> Unit {
               }
               let in_px_fn = fn() -> Double {
                 let (s, _) = rec_trim_bounds()
-                clamp(s.to_double() / total_d(), 0.0, 1.0) * film_w
+                clamp(s.to_double() / total_d(), 0.0, 1.0) * film_w_fn()
               }
               let out_px_fn = fn() -> Double {
                 let (_, e) = rec_trim_bounds()
-                clamp(e.to_double() / total_d(), 0.0, 1.0) * film_w
+                clamp(e.to_double() / total_d(), 0.0, 1.0) * film_w_fn()
               }
               let play_px_of = fn(v : view::View) -> Double {
                 let at = if rec_player_ready.get() {
@@ -2829,7 +2850,7 @@ fn rec_window(root : view::View) -> Unit {
                 } else {
                   rec_trim_at.get().to_double()
                 }
-                clamp(at / total_d(), 0.0, 1.0) * film_w
+                clamp(at / total_d(), 0.0, 1.0) * film_w_fn()
               }
               let ms_from_x = fn(x : Double, w : Double) -> Int {
                 let fw = dmax(1.0, w - handle_w * 2.0)
@@ -2890,8 +2911,8 @@ fn rec_window(root : view::View) -> Unit {
                 }
               }
               let _ = track
-              .width(view::Live::Is(Some(track_w)))
-              .height(view::Live::Is(Some(48.0)))
+              .width(view::Live::By(fn() { Some(track_w_fn()) }))
+              .height(view::Live::Is(Some(44.0)))
               .shrink(view::Live::Is(0.0))
               .presses(view::Live::Is(true))
               .cursor(view::Live::By(fn() {
@@ -2909,7 +2930,7 @@ fn rec_window(root : view::View) -> Unit {
                 if rec_phase.untracked() == 5 {
                   return
                 }
-                let w = if d.w > 1.0 { d.w } else { track_w }
+                let w = if d.w > 1.0 { d.w } else { stage_w.untracked() - 46.0 }
                 let fw = dmax(1.0, w - handle_w * 2.0)
                 match d.kind {
                   view::DragIs::Down => {
@@ -2979,7 +3000,7 @@ fn rec_window(root : view::View) -> Unit {
 
               let _ = track.box(fn(film_box) {
                 let _ = film_box
-                .over_at(view::Live::Is((Some(handle_w), Some(4.0), Some(handle_w), Some(4.0))))
+                .over_at(view::Live::Is((Some(handle_w), Some(3.0), Some(handle_w), Some(3.0))))
                 .radius(view::Live::Is(8.0))
                 .clips(view::Live::Is(true))
                 .ground(view::Live::Is(0x0E1016FFL))
@@ -3016,7 +3037,7 @@ fn rec_window(root : view::View) -> Unit {
 
               let _ = track.box(fn(rail_t) {
                 let _ = rail_t
-                .over_at(view::Live::By(fn() { (Some(handle_w + in_px_fn()), Some(4.0), None, None) }))
+                .over_at(view::Live::By(fn() { (Some(handle_w + in_px_fn()), Some(3.0), None, None) }))
                 .width(view::Live::By(fn() { Some(dmax(0.0, out_px_fn() - in_px_fn())) }))
                 .height(view::Live::Is(Some(2.0)))
                 .ground(view::Live::By(fn() { if rec_trim_drag.get() == 4 { 0xFCD34DFFL } else { 0xF5B82EFFL } }))
@@ -3025,7 +3046,7 @@ fn rec_window(root : view::View) -> Unit {
 
               let _ = track.box(fn(rail_b) {
                 let _ = rail_b
-                .over_at(view::Live::By(fn() { (Some(handle_w + in_px_fn()), None, None, Some(4.0)) }))
+                .over_at(view::Live::By(fn() { (Some(handle_w + in_px_fn()), None, None, Some(3.0)) }))
                 .width(view::Live::By(fn() { Some(dmax(0.0, out_px_fn() - in_px_fn())) }))
                 .height(view::Live::Is(Some(2.0)))
                 .ground(view::Live::By(fn() { if rec_trim_drag.get() == 4 { 0xFCD34DFFL } else { 0xF5B82EFFL } }))
@@ -3034,7 +3055,7 @@ fn rec_window(root : view::View) -> Unit {
 
               let _ = track.box(fn(hl) {
                 let _ = hl
-                .over_at(view::Live::By(fn() { (Some(in_px_fn()), Some(4.0), None, Some(4.0)) }))
+                .over_at(view::Live::By(fn() { (Some(in_px_fn()), Some(3.0), None, Some(3.0)) }))
                 .width(view::Live::Is(Some(handle_w)))
                 .corners(view::Live::Is(Some((8.0, 0.0, 0.0, 8.0))))
                 .ground(view::Live::By(fn() { if rec_trim_drag.get() == 1 || rec_trim_drag.get() == 4 { 0xFCD34DFFL } else { 0xF5B82EFFL } }))
@@ -3052,7 +3073,7 @@ fn rec_window(root : view::View) -> Unit {
 
               let _ = track.box(fn(hr) {
                 let _ = hr
-                .over_at(view::Live::By(fn() { (Some(handle_w + out_px_fn()), Some(4.0), None, Some(4.0)) }))
+                .over_at(view::Live::By(fn() { (Some(handle_w + out_px_fn()), Some(3.0), None, Some(3.0)) }))
                 .width(view::Live::Is(Some(handle_w)))
                 .corners(view::Live::Is(Some((0.0, 8.0, 8.0, 0.0))))
                 .ground(view::Live::By(fn() { if rec_trim_drag.get() == 2 || rec_trim_drag.get() == 4 { 0xFCD34DFFL } else { 0xF5B82EFFL } }))
@@ -3090,7 +3111,7 @@ fn rec_window(root : view::View) -> Unit {
                   } else {
                     (handle_w + (in_px_fn() + out_px_fn()) * 0.5, 96.0)
                   }
-                  let bx = clamp(cx - bw * 0.5, 0.0, dmax(0.0, track_w - bw))
+                  let bx = clamp(cx - bw * 0.5, 0.0, dmax(0.0, track_w_fn() - bw))
                   (Some(bx), Some(-22.0), None, None)
                 }))
                 .height(view::Live::Is(Some(20.0)))
@@ -3122,294 +3143,244 @@ fn rec_window(root : view::View) -> Unit {
             })
           })
 
-          let _ = ed.box(fn(ln1) { let _ = ln1.width(view::Live::Is(Some(stage_w))).height(view::Live::Is(Some(1.0))).ground(view::Live::Is(0xFFFFFF18L)) })
+          let _ = ed.box(fn(ln1) { let _ = ln1.width(view::Live::By(fn() { Some(stage_w.get()) })).height(view::Live::Is(Some(1.0))).ground(view::Live::Is(0xFFFFFF18L)) })
 
-          let _ = ed.box(fn(exp_ctrl) {
-            let _ = exp_ctrl
-            .width(view::Live::Is(Some(stage_w)))
+          let _ = ed.box(fn(ctrl_row) {
+            let _ = ctrl_row
+            .row(view::Live::Is(true))
+            .width(view::Live::By(fn() { Some(stage_w.get()) }))
+            .height(view::Live::Is(Some(32.0)))
             .gap(view::Live::Is(6.0))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .shrink(view::Live::Is(0.0))
 
-            let _ = exp_ctrl.box(fn(r1) {
-              let _ = r1
+            let _ = ctrl_row.box(fn(tabs) {
+              let _ = tabs
               .row(view::Live::Is(true))
-              .width(view::Live::Is(Some(stage_w)))
-              .height(view::Live::Is(Some(34.0)))
-              .gap(view::Live::Is(8.0))
+              .gap(view::Live::Is(2.0))
+              .padding(view::Live::Is((2.5, 2.5, 2.5, 2.5)))
+              .radius(view::Live::Is(8.5))
+              .ground(view::Live::Is(0xFFFFFF12L))
+              .edge(view::Live::Is((1.0, 0xFFFFFF18L)))
               .lines_up(view::Live::Is(Some(view::Along::Middle)))
               .shrink(view::Live::Is(0.0))
-
-              let _ = r1.box(fn(tabs) {
-                let _ = tabs
-                .row(view::Live::Is(true))
-                .gap(view::Live::Is(2.0))
-                .padding(view::Live::Is((2.5, 2.5, 2.5, 2.5)))
-                .radius(view::Live::Is(8.5))
-                .ground(view::Live::Is(0xFFFFFF12L))
-                .edge(view::Live::Is((1.0, 0xFFFFFF18L)))
-                .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                .shrink(view::Live::Is(0.0))
-                let fmt_views : Map[Int, view::View] = Map::new()
-                sliding_thumb(
-                  tabs,
-                  fn() { rec_exp_fmt.get() },
-                  fmt_views,
-                  6.5,
-                  fn() { 0xF2F3F6FFL },
-                  extra_watch=fn() {
-                    rec_exports_ver.get() +
-                    (if rec_has_av1.get() { 1000 } else { 0 }) +
-                    (if english.get() { 10000 } else { 0 })
-                  },
-                )
+              let fmt_views : Map[Int, view::View] = Map::new()
+              sliding_thumb(
+                tabs,
+                fn() { rec_exp_fmt.get() },
+                fmt_views,
+                6.5,
+                fn() { 0xF2F3F6FFL },
+                extra_watch=fn() {
+                  rec_exports_ver.get() +
+                  (if rec_has_av1.get() { 1000 } else { 0 }) +
+                  (if english.get() { 10000 } else { 0 })
+                },
+              )
+              rec_tab_item(
+                tabs,
+                0,
+                fmt_views,
+                fn() { "H.265" },
+                fn() { rec_exp_fmt.get() == 0 },
+                fn() { rec_exp_fmt.set(0) },
+                done_dot=fn() { rec_has_exported_fmt(0) },
+              )
+              rec_tab_item(
+                tabs,
+                1,
+                fmt_views,
+                fn() { "H.264" },
+                fn() { rec_exp_fmt.get() == 1 },
+                fn() { rec_exp_fmt.set(1) },
+                done_dot=fn() { rec_has_exported_fmt(1) },
+              )
+              tabs.show(fn() { rec_has_av1.get() }, fn(av1_slot) {
+                let _ = av1_slot.row(view::Live::Is(true)).shrink(view::Live::Is(0.0))
                 rec_tab_item(
-                  tabs,
+                  av1_slot,
+                  3,
+                  fmt_views,
+                  fn() { "AV1" },
+                  fn() { rec_exp_fmt.get() == 3 },
+                  fn() { rec_exp_fmt.set(3) },
+                  done_dot=fn() { rec_has_exported_fmt(3) },
+                )
+              }, at_once=true)
+              rec_tab_item(
+                tabs,
+                2,
+                fmt_views,
+                fn() { "GIF" },
+                fn() { rec_exp_fmt.get() == 2 },
+                fn() { rec_exp_fmt.set(2) },
+                done_dot=fn() { rec_has_exported_fmt(2) },
+              )
+            })
+
+            let _ = ctrl_row.box(fn(sp) {
+              let _ = sp
+              .grow(view::Live::Is(1.0))
+              .height(view::Live::Is(Some(32.0)))
+              .presses(view::Live::Is(true))
+              .on_drag(fn(d) {
+                if d.kind == view::DragIs::Down && rec_wid.v != 0 {
+                  rec_disarm_discard()
+                  ps_move_window(rec_wid.v)
+                }
+              }, whole=true)
+            })
+
+            ctrl_row.show(fn() { rec_exp_fmt.get() != 2 }, fn(qwrap) {
+              enter_reveal(qwrap, ms=120.0, dy=0.0, from_scale=0.985)
+              let _ = qwrap.shrink(view::Live::Is(0.0))
+              rec_opt_group(qwrap, "", fn() { rec_exp_qual.get() }, fn(opts, views) {
+                rec_inline_opt(
+                  opts,
                   0,
-                  fmt_views,
-                  fn() { "H.265" },
-                  fn() { rec_exp_fmt.get() == 0 },
-                  fn() { rec_exp_fmt.set(0) },
-                  done_dot=fn() { rec_has_exported_fmt(0) },
+                  views,
+                  fn() { tr("原画") },
+                  fn() { rec_exp_qual.get() == 0 },
+                  fn() { rec_exp_qual.set(0) },
+                  done_dot=fn() { rec_has_exported_combo(rec_exp_fmt.get(), 0, rec_exp_scale.get(), rec_exp_gif_fps.get()) },
                 )
-                rec_tab_item(
-                  tabs,
+                rec_inline_opt(
+                  opts,
                   1,
-                  fmt_views,
-                  fn() { "H.264" },
-                  fn() { rec_exp_fmt.get() == 1 },
-                  fn() { rec_exp_fmt.set(1) },
-                  done_dot=fn() { rec_has_exported_fmt(1) },
+                  views,
+                  fn() { tr("高") },
+                  fn() { rec_exp_qual.get() == 1 },
+                  fn() { rec_exp_qual.set(1) },
+                  done_dot=fn() { rec_has_exported_combo(rec_exp_fmt.get(), 1, rec_exp_scale.get(), rec_exp_gif_fps.get()) },
                 )
-                tabs.show(fn() { rec_has_av1.get() }, fn(av1_slot) {
-                  let _ = av1_slot.row(view::Live::Is(true)).shrink(view::Live::Is(0.0))
-                  rec_tab_item(
-                    av1_slot,
-                    3,
-                    fmt_views,
-                    fn() { "AV1" },
-                    fn() { rec_exp_fmt.get() == 3 },
-                    fn() { rec_exp_fmt.set(3) },
-                    done_dot=fn() { rec_has_exported_fmt(3) },
-                  )
-                }, at_once=true)
-                rec_tab_item(
-                  tabs,
+                rec_inline_opt(
+                  opts,
                   2,
-                  fmt_views,
-                  fn() { "GIF" },
-                  fn() { rec_exp_fmt.get() == 2 },
-                  fn() { rec_exp_fmt.set(2) },
-                  done_dot=fn() { rec_has_exported_fmt(2) },
+                  views,
+                  fn() { tr("标准") },
+                  fn() { rec_exp_qual.get() == 2 },
+                  fn() { rec_exp_qual.set(2) },
+                  done_dot=fn() { rec_has_exported_combo(rec_exp_fmt.get(), 2, rec_exp_scale.get(), rec_exp_gif_fps.get()) },
+                )
+                rec_inline_opt(
+                  opts,
+                  3,
+                  views,
+                  fn() { tr("小体积") },
+                  fn() { rec_exp_qual.get() == 3 },
+                  fn() { rec_exp_qual.set(3) },
+                  done_dot=fn() { rec_has_exported_combo(rec_exp_fmt.get(), 3, rec_exp_scale.get(), rec_exp_gif_fps.get()) },
                 )
               })
+            }, at_once=true)
 
-              let _ = r1.box(fn(sp) {
-                let _ = sp
-                .grow(view::Live::Is(1.0))
-                .height(view::Live::Is(Some(34.0)))
-                .presses(view::Live::Is(true))
-                .on_drag(fn(d) {
-                  if d.kind == view::DragIs::Down && rec_wid.v != 0 {
-                    rec_disarm_discard()
-                    ps_move_window(rec_wid.v)
-                  }
-                }, whole=true)
-              })
-
-              r1.show(fn() { rec_exp_fmt.get() != 2 }, fn(swrap) {
-                enter_reveal(swrap, ms=120.0, dy=0.0, from_scale=0.985)
-                let _ = swrap.shrink(view::Live::Is(0.0))
-                rec_opt_group(swrap, "尺寸", fn() { rec_exp_scale.get() }, fn(opts, views) {
-                  rec_inline_opt(
-                    opts,
-                    0,
-                    views,
-                    fn() { "100%" },
-                    fn() { rec_exp_scale.get() == 0 },
-                    fn() { rec_exp_scale.set(0) },
-                    done_dot=fn() { rec_has_exported_combo(rec_exp_fmt.get(), rec_exp_qual.get(), 0, rec_exp_gif_fps.get()) },
-                  )
-                  rec_inline_opt(
-                    opts,
-                    75,
-                    views,
-                    fn() { "75%" },
-                    fn() { rec_exp_scale.get() == 75 },
-                    fn() { rec_exp_scale.set(75) },
-                    done_dot=fn() { rec_has_exported_combo(rec_exp_fmt.get(), rec_exp_qual.get(), 75, rec_exp_gif_fps.get()) },
-                  )
-                  rec_inline_opt(
-                    opts,
-                    50,
-                    views,
-                    fn() { "50%" },
-                    fn() { rec_exp_scale.get() == 50 },
-                    fn() { rec_exp_scale.set(50) },
-                    done_dot=fn() { rec_has_exported_combo(rec_exp_fmt.get(), rec_exp_qual.get(), 50, rec_exp_gif_fps.get()) },
-                  )
-                })
-              }, at_once=true)
-
-              r1.show(fn() { rec_exp_fmt.get() == 2 }, fn(gswrap) {
-                enter_reveal(gswrap, ms=120.0, dy=0.0, from_scale=0.985)
-                let _ = gswrap.shrink(view::Live::Is(0.0))
-                rec_opt_group(gswrap, "尺寸", fn() { rec_exp_gif_scale.get() }, fn(opts, views) {
-                  rec_inline_opt(
-                    opts,
-                    1080,
-                    views,
-                    fn() { "1080px" },
-                    fn() { rec_exp_gif_scale.get() == 1080 },
-                    fn() { rec_exp_gif_scale.set(1080) },
-                    done_dot=fn() { rec_has_exported_combo(2, 0, 1080, rec_exp_gif_fps.get()) },
-                  )
-                  rec_inline_opt(
-                    opts,
-                    720,
-                    views,
-                    fn() { "720px" },
-                    fn() { rec_exp_gif_scale.get() == 720 },
-                    fn() { rec_exp_gif_scale.set(720) },
-                    done_dot=fn() { rec_has_exported_combo(2, 0, 720, rec_exp_gif_fps.get()) },
-                  )
-                  rec_inline_opt(
-                    opts,
-                    0,
-                    views,
-                    fn() { tr("原尺寸") },
-                    fn() { rec_exp_gif_scale.get() == 0 },
-                    fn() { rec_exp_gif_scale.set(0) },
-                    done_dot=fn() { rec_has_exported_combo(2, 0, 0, rec_exp_gif_fps.get()) },
-                  )
-                })
-              }, at_once=true)
-            })
-
-            let _ = exp_ctrl.box(fn(r2) {
-              let _ = r2
-              .row(view::Live::Is(true))
-              .width(view::Live::Is(Some(stage_w)))
-              .height(view::Live::Is(Some(30.0)))
-              .gap(view::Live::Is(8.0))
-              .lines_up(view::Live::Is(Some(view::Along::Middle)))
-              .shrink(view::Live::Is(0.0))
-
-              r2.show(fn() { rec_exp_fmt.get() != 2 }, fn(qwrap) {
-                enter_reveal(qwrap, ms=120.0, dy=0.0, from_scale=0.985)
-                let _ = qwrap.shrink(view::Live::Is(0.0))
-                rec_opt_group(qwrap, "画质", fn() { rec_exp_qual.get() }, fn(opts, views) {
-                  rec_inline_opt(
-                    opts,
-                    0,
-                    views,
-                    fn() { tr("原画") },
-                    fn() { rec_exp_qual.get() == 0 },
-                    fn() { rec_exp_qual.set(0) },
-                    done_dot=fn() { rec_has_exported_combo(rec_exp_fmt.get(), 0, rec_exp_scale.get(), rec_exp_gif_fps.get()) },
-                  )
-                  rec_inline_opt(
-                    opts,
-                    1,
-                    views,
-                    fn() { tr("高") },
-                    fn() { rec_exp_qual.get() == 1 },
-                    fn() { rec_exp_qual.set(1) },
-                    done_dot=fn() { rec_has_exported_combo(rec_exp_fmt.get(), 1, rec_exp_scale.get(), rec_exp_gif_fps.get()) },
-                  )
-                  rec_inline_opt(
-                    opts,
-                    2,
-                    views,
-                    fn() { tr("标准") },
-                    fn() { rec_exp_qual.get() == 2 },
-                    fn() { rec_exp_qual.set(2) },
-                    done_dot=fn() { rec_has_exported_combo(rec_exp_fmt.get(), 2, rec_exp_scale.get(), rec_exp_gif_fps.get()) },
-                  )
-                  rec_inline_opt(
-                    opts,
-                    3,
-                    views,
-                    fn() { tr("小体积") },
-                    fn() { rec_exp_qual.get() == 3 },
-                    fn() { rec_exp_qual.set(3) },
-                    done_dot=fn() { rec_has_exported_combo(rec_exp_fmt.get(), 3, rec_exp_scale.get(), rec_exp_gif_fps.get()) },
-                  )
-                })
-              }, at_once=true)
-
-              r2.show(fn() { rec_exp_fmt.get() == 2 }, fn(fwrap) {
-                enter_reveal(fwrap, ms=120.0, dy=0.0, from_scale=0.985)
-                let _ = fwrap.shrink(view::Live::Is(0.0))
-                rec_opt_group(fwrap, "帧率", fn() { rec_exp_gif_fps.get() }, fn(opts, views) {
-                  rec_inline_opt(
-                    opts,
-                    10,
-                    views,
-                    fn() { "10 fps" },
-                    fn() { rec_exp_gif_fps.get() == 10 },
-                    fn() { rec_exp_gif_fps.set(10) },
-                    done_dot=fn() { rec_has_exported_combo(2, 0, rec_exp_gif_scale.get(), 10) },
-                  )
-                  rec_inline_opt(
-                    opts,
-                    15,
-                    views,
-                    fn() { "15 fps" },
-                    fn() { rec_exp_gif_fps.get() == 15 },
-                    fn() { rec_exp_gif_fps.set(15) },
-                    done_dot=fn() { rec_has_exported_combo(2, 0, rec_exp_gif_scale.get(), 15) },
-                  )
-                  rec_inline_opt(
-                    opts,
-                    20,
-                    views,
-                    fn() { "20 fps" },
-                    fn() { rec_exp_gif_fps.get() == 20 },
-                    fn() { rec_exp_gif_fps.set(20) },
-                    done_dot=fn() { rec_has_exported_combo(2, 0, rec_exp_gif_scale.get(), 20) },
-                  )
-                })
-              }, at_once=true)
-
-              let _ = r2.box(fn(sp) {
-                let _ = sp
-                .grow(view::Live::Is(1.0))
-                .height(view::Live::Is(Some(30.0)))
-                .presses(view::Live::Is(true))
-                .on_drag(fn(d) {
-                  if d.kind == view::DragIs::Down && rec_wid.v != 0 {
-                    rec_disarm_discard()
-                    ps_move_window(rec_wid.v)
-                  }
-                }, whole=true)
-              })
-
-              let _ = r2.box(fn(dim_tx) {
-                let _ = dim_tx
-                .shrink(view::Live::Is(0.0))
-                .words(
-                  view::Live::By(fn() {
-                    let fmt = rec_exp_fmt.get()
-                    let (ow, oh) = rec_out_dims(rec_active_scale(fmt))
-                    if fmt == 2 {
-                      "\{ow}×\{oh} · \{rec_exp_gif_fps.get()} fps"
-                    } else {
-                      "\{ow}×\{oh}"
-                    }
-                  }),
-                  look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 500, line: 14.0, wrap: false },
+            ctrl_row.show(fn() { rec_exp_fmt.get() == 2 }, fn(fwrap) {
+              enter_reveal(fwrap, ms=120.0, dy=0.0, from_scale=0.985)
+              let _ = fwrap.shrink(view::Live::Is(0.0))
+              rec_opt_group(fwrap, "", fn() { rec_exp_gif_fps.get() }, fn(opts, views) {
+                rec_inline_opt(
+                  opts,
+                  10,
+                  views,
+                  fn() { "10 fps" },
+                  fn() { rec_exp_gif_fps.get() == 10 },
+                  fn() { rec_exp_gif_fps.set(10) },
+                  done_dot=fn() { rec_has_exported_combo(2, 0, rec_exp_gif_scale.get(), 10) },
                 )
-                .ink(view::Live::Is(0x7F8796FFL))
+                rec_inline_opt(
+                  opts,
+                  15,
+                  views,
+                  fn() { "15 fps" },
+                  fn() { rec_exp_gif_fps.get() == 15 },
+                  fn() { rec_exp_gif_fps.set(15) },
+                  done_dot=fn() { rec_has_exported_combo(2, 0, rec_exp_gif_scale.get(), 15) },
+                )
+                rec_inline_opt(
+                  opts,
+                  20,
+                  views,
+                  fn() { "20 fps" },
+                  fn() { rec_exp_gif_fps.get() == 20 },
+                  fn() { rec_exp_gif_fps.set(20) },
+                  done_dot=fn() { rec_has_exported_combo(2, 0, rec_exp_gif_scale.get(), 20) },
+                )
               })
-            })
+            }, at_once=true)
+
+            ctrl_row.show(fn() { rec_exp_fmt.get() != 2 }, fn(swrap) {
+              enter_reveal(swrap, ms=120.0, dy=0.0, from_scale=0.985)
+              let _ = swrap.shrink(view::Live::Is(0.0))
+              rec_opt_group(swrap, "", fn() { rec_exp_scale.get() }, fn(opts, views) {
+                rec_inline_opt(
+                  opts,
+                  0,
+                  views,
+                  fn() { "100%" },
+                  fn() { rec_exp_scale.get() == 0 },
+                  fn() { rec_exp_scale.set(0) },
+                  done_dot=fn() { rec_has_exported_combo(rec_exp_fmt.get(), rec_exp_qual.get(), 0, rec_exp_gif_fps.get()) },
+                )
+                rec_inline_opt(
+                  opts,
+                  75,
+                  views,
+                  fn() { "75%" },
+                  fn() { rec_exp_scale.get() == 75 },
+                  fn() { rec_exp_scale.set(75) },
+                  done_dot=fn() { rec_has_exported_combo(rec_exp_fmt.get(), rec_exp_qual.get(), 75, rec_exp_gif_fps.get()) },
+                )
+                rec_inline_opt(
+                  opts,
+                  50,
+                  views,
+                  fn() { "50%" },
+                  fn() { rec_exp_scale.get() == 50 },
+                  fn() { rec_exp_scale.set(50) },
+                  done_dot=fn() { rec_has_exported_combo(rec_exp_fmt.get(), rec_exp_qual.get(), 50, rec_exp_gif_fps.get()) },
+                )
+              })
+            }, at_once=true)
+
+            ctrl_row.show(fn() { rec_exp_fmt.get() == 2 }, fn(gswrap) {
+              enter_reveal(gswrap, ms=120.0, dy=0.0, from_scale=0.985)
+              let _ = gswrap.shrink(view::Live::Is(0.0))
+              rec_opt_group(gswrap, "", fn() { rec_exp_gif_scale.get() }, fn(opts, views) {
+                rec_inline_opt(
+                  opts,
+                  1080,
+                  views,
+                  fn() { "1080px" },
+                  fn() { rec_exp_gif_scale.get() == 1080 },
+                  fn() { rec_exp_gif_scale.set(1080) },
+                  done_dot=fn() { rec_has_exported_combo(2, 0, 1080, rec_exp_gif_fps.get()) },
+                )
+                rec_inline_opt(
+                  opts,
+                  720,
+                  views,
+                  fn() { "720px" },
+                  fn() { rec_exp_gif_scale.get() == 720 },
+                  fn() { rec_exp_gif_scale.set(720) },
+                  done_dot=fn() { rec_has_exported_combo(2, 0, 720, rec_exp_gif_fps.get()) },
+                )
+                rec_inline_opt(
+                  opts,
+                  0,
+                  views,
+                  fn() { tr("原尺寸") },
+                  fn() { rec_exp_gif_scale.get() == 0 },
+                  fn() { rec_exp_gif_scale.set(0) },
+                  done_dot=fn() { rec_has_exported_combo(2, 0, 0, rec_exp_gif_fps.get()) },
+                )
+              })
+            }, at_once=true)
           })
-
-          let _ = ed.box(fn(ln2) { let _ = ln2.width(view::Live::Is(Some(stage_w))).height(view::Live::Is(Some(1.0))).ground(view::Live::Is(0xFFFFFF1FL)) })
 
           let _ = ed.box(fn(foot) {
             let _ = foot
             .row(view::Live::Is(true))
-            .width(view::Live::Is(Some(stage_w)))
+            .width(view::Live::By(fn() { Some(stage_w.get()) }))
             .height(view::Live::Is(Some(34.0)))
             .gap(view::Live::Is(8.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -3712,6 +3683,126 @@ fn rec_window(root : view::View) -> Unit {
               })
             })
           })
+
+          let rsz_px : signals::Ref[Double] = signals::ref_new(0.0)
+          let rsz_py : signals::Ref[Double] = signals::ref_new(0.0)
+          let rsz_wx : signals::Ref[Double] = signals::ref_new(0.0)
+          let rsz_wy : signals::Ref[Double] = signals::ref_new(0.0)
+          let rsz_sw : signals::Ref[Double] = signals::ref_new(0.0)
+          let rsz_sh : signals::Ref[Double] = signals::ref_new(0.0)
+          let rsz_active : signals::Ref[Bool] = signals::ref_new(false)
+          let add_resize = fn(
+            mask : Int,
+            at : (Option[Double], Option[Double], Option[Double], Option[Double]),
+            w : Option[Double],
+            h : Option[Double],
+            show_grip : Bool,
+          ) {
+            let _ = ed.box(fn(hz) {
+              let hov = if show_grip { smooth_hover(hz, ms=120.0) } else { fn() { 0.0 } }
+              let _ = hz
+              .over_at(view::Live::Is(at))
+              .width(view::Live::Is(w))
+              .height(view::Live::Is(h))
+              .presses(view::Live::Is(true))
+              .cursor(view::Live::Is(Some(edge_cursor(mask))))
+              .on_drag(fn(d) {
+                if rec_wid.v == 0 {
+                  return
+                }
+                match d.kind {
+                  view::DragIs::Down => {
+                    let q = numbers_of(text_of(ps_pointer()))
+                    let r = numbers_of(text_of(ps_window_rect(rec_wid.v)))
+                    if q.length() >= 2 && r.length() >= 4 {
+                      rec_disarm_discard()
+                      rsz_px.v = q[0]
+                      rsz_py.v = q[1]
+                      rsz_wx.v = r[0]
+                      rsz_wy.v = r[1]
+                      rsz_sw.v = stage_w.untracked()
+                      rsz_sh.v = stage_h.untracked()
+                      rsz_active.v = true
+                    }
+                  }
+                  view::DragIs::Moved => {
+                    if !rsz_active.v {
+                      return
+                    }
+                    let q = numbers_of(text_of(ps_pointer()))
+                    if q.length() < 2 {
+                      return
+                    }
+                    let k = if rec_scale.v > 0.0 { rec_scale.v } else { 1.0 }
+                    let dx = (q[0] - rsz_px.v) / k
+                    let dy = (q[1] - rsz_py.v) / k
+                    let wk = rec_work.v
+                    let max_w = if wk.w > 0 { dmax(660.0, wk.w.to_double() / k - 40.0) } else { 1600.0 }
+                    let max_h = if wk.h > 0 { dmax(240.0, wk.h.to_double() / k - 220.0) } else { 1000.0 }
+                    let nw = if (mask & 1) != 0 {
+                      clamp(rsz_sw.v - dx, 660.0, max_w).round()
+                    } else if (mask & 2) != 0 {
+                      clamp(rsz_sw.v + dx, 660.0, max_w).round()
+                    } else {
+                      rsz_sw.v
+                    }
+                    let nh = if (mask & 4) != 0 {
+                      clamp(rsz_sh.v - dy, 180.0, max_h).round()
+                    } else if (mask & 8) != 0 {
+                      clamp(rsz_sh.v + dy, 180.0, max_h).round()
+                    } else {
+                      rsz_sh.v
+                    }
+                    let win_w = ((nw + 20.0 + rec_pad_l + rec_pad_r) * k).ceil().to_int()
+                    let win_h = ((nh + 197.0 + rec_pad_t + rec_pad_b) * k).ceil().to_int()
+                    let nx = if (mask & 1) != 0 {
+                      rsz_wx.v.round().to_int() + ((rsz_sw.v - nw) * k).round().to_int()
+                    } else {
+                      rsz_wx.v.round().to_int()
+                    }
+                    let ny = if (mask & 4) != 0 {
+                      rsz_wy.v.round().to_int() + ((rsz_sh.v - nh) * k).round().to_int()
+                    } else {
+                      rsz_wy.v.round().to_int()
+                    }
+                    signals::start_batch()
+                    stage_w.set(nw)
+                    stage_h.set(nh)
+                    signals::end_batch()
+                    rec_placed_size.v = (win_w, win_h)
+                    ps_place(rec_wid.v, nx, ny, win_w, win_h, 1, 0)
+                    ps_hit_inset(
+                      rec_wid.v,
+                      (rec_pad_l * k).round().to_int(),
+                      (rec_pad_t * k).round().to_int(),
+                      (rec_pad_r * k).round().to_int(),
+                      (rec_pad_b * k).round().to_int(),
+                    )
+                  }
+                  view::DragIs::Up | view::DragIs::Off => rsz_active.v = false
+                }
+              }, whole=true)
+              if show_grip {
+                let _ = hz.box(fn(g) {
+                  let _ = g
+                  .over_at(view::Live::Is((None, None, Some(3.0), Some(3.0))))
+                  .width(view::Live::Is(Some(5.0)))
+                  .height(view::Live::Is(Some(5.0)))
+                  .radius(view::Live::Is(1.5))
+                  .ground(view::Live::By(fn() { mix_rgba(0xFFFFFF24L, 0xFFFFFF70L, hov()) }))
+                  .presses(view::Live::Is(false))
+                })
+              }
+            })
+          }
+          add_resize(1, (Some(0.0), Some(10.0), None, Some(10.0)), Some(8.0), None, false)
+          add_resize(2, (None, Some(10.0), Some(0.0), Some(10.0)), Some(8.0), None, false)
+          add_resize(4, (Some(10.0), Some(0.0), Some(10.0), None), None, Some(8.0), false)
+          add_resize(8, (Some(10.0), None, Some(10.0), Some(0.0)), None, Some(8.0), false)
+          add_resize(5, (Some(0.0), Some(0.0), None, None), Some(10.0), Some(10.0), false)
+          add_resize(6, (None, Some(0.0), Some(0.0), None), Some(10.0), Some(10.0), false)
+          add_resize(9, (Some(0.0), None, None, Some(0.0)), Some(10.0), Some(10.0), false)
+          add_resize(10, (None, None, Some(0.0), Some(0.0)), Some(10.0), Some(10.0), true)
         }, at_once=true)
 
         let rec_moves = motion::moves_for(

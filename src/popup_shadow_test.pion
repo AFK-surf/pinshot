@@ -62,10 +62,13 @@ test "floating popups: rec_window (ready, recording + discard pill, export card)
     None => (960.0, 720.0)
   }
   let (vp_w, vp_h) = rec_trim_viewport_size()
-  let want_w = dmax(520.0, vp_w) + 20.0 + rec_pad_l + rec_pad_r
-  let want_h = vp_h + 250.0 + rec_pad_t + rec_pad_b
+  let want_w = dmax(660.0, vp_w) + 20.0 + rec_pad_l + rec_pad_r
+  let want_h = vp_h + 197.0 + rec_pad_t + rec_pad_b
   if (cw - want_w).abs() > 1.5 || (ch - want_h).abs() > 1.5 {
     panic("Unified export/trim window size mismatch: laid=\{cw}x\{ch} expected=\{want_w}x\{want_h}")
+  }
+  if cw <= ch {
+    panic("Unified export/trim window should be landscape, got \{cw}x\{ch}")
   }
   t.resize(cw, ch)
   t.frame(ms=16.0)
