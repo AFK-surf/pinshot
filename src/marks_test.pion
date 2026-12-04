@@ -1,0 +1,234 @@
+fn path_numbers(d : String) -> Array[Double] {
+  let out : Array[Double] = []
+  let sb = StringBuilder::new()
+  let flush = fn() {
+    let tok = sb.to_string()
+    if tok != "" {
+      out.push(parse_double_or(tok, 0.0))
+    }
+    sb.reset()
+  }
+  for c in str_chars(d) {
+    if (c >= '0' && c <= '9') || c == '.' || c == '-' {
+      sb.write_char(c)
+    } else {
+      flush()
+    }
+  }
+  flush()
+  out
+}
+
+fn test_mark(r : Rng, t : Tool) -> Mark {
+  let x0 = r.double(-100.0, 2000.0).round()
+  let y0 = r.double(-100.0, 1200.0).round()
+  let x1 = if r.chance(10) { x0 } else { r.double(-100.0, 2000.0).round() }
+  let y1 = if r.chance(10) { y0 } else { r.double(-100.0, 1200.0).round() }
+  Mark::{ id: r.int(1, 1000000), tool: t, pts: [(x0, y0), (x1, y1)], color: 0xD84A2FFFL, size: r.int(0, 2), n: 0, words: "" }
+}
+
+test "marks: a mosaic or blur is picked by its edge with any tool, anywhere in it only with the move tool" {
+  let r = rng(81)
+  for n in 0..<3000 {
+    let m = test_mark(r, if n % 2 == 0 { Mosaic } else { Blur })
+    let k = r.pick([1, 2, 3]).to_double() * 0.5 + 0.5
+    let reach = line_pt(m.size) * k / 2.0 + 5.0 * k
+    let (x0, y0) = m.pts[0]
+    let (x1, y1) = m.pts[1]
+    let (l, t, rr, b) = (dmin(x0, x1), dmin(y0, y1), dmax(x0, x1), dmax(y0, y1))
+    let side = r.int(0, 3)
+    let off = r.double(-0.99, 0.99) * reach
+    let (ex, ey) = match side {
+      0 => (l + off, r.double(t, b))
+      1 => (rr + off, r.double(t, b))
+      2 => (r.double(l, rr), t + off)
+      _ => (r.double(l, rr), b + off)
+    }
+    if !mark_hit(m, ex, ey, k, false) {
+      panic("mosaic edge not picked at (\{ex}, \{ey}) of \{l},\{t}-\{rr},\{b} reach \{reach}")
+    }
+    let ix = r.double(l, rr)
+    let iy = r.double(t, b)
+    if !mark_hit(m, ix, iy, k, true) {
+      panic("mosaic not picked inside with the move tool at (\{ix}, \{iy})")
+    }
+    if rr - l > 2.0 * reach + 2.0 && b - t > 2.0 * reach + 2.0 {
+      let cx = r.double(l + reach + 1.0, rr - reach - 1.0)
+      let cy = r.double(t + reach + 1.0, b - reach - 1.0)
+      if mark_hit(m, cx, cy, k, false) {
+        panic("mosaic inside picked without the move tool at (\{cx}, \{cy}): nothing could be drawn over it")
+      }
+    }
+    let fx = if r.chance(2) { l - reach - r.double(0.5, 300.0) } else { rr + reach + r.double(0.5, 300.0) }
+    if mark_hit(m, fx, r.double(t - 300.0, b + 300.0), k, r.chance(2)) {
+      panic("mosaic picked from outside its reach at x=\{fx}")
+    }
+  }
+}
+
+test "marks: a mark is picked as it is made, a pen stroke is not" {
+  let r = rng(82)
+  let tools = [Box, Oval, Arrow, Line, Pen, Mosaic, MosaicBrush, Blur, Focus, Number]
+  reset_marks()
+  for n in 0..<400 {
+    let t = tools[r.int(0, tools.length() - 1)]
+    if r.chance(3) {
+      selected.set(None)
+    }
+    let m = new_mark(t, [(r.double(0.0, 900.0), r.double(0.0, 600.0)), (r.double(0.0, 900.0), r.double(0.0, 600.0))])
+    add_mark(m)
+    let want : Option[Int] = if t == Pen { None } else { Some(m.id) }
+    if selected.untracked() != want {
+      panic("after adding a \{tool_glyph(t)} mark the selection is wrong (picked: \{selected.untracked().is_some()})")
+    }
+    if n % 50 == 49 {
+      reset_marks()
+    }
+  }
+  reset_marks()
+}
+
+test "marks: a line or pen stroke is one outline, a pen leaves out points it hardly moved past" {
+  let r = rng(83)
+  for n in 0..<1500 {
+    let k = r.pick([1, 2, 3]).to_double() * 0.5 + 0.5
+    let size = r.int(0, 2)
+    let pts : Array[(Double, Double)] = []
+    let mut x = r.double(0.0, 1000.0)
+    let mut y = r.double(0.0, 800.0)
+    pts.push((x, y))
+    for _ in 0..<r.int(0, 40) {
+      let step = r.int(0, 3)
+      if step == 1 {
+        x += r.double(-0.6, 0.6)
+        y += r.double(-0.6, 0.6)
+      } else if step >= 2 {
+        x += r.double(-30.0, 30.0)
+        y += r.double(-30.0, 30.0)
+      }
+      pts.push((x, y))
+    }
+    if pts.length() == 1 {
+      pts.push(pts[0])
+    }
+    let t = if n % 3 == 0 { Line } else { Pen }
+    let m = Mark::{ id: n + 1, tool: t, pts, color: 0x2F80EDFFL, size, n: 0, words: "" }
+    let layers = mark_layers(m, k)
+    if layers.length() != 1 {
+      panic("a \{tool_glyph(t)} stroke drawn as \{layers.length()} layers (a seam where they meet)")
+    }
+    if t == Pen {
+      let nums = path_numbers(layers[0].d)
+      if nums.length() < 2 || nums.length() % 2 != 0 {
+        panic("pen path not pairs of numbers: \{layers[0].d}")
+      }
+      let mut i = 2
+      while i < nums.length() {
+        let dx = nums[i] - nums[i - 2]
+        let dy = nums[i + 1] - nums[i - 1]
+        if dx * dx + dy * dy < 0.9 {
+          panic("pen path keeps a point it hardly moved past: \{layers[0].d}")
+        }
+        i += 2
+      }
+    }
+  }
+}
+
+test "marks: a blur mark cuts one picture of the whole screen, the same picture wherever it is dragged" {
+  let r = rng(84)
+  let saved_mon = mon.v
+  let saved_key = frozen_key.untracked()
+  mean_cache_clear()
+  frozen_key.set("test-blur")
+  mon.v = Rect::{ x: 0, y: 0, w: 320, h: 200 }
+  let kinds : Map[String, Bool] = Map::new()
+  for _ in 0..<120 {
+    let k = r.pick([2, 3]).to_double() * 0.5
+    let size = r.int(0, 2)
+    let x0 = r.double(-50.0, 300.0)
+    let y0 = r.double(-50.0, 190.0)
+    let m = Mark::{
+      id: 1,
+      tool: Blur,
+      pts: [(x0, y0), (x0 + r.double(-120.0, 120.0), y0 + r.double(-90.0, 90.0))],
+      color: 0L,
+      size,
+      n: 0,
+      words: "",
+    }
+    match blur_grid(m, k) {
+      Some(g0) => {
+        kinds["\{k}/\{size}"] = true
+        if g0.gw * g0.cell < mon.v.w || g0.gh * g0.cell < mon.v.h {
+          panic("blur picture \{g0.gw}x\{g0.gh} of \{g0.cell}px cells does not cover the screen")
+        }
+        for _ in 0..<6 {
+          let dm = moved_by(m, r.double(-40.0, 40.0), r.double(-40.0, 40.0))
+          match blur_grid(dm, k) {
+            Some(g) =>
+              if g.key != g0.key || g.gw != g0.gw || g.gh != g0.gh || g.cell != g0.cell {
+                panic("dragging a blur mark made another picture: \{g0.key} -> \{g.key}")
+              }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  if blur_images.length() > kinds.length() {
+    panic("\{blur_images.length()} blur pictures made for \{kinds.length()} cell sizes")
+  }
+  mean_cache_clear()
+  frozen_key.set(saved_key)
+  mon.v = saved_mon
+}
+
+test "marks: a mosaic brush covers the same squares as checking every square against every step" {
+  let r = rng(85)
+  let saved_mon = mon.v
+  mon.v = Rect::{ x: 0, y: 0, w: 1920, h: 1080 }
+  for _ in 0..<500 {
+    let k = r.pick([1, 2, 3]).to_double() * 0.5 + 0.5
+    let size = r.int(0, 2)
+    let pts : Array[(Double, Double)] = []
+    let mut x = r.double(-60.0, 1980.0)
+    let mut y = r.double(-60.0, 1140.0)
+    pts.push((x, y))
+    for _ in 0..<r.int(0, 25) {
+      x += r.double(-80.0, 80.0)
+      y += r.double(-80.0, 80.0)
+      pts.push((x, y))
+    }
+    let m = Mark::{ id: 1, tool: MosaicBrush, pts, color: 0L, size, n: 0, words: "" }
+    let cell = dmax(2.0, (mosaic_pt(size) * k).round()).to_int()
+    let rad = mosaic_brush_pt(size) * k / 2.0
+    let half = cell.to_double() / 2.0
+    let (gx0, gy0, gx1, gy1, hit) = brush_cells(m, k, cell)
+    let max_gx = (mon.v.w + cell - 1) / cell
+    let max_gy = (mon.v.h + cell - 1) / cell
+    for gy in clampi(gy0 - 3, 0, max_gy)..<clampi(gy1 + 3, 0, max_gy) {
+      for gx in clampi(gx0 - 3, 0, max_gx)..<clampi(gx1 + 3, 0, max_gx) {
+        let cx = (gx * cell).to_double() + half
+        let cy = (gy * cell).to_double() + half
+        let mut want = false
+        if pts.length() == 1 {
+          want = to_segment(cx, cy, pts[0], pts[0]) <= rad
+        } else {
+          for i in 1..<pts.length() {
+            if to_segment(cx, cy, pts[i - 1], pts[i]) <= rad {
+              want = true
+            }
+          }
+        }
+        let inside_box = gx >= gx0 && gx < gx1 && gy >= gy0 && gy < gy1
+        let got = inside_box && hit[(gy - gy0) * (gx1 - gx0) + (gx - gx0)]
+        if got != want {
+          panic("brush square (\{gx}, \{gy}) covered \{got}, by every step \{want}")
+        }
+      }
+    }
+  }
+  mon.v = saved_mon
+}

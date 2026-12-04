@@ -503,10 +503,10 @@ fn rec_clamp_y(y : Int, h : Int) -> Int {
   clampi(y, wk.y - (rec_pad_t * k).round().to_int(), wk.bottom() - h + (rec_pad_b * k).round().to_int())
 }
 
-fn rec_place_initial(pt_w : Double, pt_h : Double, focus : Bool) -> Unit {
+fn rec_initial_rect(pt_w : Double, pt_h : Double) -> (Int, Int, Int, Int) {
   let m = rec_mon.v
   let k = rec_scale.v
-  let (x, y, w, h) = match rec_from_bar.v {
+  match rec_from_bar.v {
     Some((bx, by, bw, bh)) => {
       let ww = ((bw + rec_pad_l + rec_pad_r) * k).ceil().to_int()
       let hh = ((bh + rec_pad_t + rec_pad_b) * k).ceil().to_int()
@@ -533,6 +533,10 @@ fn rec_place_initial(pt_w : Double, pt_h : Double, focus : Bool) -> Unit {
       (xx, yy, ww, hh)
     }
   }
+}
+
+fn rec_place_initial(pt_w : Double, pt_h : Double, focus : Bool) -> Unit {
+  let (x, y, w, h) = rec_initial_rect(pt_w, pt_h)
   rec_placed_size.v = (w, h)
   let do_focus = focus && ui::env("PINSHOT_TEST_CLOAKED") == ""
   ps_place(rec_wid.v, x, y, w, h, 1, if do_focus { 1 } else { 0 })

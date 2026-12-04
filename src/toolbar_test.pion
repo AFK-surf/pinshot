@@ -1,0 +1,267 @@
+test "toolbar: the style row shows colours for the picked mark's kind, also while it is dragged" {
+  let r = rng(91)
+  let kinds = [Box, Oval, Arrow, Line, Pen, Mosaic, MosaicBrush, Blur, Focus, Number, Words]
+  let saved_tool = tool.untracked()
+  for _ in 0..<600 {
+    let ms : Array[Mark] = []
+    let n = r.int(1, 8)
+    for i in 0..<n {
+      ms.push(Mark::{ id: 100 + i, tool: kinds[r.int(0, kinds.length() - 1)], pts: [(1.0, 2.0), (30.0, 40.0)], color: 0L, size: 1, n: 0, words: "" })
+    }
+    let at = r.int(0, n - 1)
+    let m = ms[at]
+    let want = !is_mosaic_tool(m.tool) && m.tool != Focus
+    tool.set(Move)
+    marks.set(ms)
+    draft.set(None)
+    selected.set(Some(m.id))
+    if style_has_color() != want {
+      panic("style row colours wrong for a picked \{tool_glyph(m.tool)} mark")
+    }
+    let rest : Array[Mark] = []
+    for i, x in ms {
+      if i != at {
+        rest.push(x)
+      }
+    }
+    marks.set(rest)
+    draft.set(Some(m))
+    if style_has_color() != want {
+      panic("style row colours wrong while a \{tool_glyph(m.tool)} mark is dragged")
+    }
+    let t = kinds[r.int(0, kinds.length() - 1)]
+    tool.set(t)
+    if style_has_color() != (!is_mosaic_tool(t) && t != Focus && t != Eraser) {
+      panic("style row colours wrong for the \{tool_glyph(t)} tool")
+    }
+  }
+  reset_marks()
+  tool.set(saved_tool)
+}
+
+fn main_bar_parts() -> Option[(view::View, Array[view::View])] {
+  match toolbar_main_view.v {
+    Some(bar) => {
+      for k in bar.kids() {
+        let ks = k.kids()
+        if ks.length() >= 8 {
+          let items : Array[view::View] = []
+          for i in 1..<ks.length() {
+            items.push(ks[i])
+          }
+          return Some((ks[0], items))
+        }
+      }
+    }
+    None => ()
+  }
+  None
+}
+
+fn sub_strip_parts(root : view::View) -> Option[(view::View, Array[view::View])] {
+  let mut best : Option[(view::View, Array[view::View])] = None
+  let mut best_x = 1.0e9
+  let stack = [root]
+  while stack.length() > 0 {
+    let v = match stack.pop() {
+      Some(v) => v
+      None => break
+    }
+    let ks = v.kids()
+    if ks.length() == 4 {
+      let (_, _, tw, th) = ks[0].laid_window_now()
+      let mut all = tw == 0.0 && th == 0.0
+      for i in 1..<4 {
+        let (_, _, w, h) = ks[i].laid_window_now()
+        if !((w == 28.0 || w == 0.0) && (h == 28.0 || h == 0.0)) {
+          all = false
+        }
+      }
+      let (x1, _, w1, _) = ks[1].laid_window_now()
+      if all && w1 == 28.0 && x1 < best_x {
+        best_x = x1
+        best = Some((ks[0], [ks[1], ks[2], ks[3]]))
+      }
+    }
+    for k in ks {
+      stack.push(k)
+    }
+  }
+  best
+}
+
+fn overlay_tester() -> ui::Tester {
+  mon.v = Rect::{ x: 0, y: 0, w: 3840, h: 2160 }
+  mon_work.v = Rect::{ x: 0, y: 0, w: 3840, h: 2160 }
+  mon_scale.set(2.0)
+  reset_marks()
+  tool.set(Move)
+  hand.set(Free)
+  sel.set(None)
+  let t = ui::Tester::tree(overlay_window, w=1920.0, h=1080.0, scale=2.0, transitions_only=false)
+  t.motion_unjudged(true)
+  t
+}
+
+fn overlay_tester_done(t : ui::Tester) -> Unit {
+  sel.set(None)
+  hand.set(Free)
+  tool.set(Move)
+  reset_marks()
+  overlay_root.v = None
+  t.dispose()
+}
+
+test "toolbar: the main bar's pill is on the tool held each time the bar comes back" {
+  let r = rng(92)
+  let tools = [Move, Box, Oval, Focus, Arrow, Line, Pen, Eraser, Mosaic, MosaicBrush, Blur, Number, Words]
+  let t = overlay_tester()
+  t.run_shown(200.0)
+  for n in 0..<24 {
+    let step = r.int(0, 2)
+    if step == 0 {
+      sel.set(None)
+      t.frame(ms=16.0)
+      t.frame(ms=200.0)
+      sel.set(Some(Rect::{ x: r.int(0, 1800), y: r.int(0, 1000), w: r.int(200, 1800), h: r.int(120, 1000) }))
+    } else if step == 1 {
+      if sel.untracked().is_none() {
+        sel.set(Some(Rect::{ x: 300, y: 300, w: 1400, h: 800 }))
+      }
+      hand.set(Drawing(10.0, 10.0))
+      t.frame(ms=16.0)
+      t.frame(ms=200.0)
+      if r.chance(2) {
+        tool.set(tools[r.int(0, tools.length() - 1)])
+        t.frame(ms=16.0)
+      }
+      hand.set(Free)
+    } else {
+      if sel.untracked().is_none() {
+        sel.set(Some(Rect::{ x: 300, y: 300, w: 1400, h: 800 }))
+      }
+      tool.set(tools[r.int(0, tools.length() - 1)])
+    }
+    t.run_shown(300.0)
+    match main_bar_parts() {
+      Some((th, items)) => {
+        let (lit, at) = thumb_fit(th, items)
+        if !lit || at != main_tool_slot() {
+          panic("step \{n}: main bar pill missing or off the held tool (lit \{lit}, on \{at}, tool slot \{main_tool_slot()})")
+        }
+      }
+      None => panic("step \{n}: no main bar")
+    }
+  }
+  overlay_tester_done(t)
+}
+
+test "toolbar: switching tool groups moves the sub-tool highlight at once and never fades it" {
+  let r = rng(93)
+  let groups = [shape_variants, line_variants, pen_variants, mosaic_variants]
+  let t = overlay_tester()
+  sel.set(Some(Rect::{ x: 300, y: 300, w: 1600, h: 900 }))
+  tool.set(Box)
+  t.run_shown(400.0)
+  let root = match overlay_root.v {
+    Some(v) => v
+    None => panic("no overlay root")
+  }
+  let (th, items) = match sub_strip_parts(root) {
+    Some(p) => p
+    None => panic("no sub-tool strip")
+  }
+  let mut g = 0
+  let mut idx = 0
+  for n in 0..<40 {
+    let ng = r.int(0, 3)
+    let ni = r.int(0, groups[ng].length() - 1)
+    tool.set(groups[ng][ni])
+    t.frame(ms=16.0)
+    if ng != g {
+      let (lit, at) = thumb_fit(th, items)
+      if !lit || at != ni {
+        panic("switch \{n}: group \{g}->\{ng}: highlight not on item \{ni} at once (lit \{lit}, on \{at})")
+      }
+    }
+    for _ in 0..<8 {
+      t.frame(ms=40.0)
+      let (lit, _) = thumb_fit(th, items)
+      if !lit {
+        panic("switch \{n}: highlight faded")
+      }
+    }
+    let (_, at) = thumb_fit(th, items)
+    if at != ni {
+      panic("switch \{n}: highlight settled on \{at}, not \{ni}")
+    }
+    g = ng
+    idx = ni
+  }
+  let _ = idx
+  overlay_tester_done(t)
+}
+
+test "toolbar: every sub-tool and colour button in the style row takes a click" {
+  let groups = [shape_variants, line_variants, pen_variants, mosaic_variants]
+  let t = overlay_tester()
+  sel.set(Some(Rect::{ x: 300, y: 300, w: 1600, h: 900 }))
+  let root = match overlay_root.v {
+    Some(v) => v
+    None => panic("no overlay root")
+  }
+  for g in groups {
+    tool.set(g[0])
+    t.run_shown(400.0)
+    for i in 0..<g.length() {
+      tool.set(g[0])
+      t.run_shown(200.0)
+      let (_, items) = match sub_strip_parts(root) {
+        Some(p) => p
+        None => panic("no sub-tool strip")
+      }
+      let (x, y, w, h) = items[i].laid_window_now()
+      t.tap(x + w / 2.0, y + h / 2.0)
+      t.run_shown(200.0)
+      if tool.untracked() != g[i] {
+        panic("a click on sub-tool \{tool_glyph(g[i])} did not pick it (tool \{tool_glyph(tool.untracked())})")
+      }
+    }
+  }
+  tool.set(Box)
+  t.run_shown(400.0)
+  let swatches : Array[(Int64, view::View)] = []
+  let stack = [root]
+  while stack.length() > 0 {
+    let v = match stack.pop() {
+      Some(v) => v
+      None => break
+    }
+    let ks = v.kids()
+    if ks.length() == 1 {
+      let (_, _, w, h) = ks[0].laid_window_now()
+      match root.tree.drawn_of(ks[0].id()) {
+        Some(d) if w == 16.0 && h == 16.0 && colors.contains(d.ground) => swatches.push((d.ground, v))
+        _ => ()
+      }
+    }
+    for k in ks {
+      stack.push(k)
+    }
+  }
+  if swatches.length() != colors.length() {
+    panic("found \{swatches.length()} colour buttons, wanted \{colors.length()}")
+  }
+  for sw in swatches {
+    let (c, b) = sw
+    color_now.set(if c == colors[0] { colors[1] } else { colors[0] })
+    t.run_shown(150.0)
+    let (x, y, w, h) = b.laid_window_now()
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.run_shown(150.0)
+    if color_now.untracked() != c {
+      panic("a click on a colour button did not pick its colour")
+    }
+  }
+  overlay_tester_done(t)
+}

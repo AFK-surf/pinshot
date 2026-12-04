@@ -47,3 +47,68 @@ test "export: export_dpi maps macOS 72*scale and Windows 96*scale into valid PNG
     None => panic("decode_png failed on tagged PNG")
   }
 }
+
+test "export: any capture scale gives a PNG whose pHYs shows it at its point size, pixels untouched" {
+  let h = hostapi::host()
+  let orig = h.platform
+  let r = rng(41)
+  let scales = [0.0, 0.5, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0, 4.0]
+  for i in 0..<300 {
+    let plat = r.pick([0, 3, 0, 3, 1, 2])
+    h.platform = fn() -> Int { plat }
+    let k = if i < scales.length() { scales[i] } else { r.double(0.25, 5.0) }
+    let dpi = export_dpi(k)
+    let base = if plat == 0 { 72.0 } else { 96.0 }
+    if (dpi - base * dmax(1.0, k)).abs() > 1.0e-9 {
+      h.platform = orig
+      panic("export_dpi(\{k}) on platform \{plat} = \{dpi}, want \{base * dmax(1.0, k)}")
+    }
+    let w = r.int(1, 9)
+    let ht = r.int(1, 9)
+    let rgba = FixedArray::make(w * ht * 4, 0 as Byte)
+    for j in 0..<(w * ht * 4) {
+      rgba[j] = (if j % 4 == 3 { 255 } else { r.int(0, 255) }).to_byte()
+    }
+    let pr = pixels::PngRows::new(w, ht)
+    pr.add(rgba, ht)
+    let png = pixels::png_with_dpi(pr.end(), dpi)
+    match pixels::png_phys(png) {
+      Some((px, py, unit)) => {
+        let per_m = (dpi / 0.0254).round().to_int()
+        if unit != 1 || px != py || (px - per_m).abs() > 1 {
+          h.platform = orig
+          panic("pHYs (\{px}, \{py}, \{unit}) for \{dpi} dpi, want \{per_m} per metre")
+        }
+        let shown_pt = w.to_double() / (px.to_double() * 0.0254) * base
+        let want_pt = w.to_double() / dmax(1.0, k)
+        if (shown_pt - want_pt).abs() > 0.01 * want_pt + 0.01 {
+          h.platform = orig
+          panic("a \{w}px wide capture at scale \{k} shows \{shown_pt}pt wide, want \{want_pt}pt")
+        }
+      }
+      None => {
+        h.platform = orig
+        panic("no pHYs for scale \{k}")
+      }
+    }
+    match pixels::decode_png(png) {
+      Some((dw, dh, px)) => {
+        if dw != w || dh != ht {
+          h.platform = orig
+          panic("decoded \{dw}x\{dh}, want \{w}x\{ht}")
+        }
+        for j in 0..<(w * ht * 4) {
+          if px[j] != rgba[j] {
+            h.platform = orig
+            panic("pixel byte \{j} changed by tagging the DPI")
+          }
+        }
+      }
+      None => {
+        h.platform = orig
+        panic("tagged PNG does not decode")
+      }
+    }
+  }
+  h.platform = orig
+}

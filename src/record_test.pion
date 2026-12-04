@@ -1,0 +1,395 @@
+test "record: Esc while recording or paused never arms the discard nor stops, at any elapsed time" {
+  rec_wid.v = 0
+  rec_fps_open.set(false)
+  rec_morph_in.set(false)
+  rec_tip.set("")
+  rec_phase.set(0)
+  rec_confirm_discard.set(false)
+  let t = ui::Tester::tree(rec_window, w=480.0, h=bar_height + rec_pad_t + rec_pad_b)
+  t.frames_unjudged(true)
+  t.frame(ms=16.0)
+  let r = rng(5)
+  for i in 0..<300 {
+    let ph = 1 + r.int(0, 1)
+    let ms = if i == 0 { 1000 } else if i == 1 { 0x7FFFFFFF } else { r.int(1000, 10 * 3600 * 1000) }
+    rec_phase.set(ph)
+    rec_ms.set(ms)
+    rec_confirm_discard.set(false)
+    t.frame(ms=16.0)
+    for _ in 0..<(1 + r.int(0, 2)) {
+      t.key(ui::key_escape)
+      t.frame(ms=16.0)
+      if rec_confirm_discard.untracked() || rec_phase.untracked() != ph {
+        panic("Esc in phase \{ph} at \{ms} ms armed discard=\{rec_confirm_discard.untracked()} phase=\{rec_phase.untracked()}")
+      }
+    }
+  }
+  rec_phase.set(0)
+  rec_ms.set(0)
+  rec_fps_open.set(true)
+  t.frame(ms=16.0)
+  t.key(ui::key_escape)
+  t.frame(ms=16.0)
+  if rec_fps_open.untracked() {
+    panic("Esc before recording did not close the fps menu")
+  }
+  rec_root.v = None
+  rec_content.v = None
+  rec_confirm_discard.set(false)
+  t.frames_unjudged(false)
+  t.dispose()
+}
+
+
+test "record: fps menu closes when activation leaves both recording windows, not when it moves between them" {
+  let saved = (rec_wid.v, rec_fps_wid.v, rec_fps_open.untracked())
+  let r = rng(11)
+  for i in 0..<2000 {
+    let bar = r.int(1, 50)
+    let pop = bar + r.int(1, 50)
+    rec_wid.v = bar
+    rec_fps_wid.v = pop
+    let outsider = pop + r.int(1, 1000)
+    let pick = fn(n : Int) -> Int {
+      match n {
+        0 => bar
+        1 => pop
+        2 => 0
+        _ => outsider
+      }
+    }
+    let wid = pick(r.int(0, 3))
+    let mut other = pick(r.int(0, 3))
+    if other == wid {
+      other = outsider + 1
+    }
+    let on = r.chance(3)
+    let was_open = i < 4 || !r.chance(4)
+    rec_fps_open.set(was_open)
+    rec_active(wid, on, other)
+    let ours = fn(w : Int) -> Bool { w == bar || w == pop }
+    let left_us = !on && ours(wid) && !ours(other)
+    let want = was_open && !left_us
+    if rec_fps_open.untracked() != want {
+      panic("rec_active(\{wid}, \{on}, \{other}) bar=\{bar} pop=\{pop}: open \{was_open} -> \{rec_fps_open.untracked()}, want \{want}")
+    }
+  }
+  let (w0, f0, o0) = saved
+  rec_wid.v = w0
+  rec_fps_wid.v = f0
+  rec_fps_open.set(o0)
+}
+
+test "record: opening the fps menu never resizes the recording bar window" {
+  rec_wid.v = 0
+  rec_fps_open.set(false)
+  rec_morph_in.set(false)
+  rec_from_bar.v = None
+  rec_tip.set("")
+  rec_confirm_discard.set(false)
+  rec_phase.set(0)
+  let t = ui::Tester::tree(rec_window, w=900.0, h=400.0)
+  t.frames_unjudged(true)
+  let size = fn() {
+    match rec_content.v {
+      Some(c) => c.laid_size()
+      None => (0.0, 0.0)
+    }
+  }
+  for up in [false, true] {
+    rec_fps_up.set(up)
+    rec_fps_open.set(false)
+    t.frame(ms=300.0)
+    let (w0, h0) = size()
+    rec_fps_open.set(true)
+    for _ in 0..<6 {
+      t.frame(ms=50.0)
+      let (w1, h1) = size()
+      if (w1 - w0).abs() > 0.5 || (h1 - h0).abs() > 0.5 {
+        panic("fps menu (up=\{up}) resized the bar window content: \{w0}x\{h0} -> \{w1}x\{h1}")
+      }
+    }
+  }
+  rec_fps_open.set(false)
+  rec_fps_up.set(false)
+  rec_root.v = None
+  rec_content.v = None
+  t.frames_unjudged(false)
+  t.dispose()
+}
+
+test "record: the export card and the bar lay every label whole in English and Chinese" {
+  rec_wid.v = 0
+  rec_fps_open.set(false)
+  rec_morph_in.set(false)
+  rec_from_bar.v = None
+  rec_tip.set("")
+  rec_confirm_discard.set(false)
+  rec_has_av1.set(true)
+  rec_part.v = Rect::{ x: 0, y: 0, w: 2560, h: 1440 }
+  rec_master_bytes.set(48.0 * 1024.0 * 1024.0)
+  rec_exp_bytes.set(9.5 * 1024.0 * 1024.0)
+  rec_exp_pct.set(47)
+  rec_err.set("读取源视频失败")
+  rec_ms.set(754000)
+  let t = ui::Tester::tree(rec_window, w=900.0, h=400.0)
+  t.frames_unjudged(true)
+  for en in [true, false] {
+    english.set(en)
+    for fmt in [0, 1, 2, 3] {
+      rec_exp_fmt.set(fmt)
+      for ph in [0, 1, 2, 3, 4, 5, 6, 7] {
+        if fmt > 0 && ph < 4 {
+          continue
+        }
+        rec_phase.set(ph)
+        t.frame(ms=16.0)
+        t.frame(ms=400.0)
+        let faults = t.squeeze_faults()
+        if faults.length() > 0 {
+          panic("english=\{en} fmt=\{fmt} phase=\{ph}: \{faults[0]}")
+        }
+      }
+    }
+  }
+  english.set(false)
+  rec_exp_fmt.set(0)
+  rec_phase.set(0)
+  rec_ms.set(0)
+  rec_err.set("")
+  rec_root.v = None
+  rec_content.v = None
+  t.frames_unjudged(false)
+  t.dispose()
+}
+
+test "record: the bar keeps its width while recording, whatever the timer, codec, pause or fps" {
+  rec_wid.v = 0
+  rec_fps_open.set(false)
+  rec_morph_in.set(false)
+  rec_from_bar.v = None
+  rec_tip.set("")
+  rec_confirm_discard.set(false)
+  rec_codec.set("")
+  rec_ms.set(0)
+  rec_phase.set(1)
+  let t = ui::Tester::tree(rec_window, w=900.0, h=400.0)
+  t.frames_unjudged(true)
+  let width = fn() {
+    match rec_content.v {
+      Some(c) => c.laid_size().0
+      None => 0.0
+    }
+  }
+  let r = rng(23)
+  for en in [false, true] {
+    english.set(en)
+    rec_codec.set("")
+    rec_phase.set(1)
+    rec_ms.set(0)
+    t.frame(ms=400.0)
+    let w0 = width()
+    for i in 0..<40 {
+      rec_fps.set(r.pick([30, 60, 90, 120]))
+      rec_codec.set(if i == 0 { "HEVC (HW)" } else { ["", "HEVC (HW)", "H.264 (HW)", "AV1 (NVENC)", "H.264 (SW)"][r.int(0, 4)] })
+      rec_phase.set(1 + r.int(0, 1))
+      rec_ms.set(if i == 1 { 5999000 } else { r.int(0, 5999000) })
+      t.frame(ms=400.0)
+      let w1 = width()
+      if (w1 - w0).abs() > 0.5 {
+        panic("bar width changed while recording (english=\{en} codec=\{rec_codec.untracked()} phase=\{rec_phase.untracked()} ms=\{rec_ms.untracked()}): \{w0} -> \{w1}")
+      }
+    }
+  }
+  english.set(false)
+  rec_codec.set("")
+  rec_fps.set(60)
+  rec_phase.set(0)
+  rec_ms.set(0)
+  rec_root.v = None
+  rec_content.v = None
+  t.frames_unjudged(false)
+  t.dispose()
+}
+
+test "record: the bar taking over from the screenshot toolbar shows its first frame opaque at the toolbar's width, then hands off" {
+  rec_wid.v = 0
+  rec_fps_open.set(false)
+  rec_tip.set("")
+  rec_confirm_discard.set(false)
+  rec_phase.set(0)
+  rec_ms.set(0)
+  let bw = 612.0
+  rec_from_bar.v = Some((300.0, 500.0, bw, bar_height))
+  rec_morph_in.set(true)
+  rec_closing_overlay.v = true
+  let t = ui::Tester::tree(rec_window, w=900.0, h=400.0, transitions_only=false)
+  t.frames_unjudged(true)
+  let shell_drawn = fn() -> (Double, Double) {
+    match rec_content.v {
+      Some(c) => {
+        let kids = c.kids()
+        if kids.length() == 0 {
+          (-1.0, -1.0)
+        } else {
+          match c.tree.drawn_of(kids[0].id(), drawn=true) {
+            Some(d) => (d.alpha, d.w)
+            None => (-1.0, -1.0)
+          }
+        }
+      }
+      None => (-1.0, -1.0)
+    }
+  }
+  let (a0, w0) = shell_drawn()
+  t.frame(ms=16.0)
+  let (a1, w1) = shell_drawn()
+  if a0 < 0.99 || a1 < 0.99 || (w0 - bw).abs() > 1.0 || (w1 - bw).abs() > 1.0 {
+    panic("first frames of the handoff: alpha \{a0}/\{a1}, width \{w0}/\{w1} (toolbar \{bw})")
+  }
+  for _ in 0..<200 {
+    t.frame(ms=16.0)
+  }
+  let (a2, w2) = shell_drawn()
+  if rec_morph_in.untracked() || rec_closing_overlay.v || a2 < 0.99 || (w2 - bw).abs() < 20.0 {
+    panic("the handoff never finished: morph_in=\{rec_morph_in.untracked()} closing=\{rec_closing_overlay.v} alpha \{a2} width \{w2}")
+  }
+  rec_from_bar.v = None
+  rec_morph_in.set(false)
+  rec_closing_overlay.v = false
+  rec_root.v = None
+  rec_content.v = None
+  t.frames_unjudged(false)
+  t.dispose()
+}
+
+test "record: the bar's card, not its halo, is kept in the work area, right-aligned under the selection or on the toolbar" {
+  let saved = (rec_mon.v, rec_work.v, rec_part.v, rec_scale.v, rec_from_bar.v)
+  let r = rng(31)
+  for i in 0..<3000 {
+    let k = r.pick([100, 125, 150, 175, 200, 300]).to_double() / 100.0
+    let wk = Rect::{ x: r.int(-4000, 4000), y: r.int(-1500, 1500), w: r.int(1024, 5120), h: r.int(700, 2880) }
+    let m = Rect::{ x: wk.x - r.int(0, 1) * r.int(0, 80), y: wk.y - r.int(0, 1) * r.int(0, 60), w: 0, h: 0 }
+    let m = Rect::{ ..m, w: wk.right() - m.x + r.int(0, 1) * r.int(0, 80), h: wk.bottom() - m.y + r.int(0, 1) * r.int(0, 100) }
+    rec_mon.v = m
+    rec_work.v = wk
+    rec_scale.v = k
+    let pl = (rec_pad_l * k).round().to_int()
+    let pr = (rec_pad_r * k).round().to_int()
+    let pt = (rec_pad_t * k).round().to_int()
+    let pb = (rec_pad_b * k).round().to_int()
+    if i % 2 == 0 {
+      rec_from_bar.v = None
+      let pw = r.int(40, m.w)
+      let ph = r.int(40, m.h)
+      let mut px = m.x + r.int(0, m.w - pw)
+      let mut py = m.y + r.int(0, m.h - ph)
+      if r.chance(3) { px = wk.right() - pw }
+      if r.chance(4) { px = wk.x }
+      if r.chance(3) { py = wk.bottom() - ph - r.int(0, 60) }
+      if r.chance(4) { py = wk.y + r.int(0, 60) }
+      let p = Rect::{ x: px, y: py, w: pw, h: ph }
+      rec_part.v = p
+      let est_w = r.double(200.0, dmin(700.0, wk.w.to_double() / k - 16.0))
+      let (x, y, w, h) = rec_initial_rect(est_w + rec_pad_l + rec_pad_r, bar_height + rec_pad_t + rec_pad_b)
+      let cx = x + pl
+      let cy = y + pt
+      let cw = w - pl - pr
+      let ch = h - pt - pb
+      let gap = (8.0 * k).round().to_int()
+      let where_ = "k=\{k} work=\{wk.x},\{wk.y} \{wk.w}x\{wk.h} part=\{p.x},\{p.y} \{p.w}x\{p.h} card=\{cx},\{cy} \{cw}x\{ch}"
+      if cx < wk.x || cx + cw > wk.right() {
+        panic("card out of the work area sideways: " + where_)
+      }
+      if p.right() <= wk.right() && p.right() - cw >= wk.x && cx + cw != p.right() {
+        panic("card not right-aligned under the selection: " + where_)
+      }
+      let crosses = p.y <= wk.bottom() - gap && p.bottom() >= wk.y + gap
+      if crosses && (cy < wk.y || cy + ch > wk.bottom()) {
+        panic("card out of the work area vertically: " + where_)
+      }
+      if p.bottom() + gap + ch <= wk.bottom() {
+        if cy != p.bottom() + gap {
+          panic("card not under the selection though it fits: " + where_)
+        }
+      } else if p.y - gap - ch >= wk.y && cy + ch != p.y - gap {
+        panic("card not over the selection though it fits there: " + where_)
+      }
+    } else {
+      let bh = bar_height
+      let mw = m.w.to_double() / k
+      let mh = m.h.to_double() / k
+      let wx0 = (wk.x - m.x).to_double() / k
+      let wy0 = (wk.y - m.y).to_double() / k
+      let wx1 = (wk.right() - m.x).to_double() / k
+      let wy1 = (wk.bottom() - m.y).to_double() / k
+      let bw = r.double(260.0, dmin(760.0, wx1 - wx0 - 16.0))
+      let mut bx = r.double(wx0 + 8.0, dmax(wx0 + 8.0, wx1 - bw - 8.0))
+      let mut by = r.double(wy0 + 8.0, dmax(wy0 + 8.0, wy1 - bh - 8.0))
+      if r.chance(3) { bx = wx1 - bw - 8.0 }
+      if r.chance(4) { bx = wx0 + 8.0 }
+      if r.chance(3) { by = wy1 - bh - 8.0 }
+      if r.chance(4) { by = wy0 + 8.0 }
+      if bx + bw > mw || by + bh > mh {
+        continue
+      }
+      rec_from_bar.v = Some((bx, by, bw, bh))
+      let (x, y, w, h) = rec_initial_rect(0.0, 0.0)
+      let cx = x + pl
+      let cy = y + pt
+      let want_x = m.x + (bx * k).round().to_int()
+      let want_y = m.y + (by * k).round().to_int()
+      if (cx - want_x).abs() > 1 || (cy - want_y).abs() > 1 {
+        panic("bar card moved off the toolbar it replaces: card=\{cx},\{cy} toolbar=\{want_x},\{want_y} k=\{k} work=\{wk.x},\{wk.y} \{wk.w}x\{wk.h} mon=\{m.x},\{m.y} \{m.w}x\{m.h} size=\{w}x\{h}")
+      }
+    }
+  }
+  let (m0, w0, p0, k0, b0) = saved
+  rec_mon.v = m0
+  rec_work.v = w0
+  rec_part.v = p0
+  rec_scale.v = k0
+  rec_from_bar.v = b0
+}
+
+test "record: the export preview is drawn covering its whole 176x184 card" {
+  rec_wid.v = 0
+  rec_fps_open.set(false)
+  rec_morph_in.set(false)
+  rec_from_bar.v = None
+  rec_tip.set("")
+  rec_confirm_discard.set(false)
+  rec_part.v = Rect::{ x: 0, y: 0, w: 1920, h: 1080 }
+  rec_master_bytes.set(4.0 * 1024.0 * 1024.0)
+  rec_phase.set(4)
+  rec_preview_key.set("mem:rec-prev-test")
+  let t = ui::Tester::tree(rec_window, w=900.0, h=400.0)
+  t.frames_unjudged(true)
+  t.frame(ms=400.0)
+  let mut found = false
+  match rec_content.v {
+    Some(c) => {
+      for d in c.tree.drawn() {
+        match d.image {
+          Some((src, _, _)) if src == "mem:rec-prev-test" => {
+            found = true
+            if !d.image_cover || d.image_contain || (d.w - 176.0).abs() > 0.5 || (d.h - 184.0).abs() > 0.5 {
+              panic("export preview drawn \{d.w}x\{d.h} cover=\{d.image_cover} contain=\{d.image_contain}")
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  if !found {
+    panic("export preview not drawn")
+  }
+  rec_preview_key.set("")
+  rec_phase.set(0)
+  rec_root.v = None
+  rec_content.v = None
+  t.frames_unjudged(false)
+  t.dispose()
+}

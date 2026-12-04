@@ -1,0 +1,75 @@
+test "update: only a plain version names the file and folder fetched" {
+  let r = rng(79)
+  let alphabet = ["0", "1", "9", ".", ".", "/", "\\", "-", "a", "v", " ", "１", "%2e", ":"]
+  for _ in 0..<3000 {
+    let parts = r.int(2, 4)
+    let sb = StringBuilder::new()
+    for i in 0..<parts {
+      if i > 0 {
+        sb.write_char('.')
+      }
+      sb.write_string(r.int(0, 999999999).to_string())
+    }
+    let good = sb.to_string()
+    if !plain_version(good) {
+      panic("'\{good}' not taken as a version")
+    }
+    let mut s = ""
+    for _ in 0..<r.int(0, 12) {
+      s = s + alphabet[r.int(0, alphabet.length() - 1)]
+    }
+    if plain_version(s) {
+      let ps = s.split(".")
+      for p in ps {
+        if p == "" || p.length() > 9 {
+          panic("'\{s}' taken as a version")
+        }
+        for c in str_chars(p) {
+          if c < '0' || c > '9' {
+            panic("'\{s}' taken as a version")
+          }
+        }
+      }
+      if ps.length() < 2 || ps.length() > 4 {
+        panic("'\{s}' taken as a version")
+      }
+    }
+  }
+  for bad in ["", "1", "1..2", ".1.2", "1.2.", "1.0/../../x", "1.0.0-beta", "v1.2", "1.2.3.4.5", "1.2\\..\\x", "1234567890.1", " 1.2"] {
+    if plain_version(bad) {
+      panic("'\{bad}' taken as a version")
+    }
+  }
+}
+
+test "update: a file is fetched only against a whole lower-case SHA-256" {
+  let hex = "0123456789abcdef"
+  let r = rng(83)
+  for _ in 0..<2000 {
+    let n = if r.chance(2) { 64 } else { r.pick([0, 1, 63, 65, 128]) }
+    let sb = StringBuilder::new()
+    for _ in 0..<n {
+      sb.write_char(int_to_char(hex.code_unit_at(r.int(0, 15))))
+    }
+    let h = sb.to_string()
+    if plain_sha(h) != (n == 64) {
+      panic("'\{h}' (\{n} long) judged \{plain_sha(h)}")
+    }
+    if n == 64 {
+      let at = r.int(0, 63)
+      let cs = str_chars(h)
+      let bad = chars_to_string(cs, 0, at) + ["G", "z", "A", "F", " ", "-", "é"][r.int(0, 6)] + chars_to_string(cs, at + 1, 64)
+      if plain_sha(bad) {
+        panic("'\{bad}' taken as a SHA-256")
+      }
+    }
+  }
+}
+
+test "update: no update ticks while automatic updates are off" {
+  assert_true(update_ticks_for(false, false) == (0, 0))
+  let (f, e) = update_ticks_for(true, false)
+  assert_true(f > 0 && e >= f)
+  let (tf, te) = update_ticks_for(false, true)
+  assert_true(tf > 0 && te > 0)
+}

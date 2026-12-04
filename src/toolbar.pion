@@ -115,32 +115,40 @@ let bar_sub_max_h : Double = (style_height + 4.0) * 2.0
 
 fn bar_anchor(n : view::View) -> (Double, Double, Bool) {
   let k = mon_scale.get()
-  let (wx0, wy0, wx1, wy1) = work_pt()
+  let work = work_pt()
   if !(sel.get().is_some()) { return (0.0, 0.0, false) }
   match shown_whole(n) {
     Some(r) => {
-      let rx1 = r.right().to_double() / k
-      let ry0 = r.y.to_double() / k
-      let ry1 = r.bottom().to_double() / k
-      let w = bar_width()
-      let x = clamp(rx1 - w, wx0 + 8.0, dmax(wx0 + 8.0, wx1 - w - 8.0))
-      let my = if ry1 + 8.0 + bar_height <= wy1 - 4.0 {
-        ry1 + 8.0
-      } else if ry0 - 8.0 - bar_height >= wy0 + 4.0 {
-        ry0 - 8.0 - bar_height
-      } else {
-        clamp(ry1 - bar_height - 8.0, wy0 + 8.0, dmax(wy0 + 8.0, wy1 - bar_height - 8.0))
-      }
       let open_sub = (if styling() { style_height + 4.0 } else { 0.0 }) +
         (if beauty_on.get() { style_height + 4.0 } else { 0.0 })
-      let need = dmax(style_height + 4.0, open_sub)
-      let no_room_below = my + bar_height + need > wy1 - 4.0
-      let bar_is_above_sel = my + bar_height <= ry0
-      let up = (no_room_below || bar_is_above_sel) && my >= wy0 + need + 4.0
-      (x, my, up)
+      bar_anchor_at(r.right().to_double() / k, r.y.to_double() / k, r.bottom().to_double() / k, bar_width(), open_sub, work)
     }
     None => (0.0, 0.0, false)
   }
+}
+
+fn bar_anchor_at(
+  rx1 : Double,
+  ry0 : Double,
+  ry1 : Double,
+  w : Double,
+  open_sub : Double,
+  work : (Double, Double, Double, Double),
+) -> (Double, Double, Bool) {
+  let (wx0, wy0, wx1, wy1) = work
+  let x = clamp(rx1 - w, wx0 + 8.0, dmax(wx0 + 8.0, wx1 - w - 8.0))
+  let my = if ry1 + 8.0 + bar_height <= wy1 - 4.0 {
+    ry1 + 8.0
+  } else if ry0 - 8.0 - bar_height >= wy0 + 4.0 {
+    ry0 - 8.0 - bar_height
+  } else {
+    clamp(ry1 - bar_height - 8.0, wy0 + 8.0, dmax(wy0 + 8.0, wy1 - bar_height - 8.0))
+  }
+  let need = dmax(style_height + 4.0, open_sub)
+  let no_room_below = my + bar_height + need > wy1 - 4.0
+  let bar_is_above_sel = my + bar_height <= ry0
+  let up = (no_room_below || bar_is_above_sel) && my >= wy0 + need + 4.0
+  (x, my, up)
 }
 
 fn bar_place(n : view::View) -> (Double, Double) {
@@ -665,6 +673,30 @@ fn style_pill_width(grp : Int, has_col : Bool) -> Double {
   bar_pad * 2.0 + style_left_width(grp) + sz_w + col_w
 }
 
+fn style_has_color() -> Bool {
+  let t = tool.get()
+  if t != Move {
+    !is_mosaic_tool(t) && t != Focus && t != Eraser
+  } else {
+    match selected.get() {
+      Some(id) =>
+        match mark_index(id) {
+          Some(i) => {
+            let mt = marks.get()[i].tool
+            !is_mosaic_tool(mt) && mt != Focus
+          }
+          // (a mark being dragged is out of marks, drawn as the draft, until it is let go)
+          None =>
+            match draft.get() {
+              Some(d) if d.id == id => !is_mosaic_tool(d.tool) && d.tool != Focus
+              _ => true
+            }
+        }
+      None => true
+    }
+  }
+}
+
 fn style_row(row : view::View) -> Unit {
   let active_grp = fn() -> Int {
     let t = tool.get()
@@ -680,29 +712,7 @@ fn style_row(row : view::View) -> Unit {
       0
     }
   }
-  let has_color = fn() -> Bool {
-    let t = tool.get()
-    if t != Move {
-      !is_mosaic_tool(t) && t != Focus && t != Eraser
-    } else {
-      match selected.get() {
-        Some(id) =>
-          match mark_index(id) {
-            Some(i) => {
-              let mt = marks.get()[i].tool
-              !is_mosaic_tool(mt) && mt != Focus
-            }
-            // (a mark being dragged is out of marks, drawn as the draft, until it is let go)
-            None =>
-              match draft.get() {
-                Some(d) if d.id == id => !is_mosaic_tool(d.tool) && d.tool != Focus
-                _ => true
-              }
-          }
-        None => true
-      }
-    }
-  }
+  let has_color = style_has_color
   let init_grp = signals::untracked(active_grp)
   let init_col = signals::untracked(has_color)
   let shown_grp : signals::Signal[Int] = signals::signal(init_grp)

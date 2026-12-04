@@ -282,10 +282,10 @@ fn pin_retry_ocr(p : Pin) -> Unit {
 
 fn pin_exit_ocr(p : Pin) -> Unit {
   p.ocr_selecting.v = false
-  p.tr_wanted.set(false)
   if p.tr.untracked() is TrWorking || p.tr_wanted.untracked() {
     pin_tr_clear(p)
   }
+  p.tr_wanted.set(false)
   signals::start_batch()
   p.tr_on.set(false)
   p.ocr_on.set(false)
