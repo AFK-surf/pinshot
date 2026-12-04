@@ -138,7 +138,7 @@ fn bar_anchor_at(
   let (wx0, wy0, wx1, wy1) = work
   let x = clamp(rx1 - w, wx0 + 8.0, dmax(wx0 + 8.0, wx1 - w - 8.0))
   let my = if ry1 + 8.0 + bar_height <= wy1 - 4.0 {
-    ry1 + 8.0
+    dmax(ry1 + 8.0, wy0 + 4.0)
   } else if ry0 - 8.0 - bar_height >= wy0 + 4.0 {
     ry0 - 8.0 - bar_height
   } else {
