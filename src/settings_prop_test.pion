@@ -97,8 +97,8 @@ test "prop: recording export choices saved and loaded again are the same" {
     rec_exp_fmt.set(-1)
     rec_settings_from(json_of(text))
     if rec_fps.untracked() != want.0 || rec_cursor.untracked() != want.1 || rec_audio.untracked() != want.2 || rec_input.untracked() != want.3 ||
-      rec_exp_fmt.untracked() != want.4 || rec_exp_qual.untracked() != want.5 || rec_exp_scale.untracked() != want.6 ||
-      rec_exp_gif_scale.untracked() != want.7 || rec_exp_gif_fps.untracked() != want.8 {
+    rec_exp_fmt.untracked() != want.4 || rec_exp_qual.untracked() != want.5 || rec_exp_scale.untracked() != want.6 ||
+    rec_exp_gif_scale.untracked() != want.7 || rec_exp_gif_fps.untracked() != want.8 {
       fail("recording choices changed through settings.json: \{text}")
     }
   }

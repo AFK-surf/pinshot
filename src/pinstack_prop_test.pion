@@ -146,7 +146,7 @@ test "prop: any stack.json, however damaged, reads as a stack in range" {
     let text = if i < bases.length() { base } else { mutate_text(r, base) }
     for s in shelf_parse(text) {
       if s.slot < 0 || s.slot >= shelf_most || !(s.zx >= 0.1 && s.zx <= 8.0) || !(s.zy >= 0.1 && s.zy <= 8.0) ||
-        s.turns < 0 || s.turns > 3 || s.alpha < 25 || s.alpha > 255 {
+      s.turns < 0 || s.turns > 3 || s.alpha < 25 || s.alpha > 255 {
         fail("out of range item from: \{text}")
       }
     }

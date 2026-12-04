@@ -365,7 +365,7 @@ test "prop: undo and redo walk the edit history exactly, a new edit clears redo"
           if ok {
             future.push(before)
             let back = match past.pop() { Some(v) => v
- None => [] }
+              None => [] }
             if !marks_model_eq(marks.untracked(), back) {
               fail("undo did not restore the previous state")
             }
@@ -379,7 +379,7 @@ test "prop: undo and redo walk the edit history exactly, a new edit clears redo"
           if ok {
             past.push(before)
             let fwd = match future.pop() { Some(v) => v
- None => [] }
+              None => [] }
             if !marks_model_eq(marks.untracked(), fwd) {
               fail("redo did not restore the undone state")
             }

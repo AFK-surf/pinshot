@@ -61,9 +61,9 @@ test "prop: the native picture orientation agrees with the Pion fallback" {
       }
       match picture_rgba(native) {
         Some((nw, nh, npx)) =>
-          if nw != want.0 || nh != want.1 || !bytes_eq(npx, want.2) {
-            fail("native orientation (\{t}, \{f}, shown \{shown}) of \{w}x\{h} differs from oriented()")
-          }
+        if nw != want.0 || nh != want.1 || !bytes_eq(npx, want.2) {
+          fail("native orientation (\{t}, \{f}, shown \{shown}) of \{w}x\{h} differs from oriented()")
+        }
         None => fail("native orientation gave an unreadable picture")
       }
       checked += 1
