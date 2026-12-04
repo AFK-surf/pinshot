@@ -652,7 +652,7 @@ static inline int ls_step(LongCore *c) {
           n = room;
           c->full = 1;
         }
-        int added = ls_out_put_at(c, c->head_h, c->head_h, c->head_h + n);
+        int added = ls_out_put_at(c, c->head_h, c->head_h - c->at - n, c->head_h - c->at);
         if (added > 0) {
           c->grew_top = 1;
           c->last_dir = -1;
@@ -670,6 +670,7 @@ static inline int ls_step(LongCore *c) {
       ls_dump(c, "moved", moving, d, c->at, laid);
       c->at += d;
       if (past > 0) {
+        int from = c->h - c->foot_h - past;
         int room = LS_MOST_ROWS - c->out_h;
         if (past > room) {
           past = room;
@@ -678,7 +679,7 @@ static inline int ls_step(LongCore *c) {
         if (past > 0) {
           int before = c->out_h;
           c->out_h -= c->foot_h;
-          ls_out_add_exact(c, c->h - c->foot_h - past, c->h - c->foot_h);
+          ls_out_add_exact(c, from, from + past);
           if (c->foot_h > 0) ls_out_add_exact(c, c->h - c->foot_h, c->h);
           if (c->out_h > before) c->last_dir = 1;
         }

@@ -1,0 +1,157 @@
+import "hostapi"
+import "pixels"
+
+fn gen_rgba_px(r : Rng, w : Int, h : Int, opaque : Bool) -> Bytes {
+  let px : Array[Byte] = Array::make(w * h * 4, (0 as Byte))
+  for i in 0..<(w * h * 4) {
+    px[i] = (if opaque && i % 4 == 3 { 255 } else { r.int(0, 255) }) as Byte
+  }
+  bytes_from_arr(px)
+}
+
+test "prop: pin orientations compose like the turn and flip menu items say" {
+  let r = rng(81)
+  for _ in 0..<300 {
+    let (w, h) = (r.int(1, 9), r.int(1, 9))
+    let px = gen_rgba_px(r, w, h, false)
+    let t = r.int(0, 3)
+    let f = r.percent(50)
+    let (dw, dh, shown) = oriented(w, h, px, t, f)
+    if dw * dh != w * h || (t % 2 == 0 && (dw != w || dh != h)) || (t % 2 == 1 && (dw != h || dh != w)) {
+      fail("oriented size")
+    }
+    let same = fn(a : (Int, Int, Bytes), b : (Int, Int, Bytes)) { a.0 == b.0 && a.1 == b.1 && bytes_eq(a.2, b.2) }
+    for cw in [true, false] {
+      let t2 = t + (if cw { 1 } else { 3 })
+      if !same(oriented(w, h, px, t2 % 4, f), oriented(dw, dh, shown, if cw { 1 } else { 3 }, false)) {
+        fail("turn_pin(\{cw}) from (\{t}, \{f}) is not a turn of what is shown")
+      }
+    }
+    for across in [true, false] {
+      let t2 = (if across { 4 } else { 6 }) - t
+      if !same(oriented(w, h, px, t2 % 4, !f), oriented(dw, dh, shown, if across { 0 } else { 2 }, true)) {
+        fail("flip_pin(\{across}) from (\{t}, \{f}) is not a mirror of what is shown")
+      }
+    }
+    let back = oriented(dw, dh, shown, (4 - t) % 4, false)
+    let undo = if f { oriented(back.0, back.1, back.2, 0, true) } else { back }
+    if !same(undo, (w, h, px)) {
+      fail("orientation (\{t}, \{f}) cannot be undone")
+    }
+  }
+}
+
+test "prop: the native picture orientation agrees with the Pion fallback" {
+  let r = rng(82)
+  let mut checked = 0
+  for i in 0..<60 {
+    let (w, h) = (r.int(1, 13), r.int(1, 11))
+    let px = gen_rgba_px(r, w, h, true)
+    let png = pixels::png(w, h, pixels::bytes_to_fixed(px))
+    let t = i % 4
+    let f = (i / 4) % 2 == 1
+    let want = oriented(w, h, px, t, f)
+    for shown in [0, 1] {
+      let native = ps_picture_oriented(png, t, if f { 1 } else { 0 }, shown)
+      if native.length() == 0 {
+        if hostapi::platform() == 0 {
+          fail("macOS could not orient a PNG")
+        }
+        continue
+      }
+      match picture_rgba(native) {
+        Some((nw, nh, npx)) =>
+        if nw != want.0 || nh != want.1 || !bytes_eq(npx, want.2) {
+          fail("native orientation (\{t}, \{f}, shown \{shown}) of \{w}x\{h} differs from oriented()")
+        }
+        None => fail("native orientation gave an unreadable picture")
+      }
+      checked += 1
+    }
+  }
+  if hostapi::platform() == 0 && checked == 0 {
+    fail("nothing compared")
+  }
+}
+
+test "prop: Windows shown pictures read back pixel for pixel" {
+  let h0 = hostapi::host()
+  let orig = h0.platform
+  h0.platform = fn() -> Int { 3 }
+  let r = rng(83)
+  for _ in 0..<200 {
+    let (w, h) = (r.int(1, 17), r.int(1, 17))
+    let px = gen_rgba_px(r, w, h, true)
+    let b = shown_bytes(w, h, px)
+    match bmp_rgba(b) {
+      Some((bw, bh, bpx)) => if bw != w || bh != h || !bytes_eq(bpx, px) { fail("BMP of \{w}x\{h} reads back different") }
+      None => fail("shown_bytes made an unreadable BMP")
+    }
+  }
+  h0.platform = orig
+}
+
+fn le32_put(b : Array[Byte], at : Int, v : Int) -> Unit {
+  b[at] = (v & 0xFF).to_byte()
+  b[at + 1] = ((v >> 8) & 0xFF).to_byte()
+  b[at + 2] = ((v >> 16) & 0xFF).to_byte()
+  b[at + 3] = ((v >> 24) & 0xFF).to_byte()
+}
+
+fn bmp_header(w : Int, h : Int, bpp : Int, off : Int, size : Int) -> Array[Byte] {
+  let b : Array[Byte] = Array::make(size, (0x7F as Byte))
+  b[0] = (66 as Byte)
+  b[1] = (77 as Byte)
+  le32_put(b, 2, size)
+  le32_put(b, 10, off)
+  le32_put(b, 14, 40)
+  le32_put(b, 18, w)
+  le32_put(b, 22, h)
+  b[26] = (1 as Byte)
+  b[27] = (0 as Byte)
+  b[28] = bpp.to_byte()
+  b[29] = (0 as Byte)
+  le32_put(b, 30, 0)
+  b
+}
+
+test "prop: reading a damaged BMP never crashes and never claims more pixels than it gives" {
+  let r = rng(84)
+  let h0 = hostapi::host()
+  let orig = h0.platform
+  h0.platform = fn() -> Int { 3 }
+  let seeds : Array[Array[Byte]] = []
+  for _ in 0..<8 {
+    let (w, h) = (r.int(1, 9), r.int(1, 9))
+    let b = shown_bytes(w, h, gen_rgba_px(r, w, h, true))
+    let a : Array[Byte] = []
+    for i in 0..<b.length() {
+      a.push(b[i])
+    }
+    seeds.push(a)
+  }
+  h0.platform = orig
+  let fields = [2, 10, 18, 22, 28, 30]
+  let odd_ints = [0, 1, -1, -54, -1000, 54, 0x7FFFFFFF, -0x7FFFFFFF - 1, 0x40000000, 0x20000001, 65536, 46341]
+  for i in 0..<4000 {
+    let seed = seeds[i % seeds.length()]
+    let b : Array[Byte] = seed.copy()
+    for _ in 0..<r.int(1, 4) {
+      if r.percent(60) {
+        le32_put(b, fields[r.int(0, fields.length() - 1)], odd_ints[r.int(0, odd_ints.length() - 1)])
+      } else {
+        b[r.int(0, b.length() - 1)] = r.int(0, 255).to_byte()
+      }
+    }
+    let cut = if r.percent(20) { r.int(0, b.length()) } else { b.length() }
+    while b.length() > cut {
+      let _ = b.pop()
+    }
+    let data = bytes_from_arr(b)
+    match bmp_rgba(data) {
+      Some((w, h, px)) => if w <= 0 || h <= 0 || px.length() != w * h * 4 { fail("bmp_rgba claims \{w}x\{h} with \{px.length()} bytes") }
+      None => ()
+    }
+    let _ = picture_size(data)
+  }
+}

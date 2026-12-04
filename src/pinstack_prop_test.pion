@@ -1,0 +1,154 @@
+fn gen_shelved(r : Rng, slot : Int) -> Shelved {
+  Shelved::{
+    slot,
+    x: r.int(-8000, 8000),
+    y: r.int(-8000, 8000),
+    w: r.int(16, 9000),
+    h: r.int(16, 9000),
+    zx: r.int(10, 800).to_double() / 100.0,
+    zy: r.int(10, 800).to_double() / 100.0,
+    turns: r.int(0, 3),
+    flipped: r.percent(50),
+    alpha: r.int(25, 255),
+    top: r.percent(50),
+  }
+}
+
+fn shelved_eq(a : Shelved, b : Shelved) -> Bool {
+  a.slot == b.slot && a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.zx == b.zx && a.zy == b.zy &&
+  a.turns == b.turns && a.flipped == b.flipped && a.alpha == b.alpha && a.top == b.top
+}
+
+test "prop: the pin stack keeps the newest fifty with unique slots and gives them back last first" {
+  let r = rng(41)
+  for _round in 0..<40 {
+    let mut items : Array[Shelved] = []
+    let model : Array[Int] = []
+    let mut next_id = 0
+    for _ in 0..<r.int(1, 400) {
+      if r.percent(70) {
+        let (kept, slot) = shelf_room(items)
+        if slot < 0 || slot >= shelf_most {
+          fail("no free slot with \{kept.length()} kept")
+        }
+        for s in kept {
+          if s.slot == slot {
+            fail("free slot \{slot} is in use")
+          }
+        }
+        let s = Shelved::{ ..gen_shelved(r, slot), x: next_id }
+        next_id += 1
+        items = shelf_push(kept, s)
+        model.push(s.x)
+        if model.length() > shelf_most {
+          let _ = ui::array_remove_at(model, 0)
+        }
+      } else if items.length() > 0 {
+        let top = items[items.length() - 1]
+        let _ = items.pop()
+        let want = match model.pop() {
+          Some(v) => v
+          None => -1
+        }
+        if top.x != want {
+          fail("restored \{top.x}, expected the last kept \{want}")
+        }
+      }
+      if items.length() != model.length() || items.length() > shelf_most {
+        fail("stack holds \{items.length()}, model \{model.length()}")
+      }
+      for i in 0..<items.length() {
+        if items[i].x != model[i] {
+          fail("stack order differs from the model at \{i}")
+        }
+        for j in (i + 1)..<items.length() {
+          if items[i].slot == items[j].slot {
+            fail("slot \{items[i].slot} used twice")
+          }
+        }
+      }
+    }
+  }
+}
+
+test "prop: shelf_free_slot is the lowest unused slot, -1 only when all fifty are used" {
+  let r = rng(42)
+  for _ in 0..<3000 {
+    let used : Array[Bool] = Array::make(shelf_most, false)
+    let items : Array[Shelved] = []
+    for _ in 0..<r.int(0, 70) {
+      let s = r.int(0, shelf_most - 1)
+      used[s] = true
+      items.push(gen_shelved(r, s))
+    }
+    let mut lowest = -1
+    for s in 0..<shelf_most {
+      if !used[s] && lowest < 0 {
+        lowest = s
+      }
+    }
+    if shelf_free_slot(items) != lowest {
+      fail("shelf_free_slot = \{shelf_free_slot(items)}, lowest free \{lowest}")
+    }
+  }
+}
+
+test "prop: stack.json written and read back gives the same stack" {
+  let r = rng(43)
+  for _ in 0..<300 {
+    let items : Array[Shelved] = []
+    for i in 0..<r.int(0, shelf_most) {
+      items.push(gen_shelved(r, i))
+    }
+    let text = shelf_text(items)
+    let back = shelf_parse(text)
+    if back.length() != items.length() {
+      fail("read back \{back.length()} of \{items.length()}: \{text}")
+    }
+    for i in 0..<items.length() {
+      if !shelved_eq(items[i], back[i]) {
+        fail("item \{i} changed on the way through stack.json")
+      }
+    }
+  }
+}
+
+fn mutate_text(r : Rng, s : String) -> String {
+  let b = s.to_bytes()
+  let sb = StringBuilder::new()
+  let junk = "{}[],:\"0123456789.-eE+ truefalsnul\\"
+  for i in 0..<b.length() {
+    match r.int(0, 60) {
+      0 => ()
+      1 => sb.write_byte(junk.code_unit_at(r.int(0, junk.length() - 1)) as Byte)
+      2 => {
+        sb.write_byte(b[i])
+        sb.write_byte(junk.code_unit_at(r.int(0, junk.length() - 1)) as Byte)
+      }
+      _ => sb.write_byte(b[i])
+    }
+  }
+  text_of(sb.to_string().to_bytes())
+}
+
+test "prop: any stack.json, however damaged, reads as a stack in range" {
+  let r = rng(44)
+  let bases = [
+    shelf_text([gen_shelved(r, 0), gen_shelved(r, 7), gen_shelved(r, 49)]),
+    "{\"items\":[{\"slot\":3,\"x\":1e300,\"y\":-1e300,\"w\":0.5,\"h\":-7,\"zx\":1e999,\"zy\":-1e999,\"turns\":-5,\"alpha\":9e9,\"top\":1,\"flipped\":\"yes\"}]}",
+    "{\"items\":[{\"slot\":-1},{\"slot\":50},{\"slot\":2147483648},{\"slot\":\"1\"},{},[],1,\"x\"]}",
+    "{\"items\":{}}",
+    "[]",
+    "",
+  ]
+  for i in 0..<6000 {
+    let base = bases[i % bases.length()]
+    let text = if i < bases.length() { base } else { mutate_text(r, base) }
+    for s in shelf_parse(text) {
+      if s.slot < 0 || s.slot >= shelf_most || !(s.zx >= 0.1 && s.zx <= 8.0) || !(s.zy >= 0.1 && s.zy <= 8.0) ||
+      s.turns < 0 || s.turns > 3 || s.alpha < 25 || s.alpha > 255 {
+        fail("out of range item from: \{text}")
+      }
+    }
+  }
+}

@@ -154,6 +154,14 @@ jobs:
         working-directory: pinshot
         run: '"$PIONC" test --only-pkg .'
 
+      - name: Test longshot_algo.h (ASan/UBSan)
+        timeout-minutes: 3
+        working-directory: pinshot
+        run: |
+          clang -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Inative \
+            native/longshot_algo_test.c -o "$RUNNER_TEMP/longshot_algo_test"
+          "$RUNNER_TEMP/longshot_algo_test" 200
+
       # (AFK AI's Developer ID, the keychain AFK-surf/monoid signs still.fail with: a fork's run, without the secrets,
       # fails here rather than put out an ad hoc build)
       - name: Sign and notarize PinShot.app

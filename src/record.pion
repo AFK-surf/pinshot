@@ -1070,7 +1070,7 @@ fn rec_fmt_time(ms : Int) -> String {
 fn rec_fmt_size(bytes : Double) -> String {
   if bytes < 1024.0 {
     "\{bytes.to_int()} B"
-  } else if bytes < 1024.0 * 1024.0 {
+  } else if (bytes / 1024.0).round() < 1024.0 {
     let kb = (bytes / 1024.0).round().to_int()
     "\{kb} KB"
   } else {
