@@ -651,6 +651,8 @@ static BOOL CALLBACK child_found(HWND h, LPARAM lp) {
   return TRUE;
 }
 
+static HWND own_window(int wid);
+
 static BOOL CALLBACK window_found(HWND h, LPARAM lp) {
   WinList *l = (WinList *)lp;
   if (!IsWindowVisible(h) || IsIconic(h)) return TRUE;
@@ -846,8 +848,6 @@ static char ask_waiting[16];
 #define WM_PS_MOVE (WM_APP + 46)
 static void gpu_trim_now(int force_trim);
 #define WM_PS_TRIM (WM_APP + 43)
-
-static HWND own_window(int wid);
 
 static void capture_asked(const char *by) {
   if (capture_open == 2) {
