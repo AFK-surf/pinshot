@@ -602,3 +602,49 @@ test "translate: each service keeps its own key and model" {
     }
   }
 }
+
+test "ocr: a drag begun beside the words selects from the nearest word; a click there selects nothing" {
+  let ws = [
+    ow(0, 0, false, 0.05, 0.1, 0.15, 0.1, "one"),
+    ow(0, 0, true, 0.25, 0.1, 0.15, 0.1, "two"),
+    ow(0, 0, true, 0.45, 0.1, 0.15, 0.1, "three"),
+    ow(1, 1, false, 0.05, 0.5, 0.15, 0.1, "four"),
+    ow(1, 1, true, 0.25, 0.5, 0.15, 0.1, "five"),
+  ]
+  let p = new_pin(tiny_png(), 400, 200)
+  p.ocr.set(PinOcr::Ready(ws, ocr_full_text(ws)))
+  let pw = 400.0
+  let ph = 200.0
+  let r = rng(101)
+  let mut tried = 0
+  let mut at = 3.0e7
+  while tried < 300 {
+    let u = r.double(0.0, 1.0)
+    let v = r.double(0.0, 1.0)
+    if ocr_hit_word(ws, u, v, pw, ph) >= 0 {
+      continue
+    }
+    tried += 1
+    let near = ocr_nearest_word(ws, u, v)
+    let b = r.int(0, ws.length() - 1)
+    let tx = (ws[b].x + ws[b].w * 0.5) * pw + 4.0
+    let ty = (ws[b].y + ws[b].h * 0.5) * ph
+    at += 1000.0
+    if !ocr_sel_down(p, u, v, pw, ph, u * pw, v * ph) {
+      panic("a press beside the words at (\{u}, \{v}) began no selection")
+    }
+    ocr_sel_move(p, true, tx, ty, at, tx / pw, ty / ph)
+    ocr_sel_move(p, false, tx, ty, at + 1.0, tx / pw, ty / ph)
+    match p.ocr_sel.untracked() {
+      Some((x, y)) if x == near && y == b => ()
+      _ => panic("a drag from (\{u}, \{v}) to word \{b} did not select \{near}..\{b}")
+    }
+    for c in 0..<3 {
+      let _ = ocr_sel_down(p, u, v, pw, ph, u * pw, v * ph)
+      ocr_sel_move(p, false, u * pw, v * ph, at + 10.0 + c.to_double() * 50.0, u, v)
+      if p.ocr_sel.untracked().is_some() {
+        panic("click \{c + 1} beside the words at (\{u}, \{v}) selected something")
+      }
+    }
+  }
+}
