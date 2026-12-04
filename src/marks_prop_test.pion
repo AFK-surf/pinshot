@@ -70,6 +70,7 @@ fn tool_name(t : Tool) -> String {
     Arrow => "Arrow"
     Line => "Line"
     Pen => "Pen"
+    Highlighter => "Highlighter"
     Eraser => "Eraser"
     Mosaic => "Mosaic"
     MosaicBrush => "MosaicBrush"

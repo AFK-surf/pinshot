@@ -1239,6 +1239,59 @@ void ps_follow(int32_t child_wid, int32_t parent_wid, int32_t w, int32_t h) {
   follow_place(child);
 }
 
+static void ps_hit_inset_sync(HWND h) {
+  if (!h || !IsWindow(h)) return;
+  UINT_PTR packed = (UINT_PTR)GetPropW(h, L"PinShot.HitInset");
+  LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+  if (!packed || test_run()) {
+    RemovePropW(h, L"PinShot.HitHeld");
+    LONG_PTR next = ex & ~WS_EX_TRANSPARENT;
+    if (GetPropW(h, L"PinShot.HitLayered") != NULL) {
+      RemovePropW(h, L"PinShot.HitLayered");
+      next &= ~WS_EX_LAYERED;
+    }
+    if (next != ex) {
+      SetWindowLongPtrW(h, GWL_EXSTYLE, next);
+      SetWindowPos(h, NULL, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+    return;
+  }
+  int il = (int)(packed & 0xFFFF);
+  int it = (int)((packed >> 16) & 0xFFFF);
+  int ir = (int)((packed >> 32) & 0xFFFF);
+  int ib = (int)((packed >> 48) & 0xFFFF);
+  RECT wr;
+  POINT pt;
+  if (!GetWindowRect(h, &wr) || !GetCursorPos(&pt)) return;
+  int px = pt.x - wr.left;
+  int py = pt.y - wr.top;
+  BOOL inside = px >= il && py >= it && px < (wr.right - wr.left) - ir && py < (wr.bottom - wr.top) - ib;
+  BOOL btn_down = ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & 0x8000) != 0;
+  if (!btn_down) {
+    RemovePropW(h, L"PinShot.HitHeld");
+  } else if ((inside && !(ex & WS_EX_TRANSPARENT)) || GetCapture() == h) {
+    SetPropW(h, L"PinShot.HitHeld", (HANDLE)1);
+  }
+  BOOL keep_solid = inside || GetCapture() == h || (btn_down && GetPropW(h, L"PinShot.HitHeld") != NULL);
+  BOOL want_pass = !keep_solid;
+  if (!(ex & WS_EX_LAYERED)) {
+    SetPropW(h, L"PinShot.HitLayered", (HANDLE)1);
+    ex |= WS_EX_LAYERED;
+    SetWindowLongPtrW(h, GWL_EXSTYLE, want_pass ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT));
+    SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
+    SetWindowPos(h, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    return;
+  }
+  BOOL is_pass = (ex & WS_EX_TRANSPARENT) != 0;
+  if (want_pass != is_pass) {
+    SetWindowLongPtrW(h, GWL_EXSTYLE, want_pass ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT));
+    SetWindowPos(h, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  }
+}
+
 static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR wid) {
   (void)id;
   switch (msg) {
@@ -1247,6 +1300,10 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
       if (f && IsWindow(f) && (HWND)GetPropW(f, L"PinShot.FollowOf") == h) follow_place(f);
       break;
     }
+    case WM_MOUSEMOVE:
+    case WM_NCMOUSEMOVE:
+      if (GetPropW(h, L"PinShot.HitInset")) ps_hit_inset_sync(h);
+      break;
     case WM_QUERYENDSESSION:
       return TRUE;
     case WM_ENDSESSION:
@@ -1306,6 +1363,10 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
         }
         return 0;
       }
+      if (wp == 0x5054) {
+        ps_hit_inset_sync(h);
+        return 0;
+      }
       break;
     case WM_USER + 0x51: {
       if (test_run()) {
@@ -1339,6 +1400,7 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
     }
     case WM_NCDESTROY:
       KillTimer(h, 0x5053);
+      KillTimer(h, 0x5054);
       RemovePropW(h, L"PinShot.Frames");
       RemovePropW(h, L"PinShot.Closing");
       RemovePropW(h, L"PinShot.Clear");
@@ -1346,6 +1408,8 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
       RemovePropW(h, L"PinShot.Wid");
       RemovePropW(h, L"PinShot.Pin");
       RemovePropW(h, L"PinShot.HitInset");
+      RemovePropW(h, L"PinShot.HitHeld");
+      RemovePropW(h, L"PinShot.HitLayered");
       RemoveWindowSubclass(h, own_proc, 1);
       break;
   }
@@ -1368,7 +1432,9 @@ void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b) {
   HWND h = own_window(wid);
   if (!h) return;
   if (l <= 0 && t <= 0 && r <= 0 && b <= 0) {
+    KillTimer(h, 0x5054);
     RemovePropW(h, L"PinShot.HitInset");
+    ps_hit_inset_sync(h);
     return;
   }
   UINT_PTR packed = ((UINT_PTR)(l & 0xFFFF)) |
@@ -1376,6 +1442,8 @@ void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b) {
                     (((UINT_PTR)(r & 0xFFFF)) << 32) |
                     (((UINT_PTR)(b & 0xFFFF)) << 48);
   SetPropW(h, L"PinShot.HitInset", (HANDLE)packed);
+  ps_hit_inset_sync(h);
+  if (!test_run()) SetTimer(h, 0x5054, 10, NULL);
 }
 
 extern void mb_app_window_keep_cloaked(int wid, int on);
@@ -1628,6 +1696,7 @@ moonbit_bytes_t ps_window_rect(int32_t wid) {
 }
 
 int32_t ps_shift_down(void) { return GetKeyState(VK_SHIFT) < 0; }
+int32_t ps_alt_down(void) { return GetKeyState(VK_MENU) < 0; }
 
 int32_t ps_reduce_motion(void) {
   const char *env = getenv("PINSHOT_REDUCE_MOTION");
@@ -1850,11 +1919,32 @@ moonbit_bytes_t ps_pick_folder(int32_t wid, moonbit_bytes_t dir) {
 
 void ps_reveal(moonbit_bytes_t path) {
   wchar_t *w = ps_wide((const char *)path);
+  size_t len = wcslen(w);
+  wchar_t *norm = (wchar_t *)malloc(sizeof(wchar_t) * (len + 1));
+  if (norm) {
+    size_t j = 0;
+    for (size_t i = 0; i < len; i++) {
+      wchar_t c = w[i] == L'/' ? L'\\' : w[i];
+      if (c == L'\\' && j > 0 && norm[j - 1] == L'\\' && !(j == 1 && i == 1)) continue;
+      norm[j++] = c;
+    }
+    norm[j] = 0;
+    free(w);
+    w = norm;
+  }
   DWORD a = GetFileAttributesW(w);
   if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) {
-    wchar_t args[MAX_PATH * 2 + 16];
-    _snwprintf(args, MAX_PATH * 2 + 15, L"/select,\"%ls\"", w);
-    ShellExecuteW(NULL, L"open", L"explorer.exe", args, NULL, SW_SHOWNORMAL);
+    BOOL ok = FALSE;
+    PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(w);
+    if (pidl) {
+      ok = SUCCEEDED(SHOpenFolderAndSelectItems(pidl, 0, NULL, 0));
+      ILFree(pidl);
+    }
+    if (!ok) {
+      wchar_t args[MAX_PATH * 2 + 16];
+      _snwprintf(args, MAX_PATH * 2 + 15, L"/select,\"%ls\"", w);
+      ShellExecuteW(NULL, L"open", L"explorer.exe", args, NULL, SW_SHOWNORMAL);
+    }
   } else {
     CreateDirectoryW(w, NULL);
     ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL);

@@ -23,7 +23,8 @@ extern void ps_delete_file(moonbit_bytes_t path);
 extern moonbit_bytes_t ps_popup_menu(int32_t wid, moonbit_bytes_t lines);
 extern int32_t ps_ocr(int32_t id, moonbit_bytes_t png);
 extern moonbit_bytes_t ps_ocr_now(moonbit_bytes_t png);
-extern int32_t ps_rec_export(moonbit_bytes_t dest_path, int32_t fmt, int32_t quality, int32_t max_side, int32_t gif_fps);
+extern int32_t ps_rec_export(moonbit_bytes_t dest_path, int32_t fmt, int32_t quality, int32_t max_side, int32_t gif_fps,
+                             int32_t start_ms, int32_t end_ms);
 extern int32_t ps_rec_reuse(moonbit_bytes_t src_path, moonbit_bytes_t dst_path);
 extern moonbit_bytes_t ps_update_path(moonbit_bytes_t name);
 extern int32_t ps_fetch(moonbit_bytes_t url, moonbit_bytes_t path, moonbit_bytes_t sha256, moonbit_bytes_t agent);
@@ -136,9 +137,10 @@ void *pion_ps_ocr_now(const uint8_t *png, int64_t pl) {
   return out;
 }
 
-int32_t pion_ps_rec_export(const uint8_t *dest, int64_t dl, int32_t fmt, int32_t quality, int32_t max_side, int32_t gif_fps) {
+int32_t pion_ps_rec_export(const uint8_t *dest, int64_t dl, int32_t fmt, int32_t quality, int32_t max_side, int32_t gif_fps,
+                           int32_t start_ms, int32_t end_ms) {
   moonbit_bytes_t bd = mb_from(dest, dl);
-  int32_t r = ps_rec_export(bd, fmt, quality, max_side, gif_fps);
+  int32_t r = ps_rec_export(bd, fmt, quality, max_side, gif_fps, start_ms, end_ms);
   moonbit_decref(bd);
   return r;
 }

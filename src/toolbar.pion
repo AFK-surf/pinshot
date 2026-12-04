@@ -44,7 +44,7 @@ fn is_line_tool(t : Tool) -> Bool {
 
 fn is_pen_tool(t : Tool) -> Bool {
   match t {
-    Pen | Eraser => true
+    Pen | Highlighter | Eraser => true
     _ => false
   }
 }
@@ -65,6 +65,7 @@ fn tool_glyph(t : Tool) -> String {
     Arrow => "arrow"
     Line => "line"
     Pen => "pen"
+    Highlighter => "highlighter"
     Eraser => "eraser"
     Mosaic => "mosaic"
     MosaicBrush => "mosaic-brush"
@@ -83,6 +84,12 @@ fn tool_label(t : Tool) -> String {
     Arrow => "箭头（按住 Shift 水平、垂直或 45°）"
     Line => "直线（按住 Shift 水平、垂直或 45°）"
     Pen => "画笔"
+    Highlighter =>
+      if hostapi::platform() == 0 {
+        "荧光笔（按住 ⌥ 自由涂抹 · ⇧ 直线）"
+      } else {
+        "荧光笔（按住 Alt 自由涂抹 · Shift 直线）"
+      }
     Eraser => "橡皮擦（涂抹擦除画笔）"
     Mosaic => "像素马赛克（框选打码）"
     MosaicBrush => "涂抹马赛克（按住涂抹打码）"
@@ -98,7 +105,9 @@ let shape_variants : Array[Tool] = [Box, Oval, Focus]
 
 let line_variants : Array[Tool] = [Arrow, Line]
 
-let pen_variants : Array[Tool] = [Pen, Eraser]
+let pen_variants : Array[Tool] = [Pen, Highlighter, Eraser]
+
+let pen_tool : signals::Signal[Tool] = signals::signal(Pen)
 
 let mosaic_variants : Array[Tool] = [Mosaic, MosaicBrush, Blur]
 
@@ -310,10 +319,16 @@ fn toolbar(stage : view::View) -> Unit {
             },
             slot_views=Some((2, tool_views)),
           )
-          tool_button(
+          tool_group_button(
             tg,
-            "pen",
-            "画笔",
+            fn() {
+              let t = tool.get()
+              tool_glyph(if t == Pen || t == Highlighter { t } else { pen_tool.get() })
+            },
+            fn() {
+              let t = tool.get()
+              tool_label(if t == Pen || t == Highlighter { t } else { pen_tool.get() })
+            },
             fn() { is_pen_tool(tool.get()) },
             fn() {
               if words_open.untracked().is_some() {
@@ -323,7 +338,7 @@ fn toolbar(stage : view::View) -> Unit {
                 tool.set(Move)
               } else {
                 selected.set(None)
-                tool.set(Pen)
+                tool.set(pen_tool.untracked())
               }
             },
             slot_views=Some((3, tool_views)),
@@ -540,6 +555,9 @@ fn pick_sub_tool(grp : Int, which : Tool) -> Unit {
     tool.set(which)
   } else if grp == 3 {
     selected.set(None)
+    if which == Pen || which == Highlighter {
+      pen_tool.set(which)
+    }
     tool.set(which)
   } else if grp == 4 {
     mosaic_tool.set(which)
@@ -657,8 +675,8 @@ fn sub_tool_strip(left_slot : view::View, shown_grp : signals::Signal[Int]) -> U
 
 fn style_left_width(grp : Int) -> Double {
   match grp {
-    1 | 4 => 3.0 * 28.0 + 2.0 * bar_gap + bar_gap + bar_rule + bar_gap
-    2 | 3 => 2.0 * 28.0 + bar_gap + bar_gap + bar_rule + bar_gap
+    1 | 3 | 4 => 3.0 * 28.0 + 2.0 * bar_gap + bar_gap + bar_rule + bar_gap
+    2 => 2.0 * 28.0 + bar_gap + bar_gap + bar_rule + bar_gap
     _ => 0.0
   }
 }
@@ -713,10 +731,32 @@ fn style_row(row : view::View) -> Unit {
     }
   }
   let has_color = style_has_color
+  let is_hl_palette = fn() -> Bool {
+    let t = tool.get()
+    if t == Highlighter {
+      true
+    } else if t == Move {
+      match selected.get() {
+        Some(id) =>
+          match mark_index(id) {
+            Some(i) => marks.get()[i].tool == Highlighter
+            None =>
+              match draft.get() {
+                Some(d) if d.id == id => d.tool == Highlighter
+                _ => false
+              }
+          }
+        None => false
+      }
+    } else {
+      false
+    }
+  }
   let init_grp = signals::untracked(active_grp)
   let init_col = signals::untracked(has_color)
   let shown_grp : signals::Signal[Int] = signals::signal(init_grp)
   let shown_col : signals::Signal[Bool] = signals::signal(init_col)
+  let shown_hl : signals::Signal[Bool] = signals::signal(signals::untracked(is_hl_palette))
 
   let pill_w = motion::NodeWay::new(style_pill_width(init_grp, init_col))
   let left_w = motion::NodeWay::new(style_left_width(init_grp))
@@ -819,7 +859,8 @@ fn style_row(row : view::View) -> Unit {
         .alpha(view::Live::By(fn() { color_a.shown(csec) }))
         .presses(view::Live::By(fn() { shown_col.get() }))
         bar_rule_node(csec)
-        for c in colors {
+        for ci in 0..<colors.length() {
+          let col_at = fn() { if shown_hl.get() { hl_colors[ci] } else { colors[ci] } }
           let _ = csec.box(fn(b) {
             let live = fn() { shown_col.get() }
             let hov = smooth_hover(b, live=live, ms=100.0)
@@ -832,22 +873,33 @@ fn style_row(row : view::View) -> Unit {
             .lies_along(view::Live::Is(view::Lies::Middle))
             .presses(view::Live::By(live))
             .cursor(view::Live::By(fn() { if live() { Some(view::Cursor::Hand) } else { None } }))
-            .says(view::Live::Is(Some(view::said(view::Role::Button, label=hex6((c >> 8).to_int())))))
+            .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=hex6((col_at() >> 8).to_int()))) }))
             .on_press(fn() {
               if !shown_col.untracked() {
                 return
               }
-              color_now.set(c)
+              let use_hl = shown_hl.untracked()
+              let c = if use_hl { hl_colors[ci] } else { colors[ci] }
+              if use_hl {
+                hl_color_now.set(c)
+              } else {
+                color_now.set(c)
+              }
               restyle_selected(c=c)
             })
             .ground(view::Live::By(fn() { mix_rgba(0L, 0xFFFFFF17L, hov()) }))
             let _ = b.box(fn(sw) {
-              let on_c = motion::eased_on(sw, fn() { color_now.get() == c }, motion::tween(120.0, ease=ui::Ease::Out))
+              let is_on = fn() {
+                let use_hl = shown_hl.get()
+                let c = if use_hl { hl_colors[ci] } else { colors[ci] }
+                if use_hl { hl_color_now.get() == c } else { color_now.get() == c }
+              }
+              let on_c = motion::eased_on(sw, is_on, motion::tween(120.0, ease=ui::Ease::Out))
               let _ = sw
               .width(view::Live::Is(Some(16.0)))
               .height(view::Live::Is(Some(16.0)))
               .radius(view::Live::Is(5.0))
-              .ground(view::Live::Is(c))
+              .ground(view::Live::By(col_at))
               .scale(view::Live::By(fn() { 1.0 + 0.08 * on_c.shown(sw) }))
               .edge(view::Live::By(fn() {
                 let p = on_c.shown(sw)
@@ -860,13 +912,14 @@ fn style_row(row : view::View) -> Unit {
     })
   })
 
-  row.reacts(fn() { (styling(), active_grp(), has_color()) }, at_start=false, fn(st) {
-    let (is_on, grp, col_on) = st
+  row.reacts(fn() { (styling(), active_grp(), has_color(), is_hl_palette()) }, at_start=false, fn(st) {
+    let (is_on, grp, col_on, hl_on) = st
     if !is_on {
       return
     }
     shown_grp.set(grp)
     shown_col.set(col_on)
+    shown_hl.set(hl_on)
     let morph_spec = motion::tween(185.0, ease=ui::Ease::Out)
     match shell_ref.v {
       Some(sh) if sh.alive() => pill_w.go(sh, style_pill_width(grp, col_on), morph_spec)
@@ -979,6 +1032,23 @@ fn glyph(name : String) -> pixels::Vector {
     "top" => lines(["M9 15V5", "M5 9l4-4 4 4", "M4 2.8h10"])
     "pause" => lines(["M6.5 4.2v9.6", "M11.5 4.2v9.6"])
     "play" => pixels::Vector::{ w: 18.0, h: 18.0, layers: [fill_layer("M6 4.2 14 9 6 13.8z", 0x000000FFL)] }
+    "trim" =>
+      lines([
+        oval_path(2.8, 3.6, 3.4, 3.4),
+        oval_path(2.8, 11.0, 3.4, 3.4),
+        "M5.8 6.4 14.8 12.2",
+        "M5.8 11.6 14.8 5.8",
+      ])
+    "highlighter" =>
+      pixels::Vector::{
+        w: 18.0,
+        h: 18.0,
+        layers: [
+          stroke_layer("M10.6 2.9 15.1 7.4 9.2 13.3 4.7 8.8z", 0x000000FFL, 1.6),
+          stroke_layer("M4.7 8.8 3.2 12.6 5.4 14.8 9.2 13.3", 0x000000FFL, 1.6),
+          fill_layer("M2 15.4h8.6v2H2z", 0x00000073L),
+        ],
+      }
     "record" =>
       pixels::Vector::{
         w: 18.0,

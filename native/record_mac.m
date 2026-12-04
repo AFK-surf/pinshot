@@ -7,6 +7,8 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import <stdatomic.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 extern void mb_post(const char *, const char *, size_t, const uint8_t *, size_t);
 extern void mb_app_window_clear(int wid);
@@ -1358,7 +1360,7 @@ void ps_rec_stop(int32_t cancel) {
 static BOOL expLive(int gen) { return atomic_load(&expGen) == gen; }
 
 static void exportMp4(int gen, NSString *src, NSString *dst, int fmt, int qual, int ow, int oh, int fps,
-                      int64_t totalMs, uint64_t orig) {
+                      int64_t totalMs, uint64_t orig, int64_t startMs, int64_t endMs) {
   NSString *cname = fmt == 0 ? @"HEVC (HW)" : @"H.264 (HW)";
   AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:src] options:nil];
   NSError *err = nil;
@@ -1369,6 +1371,13 @@ static void exportMp4(int gen, NSString *src, NSString *dst, int fmt, int qual, 
     recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"读取源视频失败");
     return;
   }
+  BOOL trimmed = startMs > 0 || (endMs > 0 && endMs < totalMs);
+  int64_t sMs = trimmed ? MAX(0, startMs) : 0;
+  int64_t eMs = trimmed ? MIN(totalMs, endMs > sMs ? endMs : totalMs) : totalMs;
+  CMTime startT = CMTimeMake(sMs, 1000);
+  CMTime endT = CMTimeMake(eMs, 1000);
+  if (trimmed)
+    reader.timeRange = CMTimeRangeMake(startT, CMTimeSubtract(endT, startT));
   AVAssetReaderTrackOutput *vout = [AVAssetReaderTrackOutput
       assetReaderTrackOutputWithTrack:vt
                        outputSettings:@{
@@ -1439,14 +1448,41 @@ static void exportMp4(int gen, NSString *src, NSString *dst, int fmt, int qual, 
     recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"初始化转码失败");
     return;
   }
-  [writer startSessionAtSourceTime:kCMTimeZero];
+  [writer startSessionAtSourceTime:trimmed ? startT : kCMTimeZero];
   BOOL resize = ow != masterW || oh != masterH;
   VTPixelTransferSessionRef xfer = NULL;
   if (resize)
     VTPixelTransferSessionCreate(kCFAllocatorDefault, &xfer);
-  double total = MAX(0.001, totalMs / 1000.0);
+  double startSec = sMs / 1000.0;
+  double span = MAX(0.001, (eMs - sMs) / 1000.0);
   __block int lastPct = -1;
   __block BOOL bad = NO;
+  __block BOOL hasLastT = NO;
+  __block CMTime lastOutT = kCMTimeZero;
+  __block CVPixelBufferRef prePb = NULL;
+  BOOL (^emitPb)(CVPixelBufferRef, CMTime) = ^BOOL(CVPixelBufferRef pb, CMTime t) {
+    if (hasLastT && CMTimeCompare(t, lastOutT) <= 0)
+      t = CMTimeAdd(lastOutT, CMTimeMake(1, 600));
+    BOOL ok = YES;
+    if (resize) {
+      CVPixelBufferRef outPb = NULL;
+      if (adaptor.pixelBufferPool)
+        CVPixelBufferPoolCreatePixelBuffer(NULL, adaptor.pixelBufferPool, &outPb);
+      if (outPb && xfer && VTPixelTransferSessionTransferImage(xfer, pb, outPb) == noErr)
+        ok = [adaptor appendPixelBuffer:outPb withPresentationTime:t];
+      else
+        ok = NO;
+      if (outPb)
+        CVPixelBufferRelease(outPb);
+    } else {
+      ok = [adaptor appendPixelBuffer:pb withPresentationTime:t];
+    }
+    if (ok) {
+      hasLastT = YES;
+      lastOutT = t;
+    }
+    return ok;
+  };
   dispatch_group_t g = dispatch_group_create();
   dispatch_queue_t vq = dispatch_queue_create("pinshot.export.v", DISPATCH_QUEUE_SERIAL);
   dispatch_queue_t aq = dispatch_queue_create("pinshot.export.a", DISPATCH_QUEUE_SERIAL);
@@ -1455,37 +1491,56 @@ static void exportMp4(int gen, NSString *src, NSString *dst, int fmt, int qual, 
                              usingBlock:^{
                                while (vin.readyForMoreMediaData) {
                                  if (!expLive(gen) || bad) {
+                                   if (prePb) {
+                                     CVPixelBufferRelease(prePb);
+                                     prePb = NULL;
+                                   }
                                    [vin markAsFinished];
                                    dispatch_group_leave(g);
                                    return;
                                  }
                                  CMSampleBufferRef sb = [vout copyNextSampleBuffer];
                                  if (!sb) {
+                                   if (prePb) {
+                                     if (!emitPb(prePb, startT))
+                                       bad = YES;
+                                     CVPixelBufferRelease(prePb);
+                                     prePb = NULL;
+                                   }
                                    [vin markAsFinished];
                                    dispatch_group_leave(g);
                                    return;
                                  }
                                  CVPixelBufferRef pb = CMSampleBufferGetImageBuffer(sb);
                                  CMTime t = CMSampleBufferGetPresentationTimeStamp(sb);
+                                 if (trimmed && CMTimeCompare(t, startT) < 0) {
+                                   if (pb) {
+                                     CVPixelBufferRetain(pb);
+                                     if (prePb) CVPixelBufferRelease(prePb);
+                                     prePb = pb;
+                                   }
+                                   CFRelease(sb);
+                                   continue;
+                                 }
+                                 if (trimmed && CMTimeCompare(t, endT) > 0) {
+                                   CFRelease(sb);
+                                   continue;
+                                 }
                                  BOOL ok = YES;
-                                 if (pb && resize) {
-                                   CVPixelBufferRef outPb = NULL;
-                                   if (adaptor.pixelBufferPool)
-                                     CVPixelBufferPoolCreatePixelBuffer(NULL, adaptor.pixelBufferPool, &outPb);
-                                   if (outPb && xfer && VTPixelTransferSessionTransferImage(xfer, pb, outPb) == noErr)
-                                     ok = [adaptor appendPixelBuffer:outPb withPresentationTime:t];
-                                   else
-                                     ok = NO;
-                                   if (outPb)
-                                     CVPixelBufferRelease(outPb);
-                                 } else if (pb)
-                                   ok = [adaptor appendPixelBuffer:pb withPresentationTime:t];
+                                 if (prePb) {
+                                   if (CMTimeCompare(t, startT) > 0)
+                                     ok = emitPb(prePb, startT);
+                                   CVPixelBufferRelease(prePb);
+                                   prePb = NULL;
+                                 }
+                                 if (ok && pb)
+                                   ok = emitPb(pb, t);
                                  CFRelease(sb);
                                  if (!ok) {
                                    bad = YES;
                                    continue;
                                  }
-                                 int pct = (int)MIN(99, CMTimeGetSeconds(t) / total * 100);
+                                 int pct = (int)MIN(99, MAX(0, (CMTimeGetSeconds(t) - startSec) / span * 100));
                                  if (pct != lastPct) {
                                    lastPct = pct;
                                    recPost(@"exporting", totalMs, 0, 0, orig, pct, ain != nil, cname, dst, nil);
@@ -1502,6 +1557,15 @@ static void exportMp4(int gen, NSString *src, NSString *dst, int fmt, int qual, 
                                      [ain markAsFinished];
                                      dispatch_group_leave(g);
                                      return;
+                                   }
+                                   if (trimmed) {
+                                     CMTime pt = CMSampleBufferGetPresentationTimeStamp(sb);
+                                     CMTime dur = CMSampleBufferGetDuration(sb);
+                                     if ((CMTIME_IS_NUMERIC(dur) && CMTimeCompare(CMTimeAdd(pt, dur), startT) <= 0) ||
+                                         CMTimeCompare(pt, endT) >= 0) {
+                                       CFRelease(sb);
+                                       continue;
+                                     }
                                    }
                                    if (![ain appendSampleBuffer:sb])
                                      bad = YES;
@@ -2059,7 +2123,8 @@ static uint64_t gifFinish(PSGifWriter *g) {
   return sz > 0 ? (uint64_t)sz : 0;
 }
 
-static void exportGif(int gen, NSString *src, NSString *dst, int ow, int oh, int gfps, int64_t totalMs, uint64_t orig) {
+static void exportGif(int gen, NSString *src, NSString *dst, int ow, int oh, int gfps, int64_t totalMs, uint64_t orig,
+                      int64_t startMs, int64_t endMs) {
   AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:src] options:nil];
   NSError *err = nil;
   AVAssetReader *reader = [AVAssetReader assetReaderWithAsset:asset error:&err];
@@ -2068,6 +2133,11 @@ static void exportGif(int gen, NSString *src, NSString *dst, int ow, int oh, int
     recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"GIF", dst, @"读取源视频失败");
     return;
   }
+  BOOL trimmed = startMs > 0 || (endMs > 0 && endMs < totalMs);
+  int64_t sMs = trimmed ? MAX(0, startMs) : 0;
+  int64_t eMs = trimmed ? MIN(totalMs, endMs > sMs ? endMs : totalMs) : totalMs;
+  if (trimmed)
+    reader.timeRange = CMTimeRangeMake(CMTimeMake(sMs, 1000), CMTimeMake(eMs - sMs, 1000));
   AVAssetReaderTrackOutput *vout = [AVAssetReaderTrackOutput
       assetReaderTrackOutputWithTrack:vt
                        outputSettings:@{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA)}];
@@ -2098,7 +2168,8 @@ static void exportGif(int gen, NSString *src, NSString *dst, int ow, int oh, int
   }
   double step = 1.0 / gfps;
   int stepCs = MAX(2, (100 + gfps / 2) / gfps);
-  double nextWant = 0.0, prevTs = -1.0, total = MAX(0.001, totalMs / 1000.0);
+  double startSec = sMs / 1000.0, endSec = eMs / 1000.0;
+  double nextWant = startSec, prevTs = -1.0, span = MAX(0.001, endSec - startSec);
   int lastPct = -1;
   BOOL cancelled = NO;
   CMSampleBufferRef sb;
@@ -2109,6 +2180,10 @@ static void exportGif(int gen, NSString *src, NSString *dst, int ow, int oh, int
       break;
     }
     double t = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb));
+    if (trimmed && t > endSec + 1e-6) {
+      CFRelease(sb);
+      break;
+    }
     if (t + 1e-6 < nextWant) {
       CFRelease(sb);
       continue;
@@ -2166,7 +2241,7 @@ static void exportGif(int gen, NSString *src, NSString *dst, int ow, int oh, int
       gifAddFrame(&gif, rgbFrame, stepCs);
     }
     CFRelease(sb);
-    int pct = (int)MIN(98, t / total * 98.0);
+    int pct = (int)MIN(98, MAX(0, (t - startSec) / span * 98.0));
     if (pct - lastPct >= 5) {
       lastPct = pct;
       recPost(@"exporting", totalMs, 0, 0, orig, pct, 0, @"GIF", dst, nil);
@@ -2180,8 +2255,8 @@ static void exportGif(int gen, NSString *src, NSString *dst, int ow, int oh, int
     gifFree(&gif);
     [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
   } else {
-    if (prevTs >= 0.0 && total > prevTs) {
-      int tailCs = (int)lround((total - prevTs) * 100.0);
+    if (prevTs >= 0.0 && endSec > prevTs) {
+      int tailCs = (int)lround((endSec - prevTs) * 100.0);
       if (tailCs > stepCs)
         gifExtendPendingDelay(&gif, MIN(tailCs - stepCs, 300));
     }
@@ -2203,7 +2278,8 @@ static void exportGif(int gen, NSString *src, NSString *dst, int ow, int oh, int
   recPost(@"exported", totalMs, 0, bytes, orig, 100, 0, @"GIF", dst, nil);
 }
 
-int32_t ps_rec_export(moonbit_bytes_t dest_path, int32_t fmt, int32_t quality, int32_t max_side, int32_t gif_fps) {
+int32_t ps_rec_export(moonbit_bytes_t dest_path, int32_t fmt, int32_t quality, int32_t max_side, int32_t gif_fps,
+                      int32_t start_ms, int32_t end_ms) {
   if (!expGroup)
     expGroup = dispatch_group_create();
   if (atomic_load(&expRunning)) {
@@ -2220,6 +2296,13 @@ int32_t ps_rec_export(moonbit_bytes_t dest_path, int32_t fmt, int32_t quality, i
   int64_t totalMs = masterMs;
   uint64_t orig = masterBytes;
   int sw = masterW, sh = masterH, fps = masterFps, audio = masterAudio;
+  int64_t sMs = start_ms > 0 ? start_ms : 0;
+  int64_t eMs = (end_ms > 0 && end_ms < totalMs) ? end_ms : totalMs;
+  if (sMs >= eMs) {
+    sMs = 0;
+    eMs = totalMs;
+  }
+  BOOL trimmed = (sMs > 0 || eMs < totalMs);
   if (fmt == 3)
     fmt = 0;
   int gfps = gif_fps <= 0 ? 15 : gif_fps;
@@ -2231,7 +2314,7 @@ int32_t ps_rec_export(moonbit_bytes_t dest_path, int32_t fmt, int32_t quality, i
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     @autoreleasepool {
       BOOL sameCodec = (fmt == 0) == [mcodec hasPrefix:@"HEVC"];
-      if (fmt != 2 && quality == 0 && ow == sw && oh == sh && sameCodec) {
+      if (!trimmed && fmt != 2 && quality == 0 && ow == sw && oh == sh && sameCodec) {
         [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
         [NSFileManager.defaultManager createDirectoryAtPath:dst.stringByDeletingLastPathComponent
                                 withIntermediateDirectories:YES
@@ -2243,14 +2326,236 @@ int32_t ps_rec_export(moonbit_bytes_t dest_path, int32_t fmt, int32_t quality, i
         } else
           recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"保存文件失败");
       } else if (fmt == 2)
-        exportGif(gen, src, dst, ow, oh, gfps, totalMs, orig);
+        exportGif(gen, src, dst, ow, oh, gfps, totalMs, orig, sMs, eMs);
       else
-        exportMp4(gen, src, dst, fmt, quality, ow, oh, fps, totalMs, orig);
+        exportMp4(gen, src, dst, fmt, quality, ow, oh, fps, totalMs, orig, sMs, eMs);
     }
     atomic_store(&expRunning, 0);
     dispatch_group_leave(expGroup);
   });
   return 1;
+}
+
+static dispatch_queue_t trimQueue;
+static AVAssetImageGenerator *trimImgGen;
+static NSString *trimImgPath;
+static _Atomic int trimSession = 0;
+static _Atomic int trimFrameSeq = 0;
+static _Atomic int trimWorkerActive = 0;
+static int trimPendId, trimPendMs, trimPendW, trimPendH;
+static NSString *trimPendPath;
+
+static NSMutableData *makeBmpData(int w, int h) {
+  NSMutableData *out = [NSMutableData dataWithLength:54 + (size_t)w * h * 4];
+  uint8_t *hdr = out.mutableBytes;
+  uint32_t fsz = (uint32_t)out.length, off = 54, hsize = 40;
+  int32_t bw = w, bh = -h;
+  uint16_t planes = 1, bits = 32;
+  hdr[0] = 'B';
+  hdr[1] = 'M';
+  memcpy(hdr + 2, &fsz, 4);
+  memcpy(hdr + 10, &off, 4);
+  memcpy(hdr + 14, &hsize, 4);
+  memcpy(hdr + 18, &bw, 4);
+  memcpy(hdr + 22, &bh, 4);
+  memcpy(hdr + 26, &planes, 2);
+  memcpy(hdr + 28, &bits, 2);
+  return out;
+}
+
+static void drawCGImageIntoBmp(CGImageRef img, uint8_t *dst, int dstW, int dstH, int dx, int dy, int dw, int dh,
+                               BOOL cover) {
+  if (!img || dw <= 0 || dh <= 0) return;
+  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+  CGContextRef ctx = CGBitmapContextCreate(dst, (size_t)dstW, (size_t)dstH, 8, (size_t)dstW * 4, cs,
+                                           kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+  CGColorSpaceRelease(cs);
+  if (!ctx) return;
+  CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+  CGRect tile = CGRectMake(dx, dstH - dy - dh, dw, dh);
+  CGContextSaveGState(ctx);
+  CGContextClipToRect(ctx, tile);
+  double sw = (double)CGImageGetWidth(img), sh = (double)CGImageGetHeight(img);
+  CGRect drawRect = tile;
+  if (cover && sw > 0 && sh > 0) {
+    double s = MAX((double)dw / sw, (double)dh / sh);
+    double rw = sw * s, rh = sh * s;
+    drawRect = CGRectMake(CGRectGetMidX(tile) - rw * 0.5, CGRectGetMidY(tile) - rh * 0.5, rw, rh);
+  }
+  CGContextDrawImage(ctx, drawRect, img);
+  CGContextRestoreGState(ctx);
+  CGContextRelease(ctx);
+}
+
+static void trimPostBytes(NSDictionary *o, NSData *bytes) {
+  NSData *j = [NSJSONSerialization dataWithJSONObject:o options:0 error:nil];
+  mb_post("ps", j.bytes, j.length, bytes.bytes, bytes.length);
+}
+
+void ps_rec_strip(int32_t gen, int32_t count, int32_t thumb_w, int32_t thumb_h) {
+  if (!masterPath) return;
+  NSString *src = masterPath;
+  int64_t totalMs = MAX(1, masterMs);
+  int cnt = count < 1 ? 1 : (count > 20 ? 20 : count);
+  int tw = thumb_w < 16 ? 16 : (thumb_w > 160 ? 160 : thumb_w);
+  int th = thumb_h < 16 ? 16 : (thumb_h > 120 ? 120 : thumb_h);
+  int sess = atomic_load(&trimSession);
+  if (!trimQueue)
+    trimQueue = dispatch_queue_create("pinshot.trim", DISPATCH_QUEUE_SERIAL);
+  dispatch_async(trimQueue, ^{
+    @autoreleasepool {
+      if (atomic_load(&trimSession) != sess) return;
+      AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:src] options:nil];
+      AVAssetImageGenerator *ig = [AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
+      ig.appliesPreferredTrackTransform = YES;
+      ig.maximumSize = CGSizeMake(tw * 2, th * 2);
+      ig.requestedTimeToleranceBefore = CMTimeMake(120, 1000);
+      ig.requestedTimeToleranceAfter = CMTimeMake(120, 1000);
+      int totalW = cnt * tw;
+      NSMutableData *bmp = makeBmpData(totalW, th);
+      uint8_t *px = (uint8_t *)bmp.mutableBytes + 54;
+      BOOL any = NO;
+      for (int i = 0; i < cnt; i++) {
+        if (atomic_load(&trimSession) != sess) return;
+        int64_t tms = cnt > 1 ? (int64_t)((double)totalMs * ((double)i + 0.5) / (double)cnt) : 0;
+        CGImageRef img = [ig copyCGImageAtTime:CMTimeMake(tms, 1000) actualTime:NULL error:nil];
+        if (!img && i == 0)
+          img = [ig copyCGImageAtTime:kCMTimeZero actualTime:NULL error:nil];
+        if (img) {
+          drawCGImageIntoBmp(img, px, totalW, th, i * tw, 0, tw, th, YES);
+          CGImageRelease(img);
+          any = YES;
+        }
+      }
+      if (any && atomic_load(&trimSession) == sess) {
+        trimPostBytes(@{@"do" : @"rec-strip", @"gen" : @(gen), @"w" : @(totalW), @"h" : @(th)}, bmp);
+      }
+    }
+  });
+}
+
+void ps_rec_frame(int32_t req_id, int32_t ms, int32_t max_w, int32_t max_h) {
+  if (!masterPath) return;
+  NSString *src = masterPath;
+  int mw = max_w < 32 ? 32 : (max_w > 1920 ? 1920 : max_w);
+  int mh = max_h < 32 ? 32 : (max_h > 1080 ? 1080 : max_h);
+  int sess = atomic_load(&trimSession);
+  if (!trimQueue)
+    trimQueue = dispatch_queue_create("pinshot.trim", DISPATCH_QUEUE_SERIAL);
+  @synchronized(@"pinshot.trim.pend") {
+    trimPendId = req_id;
+    trimPendMs = ms < 0 ? 0 : ms;
+    trimPendW = mw;
+    trimPendH = mh;
+    trimPendPath = src;
+  }
+  atomic_fetch_add(&trimFrameSeq, 1);
+  if (atomic_exchange(&trimWorkerActive, 1) != 0) return;
+  dispatch_async(trimQueue, ^{
+    for (;;) {
+      int seq = atomic_load(&trimFrameSeq);
+      int rid, rms, rmw, rmh;
+      NSString *path;
+      @synchronized(@"pinshot.trim.pend") {
+        rid = trimPendId;
+        rms = trimPendMs;
+        rmw = trimPendW;
+        rmh = trimPendH;
+        path = trimPendPath;
+      }
+      if (atomic_load(&trimSession) != sess || !path) break;
+      @autoreleasepool {
+        if (!trimImgGen || ![trimImgPath isEqual:path]) {
+          if (trimImgGen) [trimImgGen cancelAllCGImageGeneration];
+          AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path] options:nil];
+          trimImgGen = [AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
+          trimImgGen.appliesPreferredTrackTransform = YES;
+          trimImgGen.requestedTimeToleranceBefore = CMTimeMake(16, 1000);
+          trimImgGen.requestedTimeToleranceAfter = CMTimeMake(16, 1000);
+          trimImgPath = path;
+        }
+        trimImgGen.maximumSize = CGSizeMake(rmw, rmh);
+        CMTime actual = kCMTimeZero;
+        CGImageRef img = [trimImgGen copyCGImageAtTime:CMTimeMake(rms, 1000) actualTime:&actual error:nil];
+        if (!img && rms > 0)
+          img = [trimImgGen copyCGImageAtTime:CMTimeMake(MAX(0, rms - 100), 1000) actualTime:&actual error:nil];
+        if (img && atomic_load(&trimSession) == sess) {
+          int sw = (int)CGImageGetWidth(img), sh = (int)CGImageGetHeight(img);
+          double s = MIN(1.0, MIN((double)rmw / MAX(1, sw), (double)rmh / MAX(1, sh)));
+          int ow = MAX(2, (int)(sw * s + 0.5));
+          int oh = MAX(2, (int)(sh * s + 0.5));
+          NSMutableData *bmp = makeBmpData(ow, oh);
+          drawCGImageIntoBmp(img, (uint8_t *)bmp.mutableBytes + 54, ow, oh, 0, 0, ow, oh, NO);
+          int ams = CMTIME_IS_NUMERIC(actual) ? (int)lround(CMTimeGetSeconds(actual) * 1000.0) : rms;
+          trimPostBytes(@{@"do" : @"rec-frame", @"id" : @(rid), @"ms" : @(ams), @"w" : @(ow), @"h" : @(oh)}, bmp);
+        }
+        if (img) CGImageRelease(img);
+      }
+      if (atomic_load(&trimFrameSeq) == seq) {
+        atomic_store(&trimWorkerActive, 0);
+        if (atomic_load(&trimFrameSeq) == seq || atomic_exchange(&trimWorkerActive, 1) != 0) break;
+      }
+    }
+    atomic_store(&trimWorkerActive, 0);
+  });
+}
+
+static int masterRdFd = -1;
+static NSString *masterRdPath;
+
+static void recMasterRdClose(void) {
+  @synchronized(@"pinshot.master.rd") {
+    if (masterRdFd >= 0) {
+      close(masterRdFd);
+      masterRdFd = -1;
+    }
+    masterRdPath = nil;
+  }
+}
+
+double ps_rec_master_size(void) {
+  NSString *p = masterPath;
+  if (!p.length) return 0.0;
+  return (double)fileSize(p);
+}
+
+moonbit_bytes_t ps_rec_master_read(double offset, int32_t length) {
+  if (length <= 0 || offset < 0.0) return moonbit_make_bytes(0, 0);
+  NSString *p = masterPath;
+  if (!p.length) return moonbit_make_bytes(0, 0);
+  moonbit_bytes_t out = moonbit_make_bytes(length, 0);
+  ssize_t got = 0;
+  @synchronized(@"pinshot.master.rd") {
+    if (masterRdFd < 0 || ![masterRdPath isEqualToString:p]) {
+      if (masterRdFd >= 0) close(masterRdFd);
+      masterRdFd = open(p.fileSystemRepresentation, O_RDONLY);
+      masterRdPath = masterRdFd >= 0 ? p : nil;
+    }
+    if (masterRdFd >= 0) {
+      got = pread(masterRdFd, out, (size_t)length, (off_t)offset);
+      if (got < 0) got = 0;
+    }
+  }
+  if ((int32_t)got == length) return out;
+  moonbit_bytes_t trimmed = moonbit_make_bytes((int32_t)got, 0);
+  if (got > 0) memcpy(trimmed, out, (size_t)got);
+  moonbit_decref(out);
+  return trimmed;
+}
+
+void ps_rec_trim_close(void) {
+  recMasterRdClose();
+  atomic_fetch_add(&trimSession, 1);
+  @synchronized(@"pinshot.trim.pend") {
+    trimPendPath = nil;
+  }
+  if (trimQueue) {
+    dispatch_async(trimQueue, ^{
+      if (trimImgGen) [trimImgGen cancelAllCGImageGeneration];
+      trimImgGen = nil;
+      trimImgPath = nil;
+    });
+  }
 }
 
 void ps_rec_export_cancel(void) { atomic_fetch_add(&expGen, 1); }
@@ -2279,6 +2584,7 @@ int32_t ps_rec_has_av1(void) { return 0; }
 moonbit_bytes_t ps_rec_preview(void) { return ps_data(masterPreview); }
 
 void ps_rec_end(void) {
+  ps_rec_trim_close();
   frameHide();
   drawRecording = NO;
   R.prepared = NO;

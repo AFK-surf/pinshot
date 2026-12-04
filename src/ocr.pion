@@ -27,6 +27,165 @@ let ocr_id : signals::Ref[Int] = signals::ref_new(0)
 
 let ocr_pending : Map[Int, Pin] = Map::new()
 
+let hl_ocr_rect : signals::Ref[Option[Rect]] = signals::ref_new(None)
+
+let hl_ocr_id : signals::Ref[Int] = signals::ref_new(0)
+
+let hl_ocr_words : signals::Signal[Array[OcrWord]] = signals::signal_ref([])
+
+fn hl_ocr_clear() -> Unit {
+  hl_ocr_rect.v = None
+  hl_ocr_id.v = 0
+  if hl_ocr_words.untracked().length() > 0 {
+    hl_ocr_words.set([])
+  }
+}
+
+fn hl_ocr_ensure() -> Unit {
+  let r = match sel.untracked() {
+    Some(v) if v.w >= 8 && v.h >= 8 => v
+    _ => return
+  }
+  match hl_ocr_rect.v {
+    Some(prev) if prev == r => return
+    _ => ()
+  }
+  match direct_crop_png(r, 96.0) {
+    Some(png) => {
+      ocr_id.v += 1
+      let id = ocr_id.v
+      hl_ocr_rect.v = Some(r)
+      hl_ocr_id.v = id
+      hl_ocr_words.set([])
+      if ps_ocr(id, png) == 0 {
+        hl_ocr_id.v = 0
+      }
+    }
+    None => ()
+  }
+}
+
+fn hl_nearest_word(words : Array[OcrWord], u : Double, v : Double, px_w : Double, px_h : Double) -> Int {
+  let exact = ocr_hit_word(words, u, v, px_w, px_h)
+  if exact >= 0 {
+    return exact
+  }
+  let mut best = -1
+  let mut best_score = 1.0e9
+  for i, w in words {
+    let cx = clamp(u, w.x, w.x + w.w)
+    let cy = clamp(v, w.y, w.y + w.h)
+    let dx = u - cx
+    let dy = v - cy
+    let score = dx * dx + dy * dy * 16.0
+    if score < best_score {
+      best_score = score
+      best = i
+    }
+  }
+  best
+}
+
+fn hl_snap_rects(
+  words : Array[OcrWord],
+  r : Rect,
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  k : Double,
+) -> Option[Array[(Double, Double)]] {
+  if words.length() == 0 || r.w <= 0 || r.h <= 0 {
+    return None
+  }
+  let rw = r.w.to_double()
+  let rh = r.h.to_double()
+  let u0 = (x0 - r.x.to_double()) / rw
+  let v0 = (y0 - r.y.to_double()) / rh
+  let i0 = ocr_hit_word(words, u0, v0, rw, rh)
+  if i0 < 0 {
+    return None
+  }
+  let u1 = clamp((x1 - r.x.to_double()) / rw, 0.0, 1.0)
+  let v1 = clamp((y1 - r.y.to_double()) / rh, 0.0, 1.0)
+  let i1 = hl_nearest_word(words, u1, v1, rw, rh)
+  if i1 < 0 {
+    return None
+  }
+  let lo = if i0 < i1 { i0 } else { i1 }
+  let hi = if i0 > i1 { i0 } else { i1 }
+  let out : Array[(Double, Double)] = []
+  let pad_x = 2.0 * k
+  let mut idx = lo
+  while idx <= hi {
+    let ln = words[idx].line
+    let mut lx0 = words[idx].x
+    let mut ly0 = words[idx].y
+    let mut lx1 = words[idx].x + words[idx].w
+    let mut ly1 = words[idx].y + words[idx].h
+    idx = idx + 1
+    while idx <= hi && words[idx].line == ln {
+      lx0 = dmin(lx0, words[idx].x)
+      ly0 = dmin(ly0, words[idx].y)
+      lx1 = dmax(lx1, words[idx].x + words[idx].w)
+      ly1 = dmax(ly1, words[idx].y + words[idx].h)
+      idx = idx + 1
+    }
+    let px0 = r.x.to_double() + lx0 * rw
+    let py0 = r.y.to_double() + ly0 * rh
+    let px1 = r.x.to_double() + lx1 * rw
+    let py1 = r.y.to_double() + ly1 * rh
+    let pad_y = dmax(1.5 * k, (py1 - py0) * 0.12)
+    let mut t_y = dmax(r.y.to_double(), py0 - pad_y)
+    let b_y = dmin(r.bottom().to_double(), py1 + pad_y)
+    if out.length() >= 2 {
+      let prev_i = out.length() - 1
+      let (prx, pby) = out[prev_i]
+      if pby > t_y {
+        let mid = (pby + t_y) * 0.5
+        out[prev_i] = (prx, mid)
+        t_y = mid
+      }
+    }
+    out.push((dmax(r.x.to_double(), px0 - pad_x), t_y))
+    out.push((dmin(r.right().to_double(), px1 + pad_x), b_y))
+  }
+  if out.length() >= 2 { Some(out) } else { None }
+}
+
+fn hl_hover_word_rect(
+  words : Array[OcrWord],
+  r : Rect,
+  x : Double,
+  y : Double,
+  k : Double,
+) -> Option[(Double, Double, Double, Double)] {
+  if words.length() == 0 || r.w <= 0 || r.h <= 0 {
+    return None
+  }
+  let rw = r.w.to_double()
+  let rh = r.h.to_double()
+  let u = (x - r.x.to_double()) / rw
+  let v = (y - r.y.to_double()) / rh
+  let i = ocr_hit_word(words, u, v, rw, rh)
+  if i < 0 {
+    return None
+  }
+  let w = words[i]
+  let px0 = r.x.to_double() + w.x * rw
+  let py0 = r.y.to_double() + w.y * rh
+  let px1 = px0 + w.w * rw
+  let py1 = py0 + w.h * rh
+  let pad_x = 2.0 * k
+  let pad_y = dmax(1.5 * k, (py1 - py0) * 0.12)
+  Some((
+    dmax(r.x.to_double(), px0 - pad_x),
+    dmax(r.y.to_double(), py0 - pad_y),
+    dmin(r.right().to_double(), px1 + pad_x),
+    dmin(r.bottom().to_double(), py1 + pad_y),
+  ))
+}
+
 fn ocr_parse_boxes(raw : String) -> Array[OcrWord] {
   let out : Array[OcrWord] = []
   for row in raw.split("\n") {
@@ -344,6 +503,12 @@ fn ocr_told(o : json::JsonObject, words : Option[Bytes]) -> Unit {
   let lang = str("lang")
   let fmt = str("fmt")
   log("ocr \{id}: why '\{why}', \{lang}, fmt '\{fmt}', \{raw.length()} bytes")
+  if id > 0 && id == hl_ocr_id.v {
+    if why == "" && fmt == "boxes" {
+      hl_ocr_words.set(ocr_parse_boxes(raw))
+    }
+    return
+  }
   let p = match ocr_pending.get(id) {
     Some(_v) => _v
     None => { return }

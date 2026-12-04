@@ -191,6 +191,14 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
       let n = fn(k : String) { jnum(o, k, 0.0).to_int() }
       rec_rect_told(n("x"), n("y"), n("w"), n("h"))
     }
+    "rec-strip" => {
+      let n = fn(k : String) { jnum(o, k, 0.0).to_int() }
+      rec_strip_told(n("gen"), n("w"), n("h"), bytes)
+    }
+    "rec-frame" => {
+      let n = fn(k : String) { jnum(o, k, 0.0).to_int() }
+      rec_frame_told(n("id"), n("ms"), n("w"), n("h"), bytes)
+    }
     "tick" => {
       let w = jnum(o, "wid", -1.0)
       if w >= 0.0 { pin_tick(w.to_int()) }

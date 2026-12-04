@@ -8,6 +8,10 @@ extern void mb_post(const char *, const char *, size_t, const uint8_t *, size_t)
 static NSStatusItem *statusItem;
 static BOOL trayVisible = YES;
 static NSString *trayMenuSpec;
+static NSMutableDictionary<NSNumber *, NSValue *> *hitInsets;
+static NSMutableSet<NSNumber *> *hitHeldWids;
+static NSMutableSet<NSNumber *> *cloakedWids;
+static NSTimer *hitInsetTimer;
 static BOOL testing(void) { return getenv("PINSHOT_TEST") != NULL; }
 static NSString *commandName(void) {
   return testing() ? @"org.motion-space.pinshot.test.command" : @"org.motion-space.pinshot.command";
@@ -414,6 +418,13 @@ int ps_own(int wid, int top) {
                                           object:w
                                            queue:nil
                                       usingBlock:^(NSNotification *n) {
+                                        [hitInsets removeObjectForKey:@(wid)];
+                                        [hitHeldWids removeObject:@(wid)];
+                                        [cloakedWids removeObject:@(wid)];
+                                        if (!hitInsets.count && hitInsetTimer) {
+                                          [hitInsetTimer invalidate];
+                                          hitInsetTimer = nil;
+                                        }
                                         for (id token in tokens)
                                           [NSNotificationCenter.defaultCenter removeObserver:token];
                                         [tokens removeAllObjects];
@@ -472,8 +483,60 @@ int32_t ps_win_revealed(int32_t wid) {
   return 1;
 }
 
+static void psHitInsetSync(void) {
+  if (!hitInsets.count) {
+    if (hitInsetTimer) {
+      [hitInsetTimer invalidate];
+      hitInsetTimer = nil;
+    }
+    return;
+  }
+  NSPoint p = NSEvent.mouseLocation;
+  BOOL down = NSEvent.pressedMouseButtons != 0;
+  for (NSNumber *key in [hitInsets.allKeys copy]) {
+    int wid = key.intValue;
+    NSWindow *w = mb_app_window_of(wid);
+    if (!w) {
+      [hitInsets removeObjectForKey:key];
+      [hitHeldWids removeObject:key];
+      [cloakedWids removeObject:key];
+      continue;
+    }
+    if ([cloakedWids containsObject:key]) {
+      if (!w.ignoresMouseEvents) w.ignoresMouseEvents = YES;
+      continue;
+    }
+    if (!w.visible) continue;
+    NSEdgeInsets ins = [hitInsets[key] edgeInsetsValue];
+    CGFloat s = w.backingScaleFactor > 0 ? w.backingScaleFactor : 1.0;
+    NSRect f = w.frame;
+    CGFloat x0 = NSMinX(f) + ins.left / s;
+    CGFloat y0 = NSMinY(f) + ins.bottom / s;
+    CGFloat rw = MAX(0.0, NSWidth(f) - (ins.left + ins.right) / s);
+    CGFloat rh = MAX(0.0, NSHeight(f) - (ins.top + ins.bottom) / s);
+    BOOL inside = NSPointInRect(p, NSMakeRect(x0, y0, rw, rh));
+    if (!down) {
+      [hitHeldWids removeObject:key];
+    } else if (inside && !w.ignoresMouseEvents) {
+      if (!hitHeldWids) hitHeldWids = [NSMutableSet set];
+      [hitHeldWids addObject:key];
+    }
+    BOOL wantIgnore = !(inside || (down && [hitHeldWids containsObject:key]));
+    if (w.ignoresMouseEvents != wantIgnore) w.ignoresMouseEvents = wantIgnore;
+  }
+  if (!hitInsets.count && hitInsetTimer) {
+    [hitInsetTimer invalidate];
+    hitInsetTimer = nil;
+  }
+}
+
 void ps_cloak(int wid, int on) {
   NSWindow *w = mb_app_window_of(wid);
+  if (!cloakedWids) cloakedWids = [NSMutableSet set];
+  if (on)
+    [cloakedWids addObject:@(wid)];
+  else
+    [cloakedWids removeObject:@(wid)];
   w.alphaValue = on ? 0 : 1;
   w.ignoresMouseEvents = on;
   if (!on && !wid && w.visible) {
@@ -481,6 +544,7 @@ void ps_cloak(int wid, int on) {
     [w makeKeyAndOrderFront:nil];
     [w makeFirstResponder:mbViewOf(w)];
   }
+  if (!on && hitInsets[@(wid)]) psHitInsetSync();
 }
 void ps_topmost(int wid, int on, int front) {
   NSWindow *w = mb_app_window_of(wid);
@@ -552,6 +616,7 @@ moonbit_bytes_t ps_window_rect(int wid) {
                                               NSHeight(r), 96 * s.backingScaleFactor]);
 }
 int ps_shift_down(void) { return (NSEvent.modifierFlags & NSEventModifierFlagShift) != 0; }
+int ps_alt_down(void) { return (NSEvent.modifierFlags & NSEventModifierFlagOption) != 0; }
 int ps_reduce_motion(void) {
   const char *env = getenv("PINSHOT_REDUCE_MOTION");
   if (env && env[0] && env[0] != '0') return 1;
@@ -681,7 +746,33 @@ void ps_shutter(void) {
 }
 void ps_set_capture_keep(int32_t keep) { (void)keep; }
 void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b) {
-  (void)wid; (void)l; (void)t; (void)r; (void)b;
+  NSWindow *w = mb_app_window_of(wid);
+  if (!w) return;
+  NSNumber *key = @(wid);
+  if (l <= 0 && t <= 0 && r <= 0 && b <= 0) {
+    [hitInsets removeObjectForKey:key];
+    [hitHeldWids removeObject:key];
+    w.ignoresMouseEvents = [cloakedWids containsObject:key];
+    if (!hitInsets.count && hitInsetTimer) {
+      [hitInsetTimer invalidate];
+      hitInsetTimer = nil;
+    }
+    return;
+  }
+  if (!hitInsets) hitInsets = [NSMutableDictionary dictionary];
+  hitInsets[key] = [NSValue valueWithEdgeInsets:NSEdgeInsetsMake(t, l, b, r)];
+  if (!testing()) {
+    psHitInsetSync();
+    if (!hitInsetTimer) {
+      hitInsetTimer = [NSTimer timerWithTimeInterval:1.0 / 60.0
+                                             repeats:YES
+                                               block:^(NSTimer *timer) {
+                                                 (void)timer;
+                                                 psHitInsetSync();
+                                               }];
+      [[NSRunLoop mainRunLoop] addTimer:hitInsetTimer forMode:NSRunLoopCommonModes];
+    }
+  }
 }
 int32_t ps_install_cli(moonbit_bytes_t version) { (void)version; return 0; }
 void ps_install_sync_meta(moonbit_bytes_t version) { (void)version; }
