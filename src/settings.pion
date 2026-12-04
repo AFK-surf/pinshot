@@ -201,8 +201,11 @@ fn init_key_choices() -> Unit {
   pin_choices.clear()
   confirm_choices.clear()
   restore_choices.clear()
+  translate_choices.clear()
   restore_choices.push((if hostapi::platform() == 0 { "⌃3" } else { "Ctrl+3" }, 2, 0x33))
   restore_choices.push(("不用快捷键", 0, 0))
+  translate_choices.push(("不用快捷键", 0, 0))
+  translate_choices.push((if hostapi::platform() == 0 { "⌃⌥T" } else { "Ctrl+Alt+T" }, 3, 0x54))
   if hostapi::platform() == 0 {
     for c in [("⌃⌥A", 3, 0x41), ("⌃1", 2, 0x31), ("F1", 0, 0x70), ("⌃⇧A", 6, 0x41)] {
       key_choices.push(c)
