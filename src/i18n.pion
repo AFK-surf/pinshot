@@ -214,7 +214,6 @@ fn make_en_words() -> Map[String, String] {
   m["点这里打开设置。"] = "Click here to open the settings."
   m["PinShot 有新版本："] = "A new version of PinShot: "
   m["点这里打开设置更新。"] = "Click here to update in the settings."
-  m["PinShot "] = "PinShot "
   m["关闭全部贴图后会自动更新；也可以点这里在设置里立即更新。"] = "It installs once all pins are closed, or click here to update now in the settings."
   m["常规"] = "General"
   m["截图与贴图"] = "Capture & pins"
