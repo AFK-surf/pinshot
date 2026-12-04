@@ -1,0 +1,181 @@
+fn gen_double(r : Rng) -> Double {
+  if r.chance(15) {
+    odd_doubles[r.int(0, odd_doubles.length() - 1)]
+  } else {
+    r.pick_double(-5000.0, 5000.0)
+  }
+}
+
+test "prop: clamp lands in [lo, hi] and keeps values already there (non-NaN input)" {
+  let r = rng(31)
+  for _ in 0..<20000 {
+    let a = gen_double(r)
+    let b = gen_double(r)
+    if a.is_nan() || b.is_nan() {
+      continue
+    }
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) }
+    let v = gen_double(r)
+    if v.is_nan() {
+      continue
+    }
+    let c = clamp(v, lo, hi)
+    if !(c >= lo && c <= hi) {
+      fail("clamp(\{v}, \{lo}, \{hi}) = \{c}")
+    }
+    if v >= lo && v <= hi && c != v {
+      fail("clamp moved an inside value")
+    }
+    let w = gen_double(r)
+    if !w.is_nan() && v <= w && clamp(v, lo, hi) > clamp(w, lo, hi) {
+      fail("clamp not monotone")
+    }
+  }
+  if !clamp(nan, 0.0, 1.0).is_nan() {
+    fail("clamp of NaN changed: update the NaN note in the invariants report")
+  }
+}
+
+test "prop: clampi lands in [lo, hi], or lo when the range is empty" {
+  let r = rng(32)
+  for _ in 0..<20000 {
+    let v = r.int(-100000, 100000)
+    let lo = r.int(-1000, 1000)
+    let hi = r.int(-1000, 1000)
+    let c = clampi(v, lo, hi)
+    if hi < lo {
+      if c != lo {
+        fail("clampi empty range")
+      }
+    } else if c < lo || c > hi || (v >= lo && v <= hi && c != v) {
+      fail("clampi(\{v}, \{lo}, \{hi}) = \{c}")
+    }
+  }
+}
+
+test "prop: rect_between spans its corners and within is the on-screen part of a rect" {
+  let r = rng(33)
+  for _ in 0..<20000 {
+    let (x0, y0, x1, y1) = (r.int(-3000, 9000), r.int(-3000, 9000), r.int(-3000, 9000), r.int(-3000, 9000))
+    let b = rect_between(x0, y0, x1, y1)
+    let (lx, hx) = if x0 < x1 { (x0, x1) } else { (x1, x0) }
+    let (ly, hy) = if y0 < y1 { (y0, y1) } else { (y1, y0) }
+    if b.x != lx || b.y != ly || b.right() != hx || b.bottom() != hy || b.w < 0 || b.h < 0 {
+      fail("rect_between(\{x0},\{y0},\{x1},\{y1})")
+    }
+    let (w, h) = (r.int(0, 8000), r.int(0, 5000))
+    let ix0 = if b.x > 0 { b.x } else { 0 }
+    let iy0 = if b.y > 0 { b.y } else { 0 }
+    let ix1 = if b.right() < w { b.right() } else { w }
+    let iy1 = if b.bottom() < h { b.bottom() } else { h }
+    match b.within(w, h) {
+      Some(c) => {
+        if c.x != ix0 || c.y != iy0 || c.right() != ix1 || c.bottom() != iy1 || c.w <= 0 || c.h <= 0 {
+          fail("within is not the intersection")
+        }
+        if c.within(w, h) != Some(c) {
+          fail("within not idempotent")
+        }
+      }
+      None => if ix1 > ix0 && iy1 > iy0 { fail("within lost a non-empty intersection") }
+    }
+  }
+}
+
+test "prop: num prints at most two decimals that read back within 0.005, never an exponent" {
+  let r = rng(34)
+  for i in 0..<20000 {
+    let v = if i % 3 == 0 { r.int(-2000000, 2000000).to_double() / 100.0 } else { r.real(-1000000.0, 1000000.0) }
+    let s = num(v)
+    if str_contains(s, "e") || str_contains(s, "n") || str_contains(s, "i") {
+      fail("num(\{v}) = \{s}")
+    }
+    let dot = s.split(".")
+    if dot.length() > 2 || (dot.length() == 2 && (dot[1].length() > 2 || dot[1].length() == 0)) {
+      fail("num(\{v}) = \{s} has more than two decimals")
+    }
+    if s == "-0" {
+      fail("num prints -0")
+    }
+    let back = parse_double_or(s, 1.0e300)
+    if (back - v).abs() > 0.005 + 1.0e-9 * v.abs() {
+      fail("num(\{v}) = \{s} reads back as \{back}")
+    }
+  }
+}
+
+fn channels_between(a : Int64, b : Int64, c : Int64) -> Bool {
+  for s in [0, 8, 16, 24] {
+    let ca = (a >> s) & 0xFFL
+    let cb = (b >> s) & 0xFFL
+    let cc = (c >> s) & 0xFFL
+    let (lo, hi) = if ca < cb { (ca, cb) } else { (cb, ca) }
+    if cc < lo || cc > hi {
+      return false
+    }
+  }
+  true
+}
+
+fn gen_rgba(r : Rng) -> Int64 {
+  (r.int(0, 0xFFFF).to_int64() << 16) | r.int(0, 0xFFFF).to_int64()
+}
+
+test "prop: mix and mix_rgba hit both ends and stay between them per channel" {
+  let r = rng(35)
+  for _ in 0..<20000 {
+    let a = gen_rgba(r)
+    let b = gen_rgba(r)
+    let t = if r.chance(10) { [-1.0, 0.0, 1.0, 2.0, inf, -inf][r.int(0, 5)] } else { r.real(0.0, 1.0) }
+    for f in [0, 1] {
+      let c = if f == 0 { mix(a, b, t) } else { mix_rgba(a, b, t) }
+      if !channels_between(a, b, c) || c < 0L || c > 0xFFFFFFFFL {
+        fail("mix \{f} of \{a}, \{b} at \{t} = \{c}")
+      }
+      let c0 = if f == 0 { mix(a, b, 0.0) } else { mix_rgba(a, b, 0.0) }
+      let c1 = if f == 0 { mix(a, b, 1.0) } else { mix_rgba(a, b, 1.0) }
+      if c0 != a || c1 != b {
+        fail("mix \{f} misses an end")
+      }
+    }
+  }
+}
+
+test "prop: superellipse corner fits the rect and its control point lies on the corner" {
+  let r = rng(36)
+  for _ in 0..<20000 {
+    let w = r.pick_double(0.0, 600.0)
+    let h = r.pick_double(0.0, 600.0)
+    let rad = r.pick_double(-10.0, 400.0)
+    let (rr, c) = superellipse_params(w, h, rad)
+    let room = dmin(w, h) / 2.0
+    if rr < 0.0 || rr > room + 1.0e-9 || c < 0.0 || c > rr + 1.0e-9 {
+      fail("superellipse_params(\{w}, \{h}, \{rad}) = (\{rr}, \{c})")
+    }
+  }
+}
+
+test "prop: hex6 is the colour's six hex digits" {
+  let r = rng(37)
+  let hex = "0123456789ABCDEF"
+  for _ in 0..<5000 {
+    let c = r.int(0, 0xFFFFFF)
+    let s = hex6(c)
+    if s.length() != 7 || s.code_unit_at(0) != 35 {
+      fail("hex6(\{c}) = \{s}")
+    }
+    let mut back = 0
+    for i in 1..<7 {
+      let mut d = -1
+      for j in 0..<16 {
+        if hex.code_unit_at(j) == s.code_unit_at(i) {
+          d = j
+        }
+      }
+      back = back * 16 + d
+    }
+    if back != c {
+      fail("hex6(\{c}) = \{s} reads back as \{back}")
+    }
+  }
+}
