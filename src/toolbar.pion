@@ -673,6 +673,30 @@ fn style_pill_width(grp : Int, has_col : Bool) -> Double {
   bar_pad * 2.0 + style_left_width(grp) + sz_w + col_w
 }
 
+fn style_has_color() -> Bool {
+  let t = tool.get()
+  if t != Move {
+    !is_mosaic_tool(t) && t != Focus && t != Eraser
+  } else {
+    match selected.get() {
+      Some(id) =>
+        match mark_index(id) {
+          Some(i) => {
+            let mt = marks.get()[i].tool
+            !is_mosaic_tool(mt) && mt != Focus
+          }
+          // (a mark being dragged is out of marks, drawn as the draft, until it is let go)
+          None =>
+            match draft.get() {
+              Some(d) if d.id == id => !is_mosaic_tool(d.tool) && d.tool != Focus
+              _ => true
+            }
+        }
+      None => true
+    }
+  }
+}
+
 fn style_row(row : view::View) -> Unit {
   let active_grp = fn() -> Int {
     let t = tool.get()
@@ -688,29 +712,7 @@ fn style_row(row : view::View) -> Unit {
       0
     }
   }
-  let has_color = fn() -> Bool {
-    let t = tool.get()
-    if t != Move {
-      !is_mosaic_tool(t) && t != Focus && t != Eraser
-    } else {
-      match selected.get() {
-        Some(id) =>
-          match mark_index(id) {
-            Some(i) => {
-              let mt = marks.get()[i].tool
-              !is_mosaic_tool(mt) && mt != Focus
-            }
-            // (a mark being dragged is out of marks, drawn as the draft, until it is let go)
-            None =>
-              match draft.get() {
-                Some(d) if d.id == id => !is_mosaic_tool(d.tool) && d.tool != Focus
-                _ => true
-              }
-          }
-        None => true
-      }
-    }
-  }
+  let has_color = style_has_color
   let init_grp = signals::untracked(active_grp)
   let init_col = signals::untracked(has_color)
   let shown_grp : signals::Signal[Int] = signals::signal(init_grp)

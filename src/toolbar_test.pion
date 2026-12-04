@@ -1,0 +1,40 @@
+test "toolbar: the style row shows colours for the picked mark's kind, also while it is dragged" {
+  let r = rng(91)
+  let kinds = [Box, Oval, Arrow, Line, Pen, Mosaic, MosaicBrush, Blur, Focus, Number, Words]
+  let saved_tool = tool.untracked()
+  for _ in 0..<600 {
+    let ms : Array[Mark] = []
+    let n = r.int(1, 8)
+    for i in 0..<n {
+      ms.push(Mark::{ id: 100 + i, tool: kinds[r.int(0, kinds.length() - 1)], pts: [(1.0, 2.0), (30.0, 40.0)], color: 0L, size: 1, n: 0, words: "" })
+    }
+    let at = r.int(0, n - 1)
+    let m = ms[at]
+    let want = !is_mosaic_tool(m.tool) && m.tool != Focus
+    tool.set(Move)
+    marks.set(ms)
+    draft.set(None)
+    selected.set(Some(m.id))
+    if style_has_color() != want {
+      panic("style row colours wrong for a picked \{tool_glyph(m.tool)} mark")
+    }
+    let rest : Array[Mark] = []
+    for i, x in ms {
+      if i != at {
+        rest.push(x)
+      }
+    }
+    marks.set(rest)
+    draft.set(Some(m))
+    if style_has_color() != want {
+      panic("style row colours wrong while a \{tool_glyph(m.tool)} mark is dragged")
+    }
+    let t = kinds[r.int(0, kinds.length() - 1)]
+    tool.set(t)
+    if style_has_color() != (!is_mosaic_tool(t) && t != Focus && t != Eraser) {
+      panic("style row colours wrong for the \{tool_glyph(t)} tool")
+    }
+  }
+  reset_marks()
+  tool.set(saved_tool)
+}
