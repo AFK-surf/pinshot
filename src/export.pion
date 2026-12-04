@@ -19,9 +19,13 @@ fn direct_crop_png(r : Rect, dpi : Double) -> Option[Bytes] {
   if rgba.length() != r.w * r.h * 4 {
     return None
   }
-  let pr = pixels::PngRows::new(r.w, r.h)
-  pr.add(pixels::bytes_to_fixed(rgba), r.h)
-  Some(pixels::png_with_dpi(pr.end(), dpi))
+  Some(rgba_png(rgba, r.w, r.h, dpi))
+}
+
+fn rgba_png(rgba : Bytes, w : Int, h : Int, dpi : Double) -> Bytes {
+  let pr = pixels::PngRows::new(w, h)
+  pr.add(pixels::bytes_to_fixed(rgba), h)
+  pixels::png_with_dpi(pr.end(), dpi)
 }
 
 fn picture_of_part(done : (Option[Bytes]) -> Unit, framed~ : Bool = true) -> Unit {

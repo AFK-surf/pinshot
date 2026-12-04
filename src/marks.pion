@@ -501,22 +501,26 @@ fn blur_grid(m : Mark, k : Double) -> Option[BlurGrid] {
   let key = "mem:blur/\{frozen_key.untracked()}/\{cell}/\{sample}"
   if !blur_images.contains(key) {
     let t0 = ps_now_ms()
-    let px = Array::make(gw * gh * 4, (0x00 as Byte))
-    for j in 0..<gh {
-      for i in 0..<gw {
-        let c = cell_mean(i, j, cell, sample)
-        let at = (j * gw + i) * 4
-        px[at] = ((c >> 16) & 0xFF).to_byte()
-        px[at + 1] = ((c >> 8) & 0xFF).to_byte()
-        px[at + 2] = (c & 0xFF).to_byte()
-        px[at + 3] = (0xff as Byte)
-      }
-    }
-    ui::add_image(key, shown_bytes(gw, gh, bytes_from_arr(px)))
+    ui::add_image(key, blur_picture(gw, gh, cell, sample))
     blur_images[key] = true
     log("blur picture \{gw}x\{gh} in \{num(ps_now_ms() - t0)} ms")
   }
   Some(BlurGrid::{ key, r, cell, gw, gh })
+}
+
+fn blur_picture(gw : Int, gh : Int, cell : Int, sample : Int) -> Bytes {
+  let px = Array::make(gw * gh * 4, (0x00 as Byte))
+  for j in 0..<gh {
+    for i in 0..<gw {
+      let c = cell_mean(i, j, cell, sample)
+      let at = (j * gw + i) * 4
+      px[at] = ((c >> 16) & 0xFF).to_byte()
+      px[at + 1] = ((c >> 8) & 0xFF).to_byte()
+      px[at + 2] = (c & 0xFF).to_byte()
+      px[at + 3] = (0xff as Byte)
+    }
+  }
+  shown_bytes(gw, gh, bytes_from_arr(px))
 }
 
 fn cell_mean(gx : Int, gy : Int, cell : Int, sample : Int) -> Int {
