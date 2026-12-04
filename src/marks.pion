@@ -623,9 +623,24 @@ fn mark_hit(m : Mark, x : Double, y : Double, k : Double, inside : Bool) -> Bool
       let (x1, y1) = m.pts[m.pts.length() - 1]
       let rx = dmax((x1 - x0).abs() / 2.0, 0.5)
       let ry = dmax((y1 - y0).abs() / 2.0, 0.5)
-      let dx = (x - (x0 + x1) / 2.0) / rx
-      let dy = (y - (y0 + y1) / 2.0) / ry
-      (inside && dx * dx + dy * dy <= 1.0) || ((dx * dx + dy * dy).sqrt() - 1.0).abs() * dmin(rx, ry) <= reach
+      let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+      let dx = (x - cx) / rx
+      let dy = (y - cy) / ry
+      if inside && dx * dx + dy * dy <= 1.0 {
+        return true
+      }
+      // (the distance to the drawn ellipse, not |r - 1| * min(rx, ry): on a flat oval that let presses far past its
+      // ends take it)
+      let mut prev = (cx + rx, cy)
+      for i in 1..=64 {
+        let a = i.to_double() * 3.141592653589793 / 32.0
+        let p = (cx + rx * dmath::cos(a), cy + ry * dmath::sin(a))
+        if to_segment(x, y, prev, p) <= reach {
+          return true
+        }
+        prev = p
+      }
+      false
     }
     Mosaic | Blur => {
       let (x0, y0) = m.pts[0]
@@ -694,6 +709,16 @@ test "mark hit" {
   assert_false(mark_hit(oval, 50.0, 25.0, 1.0, false))
   let moved = moved_by(line, 10.0, 5.0)
   assert_true(moved.pts[1].0 == 110.0 && moved.pts[1].1 == 5.0)
+}
+
+test "oval hit: a flat ellipse does not grab presses past its ends" {
+  let m = Mark::{ id: 1, tool: Oval, pts: [(0.0, 0.0), (200.0, 20.0)], color: 0L, size: 1, n: 0, words: "" }
+  assert_false(mark_hit(m, 230.0, 10.0, 1.0, false))
+  assert_false(mark_hit(m, 230.0, 10.0, 1.0, true))
+  assert_true(mark_hit(m, 200.0, 10.0, 1.0, false))
+  assert_true(mark_hit(m, 100.0, 25.0, 1.0, false))
+  assert_true(mark_hit(m, 100.0, 10.0, 1.0, true))
+  assert_false(mark_hit(m, 100.0, 10.0, 1.0, false))
 }
 
 let selected : signals::Signal[Option[Int]] = signals::signal_by(None, same=fn(a, b) {
