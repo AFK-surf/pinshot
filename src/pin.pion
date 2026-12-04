@@ -648,13 +648,28 @@ fn size_pin(p : Pin, s : PinSizing) -> Unit {
   if q.length() < 2 || s.w <= 0.0 || s.h <= 0.0 {
     return
   }
-  let (dx, dy) = (q[0] - s.px, q[1] - s.py)
+  let (zx, zy, nx, ny, nw, nh) = pin_sized(s, p.w, p.h, q[0] - s.px, q[1] - s.py, ps_shift_down() == 0)
+  signals::start_batch()
+  p.zx.set(zx)
+  p.zy.set(zy)
+  p.zoomed_at.set(now_of(p))
+  signals::end_batch()
+  ps_place(p.wid.v, nx.round().to_int(), ny.round().to_int(), nw.to_int(), nh.to_int(), 0, 0)
+}
+
+fn pin_sized(
+  s : PinSizing,
+  pw : Int,
+  ph : Int,
+  dx : Double,
+  dy : Double,
+  keep_aspect : Bool,
+) -> (Double, Double, Double, Double, Double, Double) {
   let (l, r, t, b) = ((s.edge & 1) != 0, (s.edge & 2) != 0, (s.edge & 4) != 0, (s.edge & 8) != 0)
   let sx = (s.w + (if r { dx } else if l { -dx } else { 0.0 })) / s.w
   let sy = (s.h + (if b { dy } else if t { -dy } else { 0.0 })) / s.h
   let across = l || r
   let down = t || b
-  let keep_aspect = ps_shift_down() == 0
   let (kx, ky) = if keep_aspect {
     let raw = if across && down {
       (sx * s.w * s.w + sy * s.h * s.h) / (s.w * s.w + s.h * s.h)
@@ -672,8 +687,8 @@ fn size_pin(p : Pin, s : PinSizing) -> Unit {
   }
   let zx = clamp(s.zx * kx, 0.1, 8.0)
   let zy = clamp(s.zy * ky, 0.1, 8.0)
-  let nw = dmax(16.0, (p.w.to_double() * zx).round())
-  let nh = dmax(16.0, (p.h.to_double() * zy).round())
+  let nw = dmax(16.0, (pw.to_double() * zx).round())
+  let nh = dmax(16.0, (ph.to_double() * zy).round())
   let nx = if l {
     s.x + s.w - nw
   } else if r {
@@ -692,12 +707,7 @@ fn size_pin(p : Pin, s : PinSizing) -> Unit {
   } else {
     s.y
   }
-  signals::start_batch()
-  p.zx.set(zx)
-  p.zy.set(zy)
-  p.zoomed_at.set(now_of(p))
-  signals::end_batch()
-  ps_place(p.wid.v, nx.round().to_int(), ny.round().to_int(), nw.to_int(), nh.to_int(), 0, 0)
+  (zx, zy, nx, ny, nw, nh)
 }
 
 let pin_roots : Map[Int, view::View] = Map::new()
