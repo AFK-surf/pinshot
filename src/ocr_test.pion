@@ -393,3 +393,49 @@ test "ocr: a drag selects from the word pressed to the word under the pointer, h
   clicks(3, 2.0e7)
   assert_true(p.ocr_sel.untracked() == Some((0, 2)))
 }
+
+test "ocr: a press on a pin's text anchors at the word pressed, not where the system pointer is; select all by its key" {
+  let ws = [
+    ow(0, 0, false, 0.05, 0.1, 0.15, 0.1, "one"),
+    ow(0, 0, true, 0.25, 0.1, 0.15, 0.1, "two"),
+    ow(0, 0, true, 0.45, 0.1, 0.15, 0.1, "three"),
+    ow(1, 1, false, 0.05, 0.5, 0.15, 0.1, "four"),
+    ow(1, 1, true, 0.25, 0.5, 0.15, 0.1, "five"),
+    ow(1, 1, true, 0.65, 0.5, 0.15, 0.1, "six"),
+  ]
+  let p = new_pin(tiny_png(), 400, 200)
+  let what = "pin:ocr-test"
+  let wid = 987001
+  pins[what] = p
+  p.ocr_on.set(true)
+  p.ocr.set(PinOcr::Ready(ws, ocr_full_text(ws)))
+  let t = ui::Tester::tree(pin_window(wid, what), w=400.0, h=200.0)
+  t.frame()
+  let r = rng(61)
+  for round in 0..<24 {
+    let a = r.int(0, ws.length() - 1)
+    let b = (a + r.int(1, ws.length() - 1)) % ws.length()
+    let cx = fn(i : Int) { (ws[i].x + ws[i].w * 0.5) * 400.0 }
+    let cy = fn(i : Int) { (ws[i].y + ws[i].h * 0.5) * 200.0 }
+    t.drag(cx(a), cy(a), cx(b), cy(b), steps=6)
+    t.frame(ms=500.0)
+    match p.ocr_sel.untracked() {
+      Some((x, y)) if x == a && y == b => ()
+      Some((x, y)) => panic("round \{round}: drag \{a}->\{b} on the pin selected \{x}..\{y}")
+      None => panic("round \{round}: drag \{a}->\{b} on the pin selected nothing")
+    }
+  }
+  for mods in [shortcut_mod(), 0] {
+    p.ocr_sel.set(None)
+    t.key(ui::key_code_select_all, mods=mods)
+    t.frame(ms=16.0)
+    assert_true(p.ocr_sel.untracked() == Some((0, ws.length() - 1)))
+  }
+  p.ocr_sel.set(None)
+  t.key(ui::key_of_char('a'), mods=shortcut_mod())
+  t.frame(ms=16.0)
+  assert_true(p.ocr_sel.untracked() == Some((0, ws.length() - 1)))
+  t.dispose()
+  pins.remove(what)
+  pin_roots.remove(wid)
+}
