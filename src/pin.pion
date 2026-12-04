@@ -515,7 +515,7 @@ fn shown_bytes(w : Int, h : Int, px : Bytes) -> Bytes {
     return pixels::png(w, h, pixels::bytes_to_fixed(px))
   }
   let size = 54 + n * 4
-  let b = Array::make(size, (0x00 as Byte))
+  let b = Bytes::new(size)
   let le32 = fn(at : Int, v : Int) {
     b[at] = (v & 0xFF).to_byte()
     b[at + 1] = ((v >> 8) & 0xFF).to_byte()
@@ -540,7 +540,7 @@ fn shown_bytes(w : Int, h : Int, px : Bytes) -> Bytes {
     b[o + 2] = px[s]
     b[o + 3] = (0xff as Byte)
   }
-  bytes_from_arr(b)
+  b
 }
 
 fn picture_rgba(b : Bytes) -> Option[(Int, Int, Bytes)] {

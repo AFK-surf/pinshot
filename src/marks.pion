@@ -501,50 +501,71 @@ fn blur_grid(m : Mark, k : Double) -> Option[BlurGrid] {
   let key = "mem:blur/\{frozen_key.untracked()}/\{cell}/\{sample}"
   if !blur_images.contains(key) {
     let t0 = ps_now_ms()
-    let px = Array::make(gw * gh * 4, (0x00 as Byte))
-    for j in 0..<gh {
-      for i in 0..<gw {
-        let c = cell_mean(i, j, cell, sample)
-        let at = (j * gw + i) * 4
-        px[at] = ((c >> 16) & 0xFF).to_byte()
-        px[at + 1] = ((c >> 8) & 0xFF).to_byte()
-        px[at + 2] = (c & 0xFF).to_byte()
-        px[at + 3] = (0xff as Byte)
-      }
-    }
-    ui::add_image(key, shown_bytes(gw, gh, bytes_from_arr(px)))
+    ui::add_image(key, blur_picture(gw, gh, cell, sample))
     blur_images[key] = true
     log("blur picture \{gw}x\{gh} in \{num(ps_now_ms() - t0)} ms")
   }
   Some(BlurGrid::{ key, r, cell, gw, gh })
 }
 
-fn cell_mean(gx : Int, gy : Int, cell : Int, sample : Int) -> Int {
+fn blur_picture(gw : Int, gh : Int, cell : Int, sample : Int) -> Bytes {
+  let px = Bytes::new(gw * gh * 4)
   let off = (sample - cell) / 2
+  let grid = mean_grid_of(cell, sample)
+  for j in 0..<gh {
+    for i in 0..<gw {
+      let c = match grid {
+        Some(g) => {
+          let at = j * g.gw + i
+          let v = g.means[at]
+          if v >= 0 {
+            v
+          } else {
+            let m = mean_color(i * cell - off, j * cell - off, sample)
+            g.means[at] = m
+            m
+          }
+        }
+        None => mean_color(i * cell - off, j * cell - off, sample)
+      }
+      let at = (j * gw + i) * 4
+      px[at] = ((c >> 16) & 0xFF).to_byte()
+      px[at + 1] = ((c >> 8) & 0xFF).to_byte()
+      px[at + 2] = (c & 0xFF).to_byte()
+      px[at + 3] = (0xff as Byte)
+    }
+  }
+  shown_bytes(gw, gh, px)
+}
+
+fn mean_grid_of(cell : Int, sample : Int) -> Option[MeanGrid] {
   let key = frozen_key.untracked()
+  if key == "" {
+    return None
+  }
   let gw = (mon.v.w + cell - 1) / cell + 1
   let gh = (mon.v.h + cell - 1) / cell + 1
-  if gx < 0 || gy < 0 || gx >= gw || gy >= gh || key == "" {
-    return mean_color(gx * cell - off, gy * cell - off, sample)
-  }
-  let mut found : Option[MeanGrid] = None
   for mg in mean_grids {
     if mg.key == key && mg.cell == cell && mg.sample == sample && mg.gw == gw && mg.gh == gh {
-      found = Some(mg)
-      break
+      return Some(mg)
     }
   }
-  let g = match found {
-    Some(g) => g
-    None => {
-      let g = MeanGrid::{ key, cell, sample, gw, gh, means: Array::make(gw * gh, -1) }
-      if mean_grids.length() >= 3 {
-        let _ = ui::array_remove_at(mean_grids, 0)
-      }
-      mean_grids.push(g)
-      g
-    }
+  let g = MeanGrid::{ key, cell, sample, gw, gh, means: Array::make(gw * gh, -1) }
+  if mean_grids.length() >= 3 {
+    let _ = ui::array_remove_at(mean_grids, 0)
   }
+  mean_grids.push(g)
+  Some(g)
+}
+
+fn cell_mean(gx : Int, gy : Int, cell : Int, sample : Int) -> Int {
+  let off = (sample - cell) / 2
+  let gw = (mon.v.w + cell - 1) / cell + 1
+  let gh = (mon.v.h + cell - 1) / cell + 1
+  if gx < 0 || gy < 0 || gx >= gw || gy >= gh || frozen_key.untracked() == "" {
+    return mean_color(gx * cell - off, gy * cell - off, sample)
+  }
+  guard mean_grid_of(cell, sample) is Some(g) else { return mean_color(gx * cell - off, gy * cell - off, sample) }
   let i = gy * gw + gx
   let v = g.means[i]
   if v >= 0 {
