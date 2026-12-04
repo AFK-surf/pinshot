@@ -103,5 +103,33 @@ test "pin: the same picture pinned again finds the open pin, any other picture d
   pins.clear()
   for kp in saved {
     pins[kp.0] = kp.1
+
+test "pin: bmp_rgba refuses a BMP whose header points outside it or whose size overflows" {
+  let head = fn(w : Int, h : Int, bpp : Int, off : Int) -> Bytes {
+    let b : Array[Byte] = Array::make(64, (0x7F as Byte))
+    let put = fn(at : Int, v : Int) {
+      for k in 0..<4 {
+        b[at + k] = ((v >> (8 * k)) & 0xFF).to_byte()
+      }
+    }
+    b[0] = (66 as Byte)
+    b[1] = (77 as Byte)
+    put(10, off)
+    put(14, 40)
+    put(18, w)
+    put(22, h)
+    put(26, 1)
+    b[28] = bpp.to_byte()
+    b[29] = (0 as Byte)
+    put(30, 0)
+    bytes_from_arr(b)
+  }
+  assert_true(bmp_rgba(head(0x40000000, 1, 24, 54)).is_none())
+  assert_true(bmp_rgba(head(1, 1, 24, -52)).is_none())
+  assert_true(bmp_rgba(head(1, 1, 24, 0x7FFFFFF0)).is_none())
+  assert_true(bmp_rgba(head(2, 2, 24, 54)).is_none())
+  match bmp_rgba(head(1, 1, 24, 54)) {
+    Some((w, h, px)) => assert_true(w == 1 && h == 1 && px.length() == 4)
+    None => assert_true(false)
   }
 }

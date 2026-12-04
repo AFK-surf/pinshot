@@ -570,12 +570,15 @@ fn bmp_rgba(b : Bytes) -> Option[(Int, Int, Bytes)] {
   if w <= 0 || h <= 0 || (bpp != 32 && bpp != 24) || (comp != 0 && comp != 3) || (comp == 3 && bpp != 32) {
     return None
   }
+  if off < 0 || off > n || w.to_int64() * h.to_int64() > 0x10000000L {
+    return None
+  }
   if comp == 3 && (le32(54) != 0x00FF0000 || le32(58) != 0x0000FF00 || le32(62) != 0x000000FF) {
     return None
   }
   let bpx = bpp / 8
   let stride = (w * bpx + 3) / 4 * 4
-  if off + stride * h > n {
+  if stride * h > n - off {
     return None
   }
   let mut any_alpha = false
