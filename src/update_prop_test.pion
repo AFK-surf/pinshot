@@ -11,7 +11,7 @@ fn gen_version(r : Rng) -> String {
       _ => r.int(0, 12)
     }
     let digits = part.to_string()
-    if r.chance(10) && digits.length() < 9 {
+    if r.percent(10) && digits.length() < 9 {
       sb.write_char('0')
     }
     sb.write_string(digits)

@@ -11,7 +11,7 @@ fn gen_coord(r : Rng) -> Double {
 fn gen_words(r : Rng) -> String {
   let sb = StringBuilder::new()
   for _ in 0..<r.int(0, 6) {
-    if r.chance(30) {
+    if r.percent(30) {
       sb.write_string("字")
     } else {
       sb.write_char(int_to_char(r.int(0x61, 0x7A)))
@@ -95,8 +95,8 @@ test "prop: mark_hit with inside=false implies inside=true" {
     let m = gen_any_mark(r)
     let k = gen_k(r)
     let (bx0, by0, bx1, by1) = mark_box(m, k)
-    let x = r.real(bx0 - 30.0, bx1 + 30.0).round()
-    let y = r.real(by0 - 30.0, by1 + 30.0).round()
+    let x = r.double(bx0 - 30.0, bx1 + 30.0).round()
+    let y = r.double(by0 - 30.0, by1 + 30.0).round()
     if mark_hit(m, x, y, k, false) && !mark_hit(m, x, y, k, true) {
       fail("inside monotone: \{mark_str(m)} at (\{x},\{y}) k=\{k}")
     }
@@ -109,11 +109,11 @@ test "prop: mark_hit is invariant under moving mark and point together" {
     let m = gen_any_mark(r)
     let k = gen_k(r)
     let (bx0, by0, bx1, by1) = mark_box(m, k)
-    let x = r.real(bx0 - 30.0, bx1 + 30.0).round()
-    let y = r.real(by0 - 30.0, by1 + 30.0).round()
+    let x = r.double(bx0 - 30.0, bx1 + 30.0).round()
+    let y = r.double(by0 - 30.0, by1 + 30.0).round()
     let dx = r.int(-500, 500).to_double()
     let dy = r.int(-500, 500).to_double()
-    let inside = r.chance(50)
+    let inside = r.percent(50)
     if mark_hit(m, x, y, k, inside) != mark_hit(moved_by(m, dx, dy), x + dx, y + dy, k, inside) {
       fail("translation: \{mark_str(m)} at (\{x},\{y}) by (\{dx},\{dy})")
     }
@@ -124,8 +124,8 @@ fn hit_outside_box(m : Mark, k : Double, r : Rng) -> Option[(Double, Double)] {
   let (bx0, by0, bx1, by1) = mark_box(m, k)
   let slack = 5.0 * k + 0.001
   for _ in 0..<40 {
-    let x = r.real(bx0 - 400.0, bx1 + 400.0).round()
-    let y = r.real(by0 - 400.0, by1 + 400.0).round()
+    let x = r.double(bx0 - 400.0, bx1 + 400.0).round()
+    let y = r.double(by0 - 400.0, by1 + 400.0).round()
     let outside = x < bx0 - slack || x > bx1 + slack || y < by0 - slack || y > by1 + slack
     if outside && mark_hit(m, x, y, k, true) {
       return Some((x, y))
@@ -205,8 +205,8 @@ test "prop: moved_by composes and moves the box with it" {
     if off(x0, u0, ax + bx) || off(y0, v0, ay + by) || off(x1, u1, ax + bx) || off(y1, v1, ay + by) {
       fail("mark_box did not move with the mark: \{mark_str(m)}")
     }
-    let (fx, fy) = (r.real(-100.0, 100.0), r.real(-100.0, 100.0))
-    let (gx, gy) = (r.real(-100.0, 100.0), r.real(-100.0, 100.0))
+    let (fx, fy) = (r.double(-100.0, 100.0), r.double(-100.0, 100.0))
+    let (gx, gy) = (r.double(-100.0, 100.0), r.double(-100.0, 100.0))
     let a = moved_by(moved_by(m, fx, fy), gx, gy)
     let b = moved_by(m, fx + gx, fy + gy)
     for i in 0..<a.pts.length() {
@@ -220,11 +220,11 @@ test "prop: moved_by composes and moves the box with it" {
 test "prop: snap45 keeps the length and lands on a multiple of 45 degrees" {
   let r = rng(17)
   for i in 0..<5000 {
-    let (ax, ay) = (r.real(-2000.0, 2000.0), r.real(-2000.0, 2000.0))
+    let (ax, ay) = (r.double(-2000.0, 2000.0), r.double(-2000.0, 2000.0))
     let (x, y) = if i % 5 == 0 {
-      (ax + r.real(-0.4, 0.4), ay + r.real(-0.3, 0.3))
+      (ax + r.double(-0.4, 0.4), ay + r.double(-0.3, 0.3))
     } else {
-      (r.real(-2000.0, 2000.0), r.real(-2000.0, 2000.0))
+      (r.double(-2000.0, 2000.0), r.double(-2000.0, 2000.0))
     }
     let (sx, sy) = snap45(ax, ay, x, y)
     let len = ((x - ax) * (x - ax) + (y - ay) * (y - ay)).sqrt()
@@ -269,8 +269,8 @@ test "prop: split_pen_erased keeps only points away from the eraser, on the stro
       continue
     }
     let a = (gen_coord(r), gen_coord(r))
-    let b = if r.chance(50) { a } else { (a.0 + r.int(-80, 80).to_double(), a.1 + r.int(-80, 80).to_double()) }
-    let hit_r = r.real(0.0, 40.0)
+    let b = if r.percent(50) { a } else { (a.0 + r.int(-80, 80).to_double(), a.1 + r.int(-80, 80).to_double()) }
+    let hit_r = r.double(0.0, 40.0)
     let (changed, runs) = split_pen_erased(m.pts, a, b, hit_r)
     let mut kept = 0
     for run in runs {
@@ -352,7 +352,7 @@ test "prop: undo and redo walk the edit history exactly, a new edit clears redo"
       let before = marks.untracked()
       match r.int(0, 7) {
         0 | 1 => {
-          let m = new_mark(if r.chance(30) { Number } else { Box }, [(gen_coord(r), gen_coord(r)), (gen_coord(r), gen_coord(r))])
+          let m = new_mark(if r.percent(30) { Number } else { Box }, [(gen_coord(r), gen_coord(r)), (gen_coord(r), gen_coord(r))])
           add_mark(m)
           past.push(before)
           future.clear()
@@ -592,17 +592,17 @@ test "prop: an oval is hit within reach of its drawn ellipse and nowhere else" {
     let tol = 0.0015 * dmax((x1 - x0).abs(), (y1 - y0).abs()) + 0.51
     let (bx0, by0, bx1, by1) = mark_box(m, k)
     for _ in 0..<6 {
-      let x = r.real(bx0 - 3.0 * reach, bx1 + 3.0 * reach).round()
-      let y = r.real(by0 - 3.0 * reach, by1 + 3.0 * reach).round()
+      let x = r.double(bx0 - 3.0 * reach, bx1 + 3.0 * reach).round()
+      let y = r.double(by0 - 3.0 * reach, by1 + 3.0 * reach).round()
       if mark_hit(m, x, y, k, false) && ellipse_dist(x, y, x0, y0, x1, y1) > reach + tol {
         fail("oval hit too far: \{mark_str(m)} k=\{k} at (\{x},\{y}) dist \{ellipse_dist(x, y, x0, y0, x1, y1)} reach \{reach}")
       }
     }
-    let t = r.real(0.0, 6.283185307179586)
+    let t = r.double(0.0, 6.283185307179586)
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
     let on = (cx + (x1 - x0).abs() / 2.0 * dmath::cos(t), cy + (y1 - y0).abs() / 2.0 * dmath::sin(t))
-    let u = r.real(0.0, 6.283185307179586)
-    let off = r.real(0.0, dmax(0.0, reach - tol))
+    let u = r.double(0.0, 6.283185307179586)
+    let off = r.double(0.0, dmax(0.0, reach - tol))
     let (px, py) = (on.0 + off * dmath::cos(u), on.1 + off * dmath::sin(u))
     if !mark_hit(m, px, py, k, false) {
       fail("oval missed on its stroke: \{mark_str(m)} k=\{k} at (\{px},\{py})")

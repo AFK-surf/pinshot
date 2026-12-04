@@ -10,7 +10,7 @@ fn gen_text(r : Rng) -> String {
 }
 
 fn gen_hotkey(r : Rng) -> Hotkey {
-  Hotkey::{ mods: r.int(0, 15), vk: if r.chance(20) { 0 } else { r.int(0, 255) } }
+  Hotkey::{ mods: r.int(0, 15), vk: if r.percent(20) { 0 } else { r.int(0, 255) } }
 }
 
 fn gen_settings(r : Rng) -> Settings {
@@ -23,17 +23,17 @@ fn gen_settings(r : Rng) -> Settings {
     confirm_key: gen_hotkey(r),
     restore_key: gen_hotkey(r),
     translate_key: gen_hotkey(r),
-    pin_top: r.chance(50),
+    pin_top: r.percent(50),
     pin_alpha: r.int(25, 255),
     save_format: r.int(0, 2),
-    ask_where: r.chance(50),
+    ask_where: r.percent(50),
     save_dir: nonempty(gen_text(r)),
-    keep_copies: r.chance(50),
-    capture_keep: r.chance(50),
+    keep_copies: r.percent(50),
+    capture_keep: r.percent(50),
     language: r.int(0, 2),
-    sound: r.chance(50),
-    show_tray: r.chance(50),
-    auto_update: r.chance(50),
+    sound: r.percent(50),
+    show_tray: r.percent(50),
+    auto_update: r.percent(50),
     tr_provider: any(providers),
     tr_key_deepseek: gen_text(r),
     tr_key_openai: gen_text(r),
@@ -82,7 +82,7 @@ test "prop: recording export choices saved and loaded again are the same" {
   let keep = (rec_fps.untracked(), rec_cursor.untracked(), rec_audio.untracked(), rec_input.untracked(), rec_exp_fmt.untracked(), rec_exp_qual.untracked(), rec_exp_scale.untracked(), rec_exp_gif_scale.untracked(), rec_exp_gif_fps.untracked())
   let d = default_settings()
   for _ in 0..<500 {
-    let want = ([30, 60, 90, 120][r.int(0, 3)], r.chance(50), r.chance(50), r.chance(50), r.int(0, 3), r.int(0, 3), [0, 75, 50][r.int(0, 2)], [0, 720, 1080][r.int(0, 2)], [10, 15, 20][r.int(0, 2)])
+    let want = ([30, 60, 90, 120][r.int(0, 3)], r.percent(50), r.percent(50), r.percent(50), r.int(0, 3), r.int(0, 3), [0, 75, 50][r.int(0, 2)], [0, 720, 1080][r.int(0, 2)], [10, 15, 20][r.int(0, 2)])
     rec_fps.set(want.0)
     rec_cursor.set(want.1)
     rec_audio.set(want.2)

@@ -15,7 +15,7 @@ test "prop: pin orientations compose like the turn and flip menu items say" {
     let (w, h) = (r.int(1, 9), r.int(1, 9))
     let px = gen_rgba_px(r, w, h, false)
     let t = r.int(0, 3)
-    let f = r.chance(50)
+    let f = r.percent(50)
     let (dw, dh, shown) = oriented(w, h, px, t, f)
     if dw * dh != w * h || (t % 2 == 0 && (dw != w || dh != h)) || (t % 2 == 1 && (dw != h || dh != w)) {
       fail("oriented size")
@@ -137,13 +137,13 @@ test "prop: reading a damaged BMP never crashes and never claims more pixels tha
     let seed = seeds[i % seeds.length()]
     let b : Array[Byte] = seed.copy()
     for _ in 0..<r.int(1, 4) {
-      if r.chance(60) {
+      if r.percent(60) {
         le32_put(b, fields[r.int(0, fields.length() - 1)], odd_ints[r.int(0, odd_ints.length() - 1)])
       } else {
         b[r.int(0, b.length() - 1)] = r.int(0, 255).to_byte()
       }
     }
-    let cut = if r.chance(20) { r.int(0, b.length()) } else { b.length() }
+    let cut = if r.percent(20) { r.int(0, b.length()) } else { b.length() }
     while b.length() > cut {
       let _ = b.pop()
     }

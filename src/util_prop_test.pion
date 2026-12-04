@@ -1,5 +1,5 @@
 fn gen_double(r : Rng) -> Double {
-  if r.chance(15) {
+  if r.percent(15) {
     odd_doubles[r.int(0, odd_doubles.length() - 1)]
   } else {
     r.pick_double(-5000.0, 5000.0)
@@ -85,7 +85,7 @@ test "prop: rect_between spans its corners and within is the on-screen part of a
 test "prop: num prints at most two decimals that read back within 0.005, never an exponent" {
   let r = rng(34)
   for i in 0..<20000 {
-    let v = if i % 3 == 0 { r.int(-2000000, 2000000).to_double() / 100.0 } else { r.real(-1000000.0, 1000000.0) }
+    let v = if i % 3 == 0 { r.int(-2000000, 2000000).to_double() / 100.0 } else { r.double(-1000000.0, 1000000.0) }
     let s = num(v)
     if str_contains(s, "e") || str_contains(s, "n") || str_contains(s, "i") {
       fail("num(\{v}) = \{s}")
@@ -126,7 +126,7 @@ test "prop: mix and mix_rgba hit both ends and stay between them per channel" {
   for _ in 0..<20000 {
     let a = gen_rgba(r)
     let b = gen_rgba(r)
-    let t = if r.chance(10) { [-1.0, 0.0, 1.0, 2.0, inf, -inf][r.int(0, 5)] } else { r.real(0.0, 1.0) }
+    let t = if r.percent(10) { [-1.0, 0.0, 1.0, 2.0, inf, -inf][r.int(0, 5)] } else { r.double(0.0, 1.0) }
     for f in [0, 1] {
       let c = if f == 0 { mix(a, b, t) } else { mix_rgba(a, b, t) }
       if !channels_between(a, b, c) || c < 0L || c > 0xFFFFFFFFL {

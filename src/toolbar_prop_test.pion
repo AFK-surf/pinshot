@@ -5,16 +5,16 @@ test "prop: the toolbar stays on the monitor, out of the menu bar, in the work a
   let w = bar_width()
   for _ in 0..<20000 {
     let (mw, mh) = (r.int(300, 3000).to_double(), r.int(200, 2000).to_double())
-    let wx0 = if r.chance(70) { 0.0 } else { r.int(0, 120).to_double() }
+    let wx0 = if r.percent(70) { 0.0 } else { r.int(0, 120).to_double() }
     let wy0 = [0.0, 0.0, 25.0, 37.0, r.int(0, 80).to_double()][r.int(0, 4)]
-    let wx1 = mw - (if r.chance(70) { 0.0 } else { r.int(0, 120).to_double() })
+    let wx1 = mw - (if r.percent(70) { 0.0 } else { r.int(0, 120).to_double() })
     let wy1 = mh - [0.0, 0.0, 48.0, 70.0, r.int(0, 120).to_double()][r.int(0, 4)]
     let x0 = r.int(0, mw.to_int() - 2).to_double()
-    let y0 = if r.chance(20) { r.int(0, wy0.to_int() + 2).to_double() } else { r.int(0, mh.to_int() - 2).to_double() }
+    let y0 = if r.percent(20) { r.int(0, wy0.to_int() + 2).to_double() } else { r.int(0, mh.to_int() - 2).to_double() }
     let x1 = r.int(x0.to_int() + 2, mw.to_int()).to_double()
-    let y1 = if r.chance(30) { dmin(mh, y0 + r.int(2, 30).to_double()) } else { r.int(y0.to_int() + 2, mh.to_int()).to_double() }
+    let y1 = if r.percent(30) { dmin(mh, y0 + r.int(2, 30).to_double()) } else { r.int(y0.to_int() + 2, mh.to_int()).to_double() }
     let open_sub = [0.0, style_height + 4.0, (style_height + 4.0) * 2.0][r.int(0, 2)]
-    let (x, my, up) = bar_spot(x1, y0, y1, (wx0, wy0, wx1, wy1), w, open_sub)
+    let (x, my, up) = bar_anchor_at(x1, y0, y1, w, open_sub, (wx0, wy0, wx1, wy1))
     let what = "mon \{mw}x\{mh} work (\{wx0},\{wy0})-(\{wx1},\{wy1}) sel (\{x0},\{y0})-(\{x1},\{y1}) sub \{open_sub}: bar at (\{x},\{my}) up \{up}"
     if w + 16.0 <= wx1 - wx0 && (x < wx0 + 8.0 || x + w > wx1 - 8.0) {
       fail("toolbar leaves the work area sideways: \{what}")
@@ -41,8 +41,8 @@ test "prop: the toolbar stays on the monitor, out of the menu bar, in the work a
 }
 
 test "toolbar: a selection inside the menu bar gets its toolbar below the menu bar" {
-  let (_, my, _) = bar_spot(1300.0, 4.0, 14.0, (0.0, 37.0, 1512.0, 950.0), bar_width(), 0.0)
+  let (_, my, _) = bar_anchor_at(1300.0, 4.0, 14.0, bar_width(), 0.0, (0.0, 37.0, 1512.0, 950.0))
   assert_true(my >= 37.0 && my <= 45.0)
-  let (_, my2, _) = bar_spot(1300.0, 300.0, 400.0, (0.0, 37.0, 1512.0, 950.0), bar_width(), 0.0)
+  let (_, my2, _) = bar_anchor_at(1300.0, 300.0, 400.0, bar_width(), 0.0, (0.0, 37.0, 1512.0, 950.0))
   assert_true(my2 == 408.0)
 }

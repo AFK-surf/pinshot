@@ -8,9 +8,9 @@ fn gen_shelved(r : Rng, slot : Int) -> Shelved {
     zx: r.int(10, 800).to_double() / 100.0,
     zy: r.int(10, 800).to_double() / 100.0,
     turns: r.int(0, 3),
-    flipped: r.chance(50),
+    flipped: r.percent(50),
     alpha: r.int(25, 255),
-    top: r.chance(50),
+    top: r.percent(50),
   }
 }
 
@@ -26,7 +26,7 @@ test "prop: the pin stack keeps the newest fifty with unique slots and gives the
     let model : Array[Int] = []
     let mut next_id = 0
     for _ in 0..<r.int(1, 400) {
-      if r.chance(70) {
+      if r.percent(70) {
         let (kept, slot) = shelf_room(items)
         if slot < 0 || slot >= shelf_most {
           fail("no free slot with \{kept.length()} kept")

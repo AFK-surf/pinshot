@@ -37,6 +37,30 @@ fn Rng::pick(self : Rng, xs : Array[Int]) -> Int {
   xs[self.int(0, xs.length() - 1)]
 }
 
+fn Rng::percent(self : Rng, pct : Int) -> Bool {
+  self.int(0, 99) < pct
+}
+
+fn Rng::pick_double(self : Rng, lo : Double, hi : Double) -> Double {
+  match self.int(0, 9) {
+    0 => lo
+    1 => hi
+    2 => self.int(lo.to_int(), hi.to_int()).to_double()
+    3 => (self.double(lo, hi) * 2.0).round() / 2.0
+    _ => self.double(lo, hi)
+  }
+}
+
+let nan : Double = 0.0 / 0.0
+
+let inf : Double = 1.0 / 0.0
+
+let odd_doubles : Array[Double] = [0.0, -0.0, 0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, 1.0e300, -1.0e300, 5.0e-324, 2147483648.0, -2147483649.0]
+
+fn fail(what : String) -> Unit {
+  panic(what)
+}
+
 test "prop: rng is deterministic and covers its range" {
   let a = rng(7)
   let b = rng(7)

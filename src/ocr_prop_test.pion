@@ -2,22 +2,22 @@ let prop_tokens : Array[String] = ["the", "quick", "brown", "fox", "PinShot", "i
 
 fn gen_ocr_words(r : Rng) -> Array[OcrWord] {
   let out : Array[OcrWord] = []
-  let mut y = r.real(0.0, 0.1)
+  let mut y = r.double(0.0, 0.1)
   let lines = r.int(0, 9)
-  let h = r.real(0.005, 0.05)
+  let h = r.double(0.005, 0.05)
   for li in 0..<lines {
-    let lh = if r.chance(15) { r.real(0.0, 0.08) } else { h * r.real(0.9, 1.1) }
-    let mut x = r.real(0.0, 0.2)
+    let lh = if r.percent(15) { r.double(0.0, 0.08) } else { h * r.double(0.9, 1.1) }
+    let mut x = r.double(0.0, 0.2)
     for wi in 0..<r.int(1, 6) {
       let t = prop_tokens[r.int(0, prop_tokens.length() - 1)]
-      let w = dmin(r.real(0.005, 0.12), dmax(0.0, 1.0 - x))
+      let w = dmin(r.double(0.005, 0.12), dmax(0.0, 1.0 - x))
       let yy = dmin(y, 1.0)
-      out.push(OcrWord::{ line: li, para: li, space: wi > 0 && r.chance(60), x: dmin(x, 1.0), y: yy, w, h: dmin(lh, 1.0 - yy), text: t })
-      x = x + w + (if r.chance(50) { 0.0 } else { r.real(0.0, 0.03) })
+      out.push(OcrWord::{ line: li, para: li, space: wi > 0 && r.percent(60), x: dmin(x, 1.0), y: yy, w, h: dmin(lh, 1.0 - yy), text: t })
+      x = x + w + (if r.percent(50) { 0.0 } else { r.double(0.0, 0.03) })
     }
-    y = y + lh + (if r.chance(70) { r.real(0.0, lh * 0.6) } else { r.real(0.0, 0.2) })
+    y = y + lh + (if r.percent(70) { r.double(0.0, lh * 0.6) } else { r.double(0.0, 0.2) })
   }
-  if r.chance(10) && out.length() > 1 {
+  if r.percent(10) && out.length() > 1 {
     let a = r.int(0, out.length() - 1)
     let b = r.int(0, out.length() - 1)
     let t = out[a]
@@ -141,9 +141,9 @@ test "prop: a press inside exactly one word's box picks that word" {
     if n == 0 {
       continue
     }
-    let (pw, ph) = (r.real(50.0, 3000.0).round(), r.real(50.0, 3000.0).round())
-    let u = r.real(-0.05, 1.05)
-    let v = r.real(-0.05, 1.05)
+    let (pw, ph) = (r.double(50.0, 3000.0).round(), r.double(50.0, 3000.0).round())
+    let u = r.double(-0.05, 1.05)
+    let v = r.double(-0.05, 1.05)
     let got = ocr_hit_word(ws, u, v, pw, ph)
     if got < -1 || got >= n {
       fail("hit index \{got} of \{n}")
@@ -178,7 +178,7 @@ test "prop: every OCR line lands in exactly one translation block, in order" {
   let r = rng(75)
   for _ in 0..<2000 {
     let ws = gen_ocr_words(r)
-    let (pw, ph) = (r.real(100.0, 3000.0), r.real(100.0, 3000.0))
+    let (pw, ph) = (r.double(100.0, 3000.0), r.double(100.0, 3000.0))
     let lines = tr_lines(ws)
     let blocks = tr_blocks(ws, pw, ph)
     let nl = lines.length()
@@ -225,7 +225,7 @@ test "prop: every OCR line lands in exactly one translation block, in order" {
 test "prop: tr_join keeps both sides, joining with a space, nothing, or across a hyphen" {
   let r = rng(76)
   for _ in 0..<5000 {
-    let a = prop_tokens[r.int(0, prop_tokens.length() - 1)] + (if r.chance(30) { prop_tokens[r.int(0, prop_tokens.length() - 1)] } else { "" })
+    let a = prop_tokens[r.int(0, prop_tokens.length() - 1)] + (if r.percent(30) { prop_tokens[r.int(0, prop_tokens.length() - 1)] } else { "" })
     let b = prop_tokens[r.int(0, prop_tokens.length() - 1)]
     let j = tr_join(a, b)
     let dehyph = if str_has_suffix(a, "-") && a.length() > 1 { str_slice_bytes(a, 0, a.length() - 1) + b } else { "" }
@@ -246,9 +246,9 @@ test "prop: a translation answer is always cut into the asked number of lines" {
     let sb = StringBuilder::new()
     for k in 0..<got {
       if k > 0 {
-        sb.write_string(if r.chance(20) { "\n\n" } else { "\n" })
+        sb.write_string(if r.percent(20) { "\n\n" } else { "\n" })
       }
-      if r.chance(70) {
+      if r.percent(70) {
         sb.write_string("\{r.int(0, 10)}\{[".", "、", ")", ":", "．", "：", " "][r.int(0, 6)]} ")
       }
       sb.write_string(prop_tokens[r.int(0, prop_tokens.length() - 1)])

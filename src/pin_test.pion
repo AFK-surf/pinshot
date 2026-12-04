@@ -103,6 +103,8 @@ test "pin: the same picture pinned again finds the open pin, any other picture d
   pins.clear()
   for kp in saved {
     pins[kp.0] = kp.1
+  }
+}
 
 test "pin: bmp_rgba refuses a BMP whose header points outside it or whose size overflows" {
   let head = fn(w : Int, h : Int, bpp : Int, off : Int) -> Bytes {
