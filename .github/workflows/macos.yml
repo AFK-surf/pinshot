@@ -51,7 +51,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: AFK-surf/invar
-          ref: da9f4e355c59c13592ee06e7e9db62c4de3c64f7
+          ref: 8f3118ba9835f31fca8b3803a0dc4dcba10d818c
           path: invar
           persist-credentials: false
 
@@ -67,7 +67,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: AFK-surf/pion
-          ref: 1c70f91adef4486a82961d0794594d89eeb4ef4f
+          ref: ce3bdf885bf5ac4f30e140ed823c07f091782021
           path: pion
           persist-credentials: false
 
@@ -79,17 +79,17 @@ jobs:
             pion/out/pionc2
             pion/out/qbe
             pion/out/libpionrt.a
-          key: pion-macos-arm64-1c70f91adef4486a82961d0794594d89eeb4ef4f
+          key: pion-macos-arm64-ce3bdf885bf5ac4f30e140ed823c07f091782021
 
       # (pionc's content-addressed cache: what an unchanged package compiled to is taken from it, not compiled again)
       - name: Cache pionc objects
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: pion-cas-macos-arm64-1c70f91adef4486a82961d0794594d89eeb4ef4f-da9f4e35-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
+          key: pion-cas-macos-arm64-ce3bdf885bf5ac4f30e140ed823c07f091782021-8f3118ba-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
           restore-keys: |
-            pion-cas-macos-arm64-1c70f91adef4486a82961d0794594d89eeb4ef4f-da9f4e35-
-            pion-cas-macos-arm64-1c70f91adef4486a82961d0794594d89eeb4ef4f-
+            pion-cas-macos-arm64-ce3bdf885bf5ac4f30e140ed823c07f091782021-8f3118ba-
+            pion-cas-macos-arm64-ce3bdf885bf5ac4f30e140ed823c07f091782021-
 
       - name: Bootstrap pionc2
         if: steps.pion-cache.outputs.cache-hit != 'true'
@@ -106,25 +106,20 @@ jobs:
           PION_RT_CLI_LIB="$OUT_DIR/libpionrt_cli.a"
           sh pion/scripts/build-qbe.sh "$PION_QBE" &
           PID_QBE=$!
-          cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
-            -c pion/runtime/pion_rt.c -o "$OUT_DIR/pion_rt.o" &
+          sh pion/scripts/build-runtime.sh --out-dir "$OUT_DIR" --cli &
           PID_RT=$!
-          cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
-            -c pion/runtime/pion_cli.c -o "$OUT_DIR/pion_cli.o" &
-          PID_CLI=$!
           gzip -dc pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa" &
           PID_GZ=$!
           FAIL=0
-          for pid in "$PID_QBE" "$PID_RT" "$PID_CLI" "$PID_GZ"; do
+          for pid in "$PID_QBE" "$PID_RT" "$PID_GZ"; do
             wait "$pid" || FAIL=1
           done
           [ "$FAIL" -eq 0 ] || exit 1
-          ar rcs "$PION_RT_LIB" "$OUT_DIR/pion_rt.o"
-          ar rcs "$PION_RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
-          "$PION_QBE" -t arm64_apple -o "$TMP_DIR/pionc0.s" "$TMP_DIR/pionc-seed.ssa"
-          cc "$TMP_DIR/pionc0.s" "$PION_RT_CLI_LIB" -lm -lpthread -o "$OUT_DIR/pionc0"
-          mkdir -p "$TMP_DIR/cas_s1"
-          PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s1" "$OUT_DIR/pionc0" build -o "$OUT_DIR/pionc2" "$COMPILER_DIR/src/core" "$COMPILER_DIR/src/cli/main.pion"
+          "$PION_QBE" -t arm64_apple --obj -o "$TMP_DIR/pionc0.o" "$TMP_DIR/pionc-seed.ssa"
+          cc "$TMP_DIR/pionc0.o" "$PION_RT_CLI_LIB" -lm -lpthread -o "$OUT_DIR/pionc0"
+          mkdir -p "$TMP_DIR/cas_s1" "$TMP_DIR/cas_s2"
+          PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s1" "$OUT_DIR/pionc0" build -o "$OUT_DIR/pionc1" "$COMPILER_DIR/src/core" "$COMPILER_DIR/src/cli/main.pion"
+          PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s2" "$OUT_DIR/pionc1" build -o "$OUT_DIR/pionc2" "$COMPILER_DIR/src/core" "$COMPILER_DIR/src/cli/main.pion"
 
       - name: Save pion toolchain
         if: steps.pion-cache.outputs.cache-hit != 'true'
@@ -134,7 +129,7 @@ jobs:
             pion/out/pionc2
             pion/out/qbe
             pion/out/libpionrt.a
-          key: pion-macos-arm64-1c70f91adef4486a82961d0794594d89eeb4ef4f
+          key: pion-macos-arm64-ce3bdf885bf5ac4f30e140ed823c07f091782021
 
       - name: Build PinShot.app
         timeout-minutes: 3
