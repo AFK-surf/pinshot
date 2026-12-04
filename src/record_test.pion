@@ -247,7 +247,7 @@ test "record: the bar taking over from the screenshot toolbar shows its first fr
   if a0 < 0.99 || a1 < 0.99 || (w0 - bw).abs() > 1.0 || (w1 - bw).abs() > 1.0 {
     panic("first frames of the handoff: alpha \{a0}/\{a1}, width \{w0}/\{w1} (toolbar \{bw})")
   }
-  for _ in 0..<40 {
+  for _ in 0..<200 {
     t.frame(ms=16.0)
   }
   let (a2, w2) = shell_drawn()

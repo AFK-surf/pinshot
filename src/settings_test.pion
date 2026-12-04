@@ -83,6 +83,7 @@ test "settings: About's version row holds still while updates are checked" {
 test "settings: every page shows all its words, notes wrapping, in either language" {
   let saved = settings.untracked()
   settings.set(Settings::{ ..default_settings(), capture_keep: false })
+  let fails : Array[String] = []
   for platform in [0, 3] {
     for en in [false, true] {
       english.set(en)
@@ -91,12 +92,14 @@ test "settings: every page shows all its words, notes wrapping, in either langua
         let t = ui::Tester::tree(settings_window, w=680.0, h=1600.0, platform=platform, unnamed_press_held=false)
         t.frame(ms=600.0)
         let mut chars = 0
+        let seen : Array[String] = []
         for w in t.words() {
           let (s, x, _, ww, _, a) = w
           if a > 0.01 && (x < -0.5 || x + ww > 680.5) {
-            panic("platform \{platform} english \{en} page \{tab}: '\{s}' laid from \{x} to \{x + ww}")
+            fails.push("platform \{platform} english \{en} page \{tab}: '\{s}' laid from \{x} to \{x + ww}")
           }
           if a > 0.01 {
+            seen.push(s)
             for c in str_chars(s) {
               if c != ' ' {
                 chars += 1
@@ -106,11 +109,11 @@ test "settings: every page shows all its words, notes wrapping, in either langua
         }
         let shown = t.glyphs_shown().length()
         if shown != chars {
-          panic("platform \{platform} english \{en} page \{tab}: \{chars - shown} of \{chars} letters cut off")
+          fails.push("platform \{platform} english \{en} page \{tab}: \{chars - shown} of \{chars} letters cut off in \{seen.join(" | ")}")
         }
         let over = t.words_over_faults()
         if over.length() > 0 {
-          panic("platform \{platform} english \{en} page \{tab}: \{over[0]}")
+          fails.push("platform \{platform} english \{en} page \{tab}: \{over[0]}")
         }
         t.dispose()
       }
@@ -119,4 +122,10 @@ test "settings: every page shows all its words, notes wrapping, in either langua
   english.set(false)
   settings_tab.set(0)
   settings.set(saved)
+  if fails.length() > 0 {
+    for f in fails {
+      println(f)
+    }
+    panic("\{fails.length()} pages not shown whole; first: \{fails[0]}")
+  }
 }
