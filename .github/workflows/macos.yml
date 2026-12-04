@@ -144,6 +144,16 @@ jobs:
           PION_RT_LIB: ${{ github.workspace }}/pion/out/libpionrt.a
         run: bash pinshot/scripts/build-mac.sh
 
+      # (src/*_test.pion: the app's tests, on the objects the build just put into pionc's cache)
+      - name: Test
+        timeout-minutes: 3
+        env:
+          PIONC: ${{ github.workspace }}/pion/out/pionc2
+          PION_QBE: ${{ github.workspace }}/pion/out/qbe
+          PION_RT_LIB: ${{ github.workspace }}/pion/out/libpionrt.a
+        working-directory: pinshot
+        run: '"$PIONC" test --only-pkg .'
+
       # (AFK AI's Developer ID, the keychain AFK-surf/monoid signs still.fail with: a fork's run, without the secrets,
       # fails here rather than put out an ad hoc build)
       - name: Sign and notarize PinShot.app

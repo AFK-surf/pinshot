@@ -128,14 +128,16 @@ jobs:
         shell: bash
         run: sh invar/packages/host/tools/fetch-webview2.sh
 
-      # (the runtime, runtime/pion_rt.c, is compiled for MSVC's ABI by pionc itself from the pion checkout beside it)
+      # (the runtime, runtime/pion_rt.c, is compiled for MSVC's ABI by pionc itself from the pion checkout beside it;
+      # -Test then runs src/*_test.pion)
       - name: Build pinshot.exe
         shell: pwsh
         env:
           PIONC: ${{ github.workspace }}\pion\out\pionc_release.exe
           PION_QBE: ${{ github.workspace }}\pion\out\qbe.exe
         run: |
-          .\pinshot\scripts\build.ps1
+          .\pinshot\scripts\build.ps1 -Test
+          Select-String -Path pinshot\out\build-Release.log -Pattern '^test result:'
           $exe = Get-Item pinshot\out\Release\pinshot.exe
           "pinshot.exe: $($exe.Length) bytes, sha256 $((Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower())"
 
