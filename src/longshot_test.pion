@@ -63,3 +63,35 @@ test "longshot: a long pin is placed inside its monitor, as large as fits, at th
     }
   }
 }
+
+test "longshot: a picture answered for an earlier export request is dropped, the export in flight stays pending" {
+  let r = rng(33)
+  let saved_wid = long_wid.v
+  let saved_settings = settings.untracked()
+  settings.set(Settings::{ ..saved_settings, sound: false })
+  let pr = pixels::PngRows::new(2, 2)
+  pr.add(FixedArray::make(16, 0xFF as Byte), 2)
+  let png = pr.end()
+  long_wid.v = 424242
+  for i in 0..<500 {
+    let cur = r.int(2, 1000000)
+    long_export_req.v = cur
+    long_export_kind.v = LongExport::Pin
+    long_exporting.set(true)
+    let before_n = pin_n.v
+    let stale = cur - r.int(1, if cur > 60 { 60 } else { cur - 1 })
+    long_png_told(stale, r.int(1, 4000), r.int(1, 60000), true, Some(png))
+    let pending = match long_export_kind.v {
+      Pin => true
+      _ => false
+    }
+    if !long_exporting.untracked() || !pending || long_export_req.v != cur || pin_n.v != before_n {
+      long_wid.v = saved_wid
+      panic("case \{i}: the answer to request \{stale} was taken for request \{cur}")
+    }
+  }
+  long_export_kind.v = LongExport::None
+  long_exporting.set(false)
+  long_wid.v = saved_wid
+  settings.set(saved_settings)
+}
