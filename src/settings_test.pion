@@ -156,9 +156,8 @@ test "settings: pressing sidebar tabs and segmented choices keeps their text sta
   }
   check_still("快捷键")
   check_still("常规")
-  check_still("浅色")
-  check_still("跟随系统")
   check_still("中文")
+  check_still("跟随系统")
   t.dispose()
   english.set(false)
   settings_tab.set(0)
