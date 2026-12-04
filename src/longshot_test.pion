@@ -14,3 +14,52 @@ test "longshot: long_pin_placement fits monitor height and respects min zoom 0.1
     panic("ultra-tall pin should clamp zoom to 0.1: y=\{y3}, z=\{z3}")
   }
 }
+
+test "longshot: a long pin is placed inside its monitor, as large as fits, at the part's height when it fits" {
+  let r = rng(31)
+  for i in 0..<5000 {
+    let scale = r.pick([1, 1, 2, 3]).to_double() * r.pick([2, 2, 3, 4]).to_double() / 2.0
+    let mon_y = r.pick([0, 0, 25, 50, -1080, 2160, r.int(-5000, 5000)])
+    let mon_h = r.pick([720, 1032, 1080, 1610, 2160, r.int(200, 4000)])
+    let gap = (24.0 * scale).round().to_int()
+    let h0 = match r.int(0, 4) {
+      0 => r.int(1, mon_h)
+      1 => r.int(mon_h - 2 * gap - 3, mon_h - 2 * gap + 3)
+      2 => r.int(mon_h, mon_h * 10)
+      3 => r.int(mon_h * 10, 200000)
+      _ => r.int(1, 400)
+    }
+    let h = if h0 < 1 { 1 } else { h0 }
+    let part_y = r.int(mon_y - 200, mon_y + mon_h + 200)
+    let (y, z) = long_pin_placement(part_y, mon_y, mon_h, h, scale)
+    let at = "case \{i}: part_y=\{part_y} mon=(\{mon_y}, \{mon_h}) h=\{h} scale=\{scale} -> y=\{y} zoom=\{z}"
+    if z < 0.1 - 1.0e-9 || z > 1.0 + 1.0e-9 {
+      panic("zoom out of 0.1..1: " + at)
+    }
+    if mon_h > gap * 2 {
+      let room = mon_h - 2 * gap
+      if y < mon_y + gap {
+        panic("pin above its monitor's margin: " + at)
+      }
+      let shown_h = h.to_double() * z
+      if h.to_double() * 0.1 <= room.to_double() && y.to_double() + shown_h > (mon_y + mon_h - gap).to_double() + 0.5 {
+        panic("pin runs past its monitor's bottom: " + at)
+      }
+      if h <= room {
+        if z != 1.0 {
+          panic("pin that fits was shrunk: " + at)
+        }
+        if part_y >= mon_y + gap && part_y + h <= mon_y + mon_h - gap && y != part_y {
+          panic("pin that fits was moved from the part: " + at)
+        }
+      } else {
+        if y != mon_y + gap {
+          panic("tall pin does not start at the top margin: " + at)
+        }
+        if h.to_double() * 0.1 <= room.to_double() && (shown_h - room.to_double()).abs() > 0.5 {
+          panic("tall pin not as tall as the monitor allows: " + at)
+        }
+      }
+    }
+  }
+}
