@@ -51,23 +51,30 @@ test "floating popups: rec_window (ready, recording + discard pill, export card)
   rec_trim_start.set(0)
   rec_trim_end.set(8000)
   rec_trim_at.set(0)
-  rec_trim_open.set(false)
   rec_path.set("")
   rec_part.v = Rect::{ x: 0, y: 0, w: 1920, h: 1080 }
+  rec_work.v = Rect::{ x: 0, y: 0, w: 2560, h: 1400 }
+  rec_scale.v = 1.0
   rec_master_bytes.set(4.0 * 1024.0 * 1024.0)
   t.frame(ms=16.0)
   let (cw, ch) = match rec_content.v {
     Some(c) => c.laid_size()
-    None => (960.0, 540.0)
+    None => (960.0, 720.0)
+  }
+  let (vp_w, vp_h) = rec_trim_viewport_size()
+  let want_w = dmax(520.0, vp_w) + 20.0 + rec_pad_l + rec_pad_r
+  let want_h = vp_h + 250.0 + rec_pad_t + rec_pad_b
+  if (cw - want_w).abs() > 1.5 || (ch - want_h).abs() > 1.5 {
+    panic("Unified export/trim window size mismatch: laid=\{cw}x\{ch} expected=\{want_w}x\{want_h}")
   }
   t.resize(cw, ch)
   t.frame(ms=16.0)
-  t.assert_shadow_clip(sigma=3.0, label="rec_window-export-card")
+  t.assert_shadow_clip(sigma=3.0, label="rec_window-unified-export")
   if t.query(view::Role::Button, label=tr("显示")).is_some() {
     panic("Show button should be hidden before Save (rec_phase == 4)")
   }
-  if t.query(view::Role::Button, label=tr("剪辑时长")).is_none() {
-    panic("Preview trim button should be present on export card")
+  if t.query(view::Role::Button, label=tr("播放")).is_none() {
+    panic("Play button should be visible on unified export/trim window")
   }
 
   rec_path.set("/Users/test/Downloads/PinShot_test.mp4")
@@ -77,25 +84,20 @@ test "floating popups: rec_window (ready, recording + discard pill, export card)
     panic("Show button should be visible after Save (rec_phase == 6)")
   }
 
-  rec_trim_open.set(true)
   rec_trim_start.set(1200)
   rec_trim_end.set(6400)
   rec_trim_at.set(2400)
   rec_trim_drag.set(2)
   t.frame(ms=16.0)
-  let (tw, th) = match rec_content.v {
-    Some(c) => c.laid_size()
-    None => (960.0, 640.0)
+  if t.query(view::Role::Button, label=tr("还原")).is_none() {
+    panic("Reset button should be visible when trimmed")
   }
-  t.resize(tw, th)
-  t.frame(ms=16.0)
-  t.assert_shadow_clip(sigma=3.0, label="rec_window-trim-editor")
+  t.assert_shadow_clip(sigma=3.0, label="rec_window-unified-trim-drag")
   rec_trim_drag.set(4)
   t.frame(ms=16.0)
-  t.assert_shadow_clip(sigma=3.0, label="rec_window-trim-editor-range-drag")
+  t.assert_shadow_clip(sigma=3.0, label="rec_window-unified-range-drag")
 
   rec_trim_drag.set(0)
-  rec_trim_open.set(false)
   rec_trim_start.set(0)
   rec_trim_end.set(0)
   rec_trim_at.set(0)
@@ -103,7 +105,6 @@ test "floating popups: rec_window (ready, recording + discard pill, export card)
   rec_root.v = None
   rec_content.v = None
   rec_shell.v = None
-  rec_pre_trim_rect.v = None
   rec_confirm_discard.set(false)
   t.dispose()
 }

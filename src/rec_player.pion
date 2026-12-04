@@ -794,7 +794,7 @@ fn rec_player_scrub(at : Double) -> Unit {
 fn rec_player_pump() -> Unit {
   (rec_player_due.v)()
   rec_player_due.v = fn() {  }
-  if !rec_trim_playing.untracked() || rec_trim_drag.untracked() != 0 || !rec_trim_open.untracked() {
+  if !rec_trim_playing.untracked() || rec_trim_drag.untracked() != 0 || rec_phase.untracked() < 4 || rec_phase.untracked() == 5 {
     return
   }
   let (s, t) = match (rec_player_stream.v, rec_player_track.v) {
