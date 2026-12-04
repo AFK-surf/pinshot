@@ -964,27 +964,18 @@ fn rec_sync_hit_inset(win_w : Int, win_h : Int, cw : Double, ch : Double) -> Uni
     return
   }
   let k = rec_scale.v
-  match rec_shell.v {
-    Some(sh) => {
-      let (sx, sy, sw, shh) = sh.laid_window_now()
-      if sw > 20.0 && shh > 20.0 && win_w > 0 && win_h > 0 {
-        let il = clampi((sx * k).round().to_int(), 0, win_w)
-        let it = clampi((sy * k).round().to_int(), 0, win_h)
-        let ir = clampi(win_w - ((sx + sw) * k).round().to_int(), 0, win_w)
-        let ib = clampi(win_h - ((sy + shh) * k).round().to_int(), 0, win_h)
-        ps_hit_inset(rec_wid.v, il, it, ir, ib)
-        return
-      }
-    }
-    None => ()
+  let extra_x = if win_w > 0 && cw > 20.0 { dmax(0.0, win_w.to_double() - cw * k) } else { 0.0 }
+  let (extra_l, extra_r) = if rec_trim_open.untracked() {
+    (extra_x * 0.5, extra_x * 0.5)
+  } else {
+    (extra_x, 0.0)
   }
-  let extra_l = if win_w > 0 && cw > 20.0 { dmax(0.0, win_w.to_double() - cw * k) } else { 0.0 }
   let extra_b = if win_h > 0 && ch > 20.0 { dmax(0.0, win_h.to_double() - ch * k) } else { 0.0 }
   ps_hit_inset(
     rec_wid.v,
     (extra_l + rec_pad_l * k).round().to_int(),
     (rec_pad_t * k).round().to_int(),
-    (rec_pad_r * k).round().to_int(),
+    (extra_r + rec_pad_r * k).round().to_int(),
     (extra_b + rec_pad_b * k).round().to_int(),
   )
 }
@@ -2171,7 +2162,6 @@ fn rec_window(root : view::View) -> Unit {
     let _ = page
     .over(view::Live::Is(true))
     .lines_up(view::Live::By(fn() { Some(if rec_trim_open.get() { view::Along::Middle } else { view::Along::End }) }))
-    .presses(view::Live::Is(false))
 
     let _ = page.box(fn(content) {
       rec_content.v = Some(content)

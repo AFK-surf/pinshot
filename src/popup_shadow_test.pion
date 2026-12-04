@@ -26,6 +26,18 @@ test "floating popups: rec_window (ready, recording + discard pill, export card)
   rec_confirm_discard.set(false)
   let t = ui::Tester::tree(rec_window, w=480.0, h=bar_height + rec_pad_t + rec_pad_b)
   t.assert_shadow_clip(sigma=3.0, label="rec_window-ready")
+  match t.find("60") {
+    Some(fps_btn) => {
+      t.tap(fps_btn.0, fps_btn.1)
+      t.frame(ms=16.0)
+      if !rec_fps_open.get() {
+        panic("Toolbar fps button click did not toggle rec_fps_open (page must not be inert)")
+      }
+      rec_fps_open.set(false)
+      t.frame(ms=16.0)
+    }
+    None => ()
+  }
 
   rec_phase.set(1)
   rec_ms.set(1500)
