@@ -572,3 +572,33 @@ test "translate: Esc while a pin's text is translated cancels the translation, t
   pins.remove(what)
   pin_roots.remove(wid)
 }
+
+test "translate: each service keeps its own key and model" {
+  let r = rng(97)
+  let mut s = default_settings()
+  let keys : Map[String, String] = Map::new()
+  let models : Map[String, String] = Map::new()
+  for p in tr_llms {
+    keys[p] = ""
+    models[p] = ""
+    s = tr_with_key(s, p, "")
+    s = tr_with_model(s, p, "")
+  }
+  for i in 0..<2000 {
+    let p = tr_llms[r.int(0, tr_llms.length() - 1)]
+    if r.chance(2) {
+      let k = "sk-\{i}"
+      s = tr_with_key(s, p, k)
+      keys[p] = k
+    } else {
+      let m = "model-\{i}"
+      s = tr_with_model(s, p, m)
+      models[p] = m
+    }
+    for q in tr_llms {
+      if tr_key_of(s, q) != keys.get(q).unwrap_or("") || tr_model_of(s, q) != models.get(q).unwrap_or("") {
+        panic("after setting \{p}'s, \{q} has key '\{tr_key_of(s, q)}' model '\{tr_model_of(s, q)}'")
+      }
+    }
+  }
+}
