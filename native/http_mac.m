@@ -41,7 +41,6 @@ static NSString *whyOf(NSError *e) {
 }
 @end
 
-// One session for every request, made at the first.
 static NSURLSession *httpSession(void) {
   static NSURLSession *s;
   static dispatch_once_t once;
