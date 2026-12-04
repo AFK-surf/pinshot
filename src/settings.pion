@@ -1115,7 +1115,7 @@ fn about_page(p : view::View) -> Unit {
       } else {
         tr("免费、无广告，不收集任何数据；只在你点「翻译」时联网。")
       }
-    }, 12.0, set_muted)
+    }, 12.0, set_muted, wrap=true)
     set_words(b, fn() { "© 2026 pengx17" }, 12.0, set_muted)
   })
 }
@@ -1289,9 +1289,9 @@ fn sponsor_card(parent : view::View) -> Unit {
   })
 }
 
-fn set_words(parent : view::View, text : () -> String, size : Double, ink : Int64, weight~ : Int = 400) -> Unit {
+fn set_words(parent : view::View, text : () -> String, size : Double, ink : Int64, weight~ : Int = 400, wrap~ : Bool = false) -> Unit {
   let _ = parent.box(fn(w) {
-    let _ = w.words(view::Live::By(text), look=view::WordsLook::{ ..view::words_plain, size, weight, line: (size * 1.45).round(), wrap: false }).ink(view::Live::Is(ink))
+    let _ = w.words(view::Live::By(text), look=view::WordsLook::{ ..view::words_plain, size, weight, line: (size * 1.45).round(), wrap }).ink(view::Live::Is(ink))
   })
 }
 
