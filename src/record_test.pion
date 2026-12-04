@@ -351,3 +351,45 @@ test "record: the bar's card, not its halo, is kept in the work area, right-alig
   rec_scale.v = k0
   rec_from_bar.v = b0
 }
+
+test "record: the export preview is drawn covering its whole 176x184 card" {
+  rec_wid.v = 0
+  rec_fps_open.set(false)
+  rec_morph_in.set(false)
+  rec_from_bar.v = None
+  rec_tip.set("")
+  rec_confirm_discard.set(false)
+  rec_part.v = Rect::{ x: 0, y: 0, w: 1920, h: 1080 }
+  rec_master_bytes.set(4.0 * 1024.0 * 1024.0)
+  rec_phase.set(4)
+  rec_preview_key.set("mem:rec-prev-test")
+  let t = ui::Tester::tree(rec_window, w=900.0, h=400.0)
+  t.frames_unjudged(true)
+  t.frame(ms=400.0)
+  let mut found = false
+  match rec_content.v {
+    Some(c) => {
+      for d in c.tree.drawn() {
+        match d.image {
+          Some((src, _, _)) if src == "mem:rec-prev-test" => {
+            found = true
+            if !d.image_cover || d.image_contain || (d.w - 176.0).abs() > 0.5 || (d.h - 184.0).abs() > 0.5 {
+              panic("export preview drawn \{d.w}x\{d.h} cover=\{d.image_cover} contain=\{d.image_contain}")
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  if !found {
+    panic("export preview not drawn")
+  }
+  rec_preview_key.set("")
+  rec_phase.set(0)
+  rec_root.v = None
+  rec_content.v = None
+  t.frames_unjudged(false)
+  t.dispose()
+}
