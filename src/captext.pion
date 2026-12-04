@@ -1,6 +1,5 @@
 import "hostapi"
 import "motion"
-import "pixels"
 import "signals"
 import "ui"
 import "view"

@@ -29,7 +29,6 @@ struct TrBlock {
 }
 
 struct TrShown {
-  blocks : Array[TrBlock]
   key : String
   pic : Bytes
   words : Array[OcrWord]
@@ -1001,13 +1000,6 @@ fn tr_full_text(blocks : Array[TrBlock]) -> String {
 
 let tr_drawing : Map[Int, (Pin, Array[TrBlock])] = Map::new()
 
-fn pin_tr_text(p : Pin) -> String {
-  match p.tr.untracked() {
-    TrReady(s) => s.full
-    _ => ""
-  }
-}
-
 fn pin_tr_forget(p : Pin) -> Unit {
   match p.tr.untracked() {
     TrReady(s) => ui::forget_image(s.key)
@@ -1204,7 +1196,7 @@ fn tr_pic_told(o : json::JsonObject, bytes : Option[Bytes]) -> Unit {
   signals::start_batch()
   p.ocr_sel.set(None)
   p.ocr_hover.set(-1)
-  p.tr.set(TrReady(TrShown::{ blocks: blocks, key: key, pic: pic, words: words, full: tr_full_text(blocks) }))
+  p.tr.set(TrReady(TrShown::{ key: key, pic: pic, words: words, full: tr_full_text(blocks) }))
   signals::end_batch()
   log("translate \{req}: drawn, \{words.length()} words")
 }

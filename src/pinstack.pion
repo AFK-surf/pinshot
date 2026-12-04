@@ -1,7 +1,6 @@
 import "hostapi"
 import "json"
 import "pixels"
-import "signals"
 import "ui"
 
 struct Shelved {
