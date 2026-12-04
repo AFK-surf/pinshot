@@ -9,8 +9,6 @@ void pion_ps_stdout(const uint8_t *s, int64_t sl) {
   fflush(stdout);
 }
 
-extern moonbit_bytes_t pion_mb_bytes_from_raw(const uint8_t *ptr, int64_t len);
-
 extern void ps_tray_note(moonbit_bytes_t title, moonbit_bytes_t text);
 extern void ps_set_menu(moonbit_bytes_t lines);
 extern void ps_log(moonbit_bytes_t line);
