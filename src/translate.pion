@@ -700,21 +700,14 @@ fn http_told(o : json::JsonObject, body : Option[Bytes]) -> Unit {
   done(tr_read_answer(p, status, err, text))
 }
 
-/// `lines` translated, in pieces of at most tr_chunk_most characters one after another; each piece's answer put back
-/// line for line.
-fn tr_lines_translated(
-  lines : Array[String],
-  target : String,
-  alive : () -> Bool,
-  done : (Result[Array[String], String]) -> Unit,
-  source~ : String = "",
-) -> Unit {
+/// `lines` cut into pieces of at most `most` characters (a line longer than that alone), in order: (from, to) each.
+fn tr_pieces(lines : Array[String], most : Int) -> Array[(Int, Int)] {
   let pieces : Array[(Int, Int)] = []
   let mut start = 0
   let mut size = 0
   for i, l in lines {
     let n = str_chars(l).length() + 1
-    if i > start && size + n > tr_chunk_most {
+    if i > start && size + n > most {
       pieces.push((start, i))
       start = i
       size = 0
@@ -724,8 +717,43 @@ fn tr_lines_translated(
   if start < lines.length() {
     pieces.push((start, lines.length()))
   }
-  let out : Array[String] = []
+  pieces
+}
+
+/// A service's answer to `n` lines put back line for line: a model's by the numbers it gave them, else in order.
+fn tr_answer_parts(llm : Bool, text : String, n : Int) -> Array[String] {
+  if llm {
+    match tr_numbered_answer(text, n) {
+      Some(v) => v
+      None => tr_split_answer(text, n)
+    }
+  } else {
+    tr_split_answer(text, n)
+  }
+}
+
+/// `lines` translated, in pieces of at most tr_chunk_most characters one after another; each piece's answer put back
+/// line for line.
+fn tr_lines_translated(
+  lines : Array[String],
+  target : String,
+  alive : () -> Bool,
+  done : (Result[Array[String], String]) -> Unit,
+  source~ : String = "",
+) -> Unit {
   let llm = settings.untracked().tr_provider != "google"
+  tr_pieces_asked(lines, llm, alive, done, fn(text, answered) { tr_http(text, target, source~, answered) })
+}
+
+fn tr_pieces_asked(
+  lines : Array[String],
+  llm : Bool,
+  alive : () -> Bool,
+  done : (Result[Array[String], String]) -> Unit,
+  ask : (String, (TrAnswer) -> Unit) -> Unit,
+) -> Unit {
+  let pieces = tr_pieces(lines, tr_chunk_most)
+  let out : Array[String] = []
   let step : signals::Ref[(Int) -> Unit] = signals::ref_new(fn(_) { () })
   step.v = fn(k : Int) {
     if !alive() {
@@ -743,18 +771,11 @@ fn tr_lines_translated(
       }
       sb.write_string(lines[i])
     }
-    tr_http(sb.to_string(), target, source~, fn(ans) {
+    ask(sb.to_string(), fn(ans) {
       match ans {
         TrFailed(why) => done(Err(why))
         TrDone(text) => {
-          let parts = if llm {
-            match tr_numbered_answer(text, b - a) {
-              Some(v) => v
-              None => tr_split_answer(text, b - a)
-            }
-          } else {
-            tr_split_answer(text, b - a)
-          }
+          let parts = tr_answer_parts(llm, text, b - a)
           for i in 0..<(b - a) {
             out.push(if i < parts.length() { parts[i] } else { "" })
           }

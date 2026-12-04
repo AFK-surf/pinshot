@@ -35,6 +35,16 @@ fn commit_words() -> Unit {
   }
 }
 
+/// The text box's width for `text` at `size` points: its longest line's characters (not UTF-8 bytes) wide, at least 120.
+fn words_box_w(text : String, size : Double) -> Double {
+  let mut longest = 0
+  for l in text.split("\n") {
+    let n = str_chars(l).length()
+    if n > longest { longest = n }
+  }
+  dmax(120.0, longest.to_double() * size * 1.05 + size * 2.0)
+}
+
 fn words_editor(layer : view::View) -> Unit {
   layer.show(fn() { words_open.get().is_some() }, fn(b) {
     let _ = b.over(view::Live::Is(true)).presses(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Start)))
@@ -47,15 +57,7 @@ fn words_editor(layer : view::View) -> Unit {
           None => (0.0, 0.0)
         }
       }))
-      .width(view::Live::By(fn() {
-        let size = words_pt(size_now.get())
-        let mut longest = 0
-        for l in words_typed.get().split("\n") {
-          let n = str_chars(l).length()
-          if n > longest { longest = n }
-        }
-        Some(dmax(120.0, longest.to_double() * size * 1.05 + size * 2.0))
-      }))
+      .width(view::Live::By(fn() { Some(words_box_w(words_typed.get(), words_pt(size_now.get()))) }))
       .padding(view::Live::Is((4.0, 2.0, 4.0, 2.0)))
       .ground(view::Live::Is(0x0000004DL))
       .edge(view::Live::Is((1.0, 0xFFFFFFB3L)))

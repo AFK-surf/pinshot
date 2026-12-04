@@ -1,0 +1,395 @@
+fn tiny_png() -> Bytes {
+  let pr = pixels::PngRows::new(2, 2)
+  pr.add(FixedArray::make(16, 0xFF as Byte), 2)
+  pr.end()
+}
+
+fn ow(line : Int, para : Int, space : Bool, x : Double, y : Double, w : Double, h : Double, text : String) -> OcrWord {
+  OcrWord::{ line, para, space, x, y, w, h, text }
+}
+
+let ow_texts : Array[String] = ["alpha", "beta", "Gamma", "δέλτα", "你好", "世界", "x", "42", "naïve", "🙂ok"]
+
+fn tr_s(llm : String, provider : String, base : String, ko : String, kc : String, mo : String) -> Settings {
+  Settings::{
+    ..default_settings(),
+    tr_llm: llm,
+    tr_provider: provider,
+    tr_base: base,
+    tr_key_openai: ko,
+    tr_key_custom: kc,
+    tr_model_openai: mo,
+    tr_model_custom: "",
+    tr_key_deepseek: "dk",
+  }
+}
+
+test "translate: an older file's key moves to the custom endpoint only by its base URL's host" {
+  let bases = [
+    "", "https://api.openai.com/v1", "https://API.OpenAI.com/v1/", "https://relay.test/api.openai.com/v1",
+    "https://api.openai.com.evil.test/v1", "https://u:p@api.openai.com:443/v1", "https://u@relay.test/v1",
+    "api.deepseek.com/v1", "  https://api.openai.com  ",
+  ]
+  let providers = ["openai", "deepseek", "google", "custom", "openrouter", "nonsense", ""]
+  let llms = ["", "deepseek", "openai", "custom", "openrouter", "bogus"]
+  let r = rng(11)
+  for _ in 0..<1500 {
+    let base = bases[r.int(0, bases.length() - 1)]
+    let llm = llms[r.int(0, llms.length() - 1)]
+    let prov = providers[r.int(0, providers.length() - 1)]
+    let ko = if r.chance(4) { "" } else { "sk-o\{r.int(0, 999)}" }
+    let kc = if r.chance(2) { "" } else { "sk-c\{r.int(0, 999)}" }
+    let mo = if r.chance(3) { "" } else { "m\{r.int(0, 9)}" }
+    let s = tr_s(llm, prov, base, ko, kc, mo)
+    let got = tr_settings_settled(s)
+    let older = llm == ""
+    let host = url_host(base)
+    if !older || trim_ws(base) == "" || host == "api.openai.com" {
+      if got.tr_key_openai != ko || got.tr_key_custom != kc || got.tr_model_openai != mo {
+        panic("keys moved for llm='\{llm}' base='\{base}': openai '\{got.tr_key_openai}' custom '\{got.tr_key_custom}'")
+      }
+    } else {
+      if got.tr_key_custom != ko || got.tr_key_openai != "" || got.tr_model_custom != mo || got.tr_model_openai != "" {
+        panic("older relay key not moved for provider '\{prov}' base='\{base}': custom '\{got.tr_key_custom}' openai '\{got.tr_key_openai}'")
+      }
+      if prov == "openai" && got.tr_provider != "custom" {
+        panic("older openai relay not made custom: \{got.tr_provider}")
+      }
+    }
+    if got.tr_key_deepseek != "dk" {
+      panic("deepseek key touched")
+    }
+    if !(got.tr_provider == "google" || tr_llms.contains(got.tr_provider)) || !tr_llms.contains(got.tr_llm) {
+      panic("unsettled provider '\{got.tr_provider}' llm '\{got.tr_llm}'")
+    }
+    if tr_settings_settled(got) != got {
+      panic("settling twice changed it for llm='\{llm}' provider='\{prov}' base='\{base}'")
+    }
+  }
+}
+
+fn para_words(r : Rng, px_w : Double, px_h : Double, hpx : Double, dx_px : Double, gap_px : Double) -> Array[OcrWord] {
+  let h = hpx / px_h
+  let y0 = 0.2
+  let x0 = 0.1
+  let lw = 0.5
+  let x1 = x0 + dx_px / px_w
+  let y1 = y0 + h + gap_px / px_h
+  let a = ow_texts[r.int(0, 2)]
+  let b = ow_texts[r.int(0, 2)]
+  [
+    ow(0, 0, false, x0, y0, lw * 0.4, h, a),
+    ow(0, 0, true, x0 + lw * 0.5, y0, lw * 0.5, h, b),
+    ow(1, 1, false, x1, y1, lw * 0.4, h, b),
+    ow(1, 1, true, x1 + lw * 0.5, y1, lw * 0.5, h, a),
+  ]
+}
+
+test "translate: paragraph lines join by their sideways offset in pixels, whatever the picture's shape" {
+  let r = rng(23)
+  for _ in 0..<1200 {
+    let px_w = r.double(400.0, 4000.0)
+    let px_h = r.double(300.0, 4000.0)
+    let hpx = r.double(8.0, 30.0)
+    let gap_px = r.double(0.0, 0.5) * hpx
+    let near = r.double(0.0, 1.45) * hpx
+    let far = r.double(1.75, 3.5) * hpx
+    let joined = tr_blocks(para_words(r, px_w, px_h, hpx, near, gap_px), px_w, px_h)
+    if joined.length() != 1 {
+      panic("lines \{near}px apart sideways (line \{hpx}px) split on a \{px_w}x\{px_h} picture")
+    }
+    let apart = tr_blocks(para_words(r, px_w, px_h, hpx, far, gap_px), px_w, px_h)
+    if apart.length() != 2 {
+      panic("lines \{far}px apart sideways (line \{hpx}px) joined on a \{px_w}x\{px_h} picture")
+    }
+  }
+}
+
+test "translate: a block is sized by its words' median height, never past its line pitch" {
+  let r = rng(31)
+  for _ in 0..<800 {
+    let h = r.double(0.01, 0.05)
+    let k = r.int(3, 8)
+    let icon = h * r.double(2.5, 4.0)
+    let ws : Array[OcrWord] = [ow(0, 0, false, 0.05, 0.3, icon, icon, "AB")]
+    for i in 0..<k {
+      ws.push(ow(0, 0, true, 0.05 + icon + 0.01 + i.to_double() * 0.06, 0.3 + icon - h, 0.05, h, "word\{i}"))
+    }
+    let bs = tr_blocks(ws, 1000.0, 1000.0)
+    if bs.length() != 1 {
+      panic("one line made \{bs.length()} blocks")
+    }
+    let want = h * 1.3
+    if (bs[0].lh - want).abs() > want * 0.01 {
+      panic("block set at \{bs[0].lh}, its words are \{h} high (icon \{icon}): want \{want}")
+    }
+    let n = r.int(2, 5)
+    let pitch = h * r.double(1.0, 1.15)
+    let ps : Array[OcrWord] = []
+    for i in 0..<n {
+      ps.push(ow(i, i, i > 0, 0.1, 0.1 + i.to_double() * pitch, 0.6, h, "line \{i} of text"))
+    }
+    let pb = tr_blocks(ps, 1000.0, 1000.0)
+    if pb.length() != 1 {
+      panic("\{n} tight lines made \{pb.length()} blocks")
+    }
+    if pb[0].lh > pitch * 0.85 + 1.0e-9 {
+      panic("paragraph set at \{pb[0].lh}, more than its pitch \{pitch} allows")
+    }
+  }
+}
+
+test "translate: initials and badges of three capitals or digits at most are left as they are" {
+  let keep_cs = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+  let other = ["a", "z", "你", "é", "-", ".", "Ω", "🙂", "_", "ｱ"]
+  let r = rng(37)
+  for _ in 0..<1000 {
+    let n = r.int(1, 3)
+    let sb = StringBuilder::new()
+    for _ in 0..<n {
+      sb.write_char(int_to_char(keep_cs.code_unit_at(r.int(0, keep_cs.length() - 1))))
+    }
+    let s = sb.to_string()
+    let pad = if r.chance(2) { " " } else { "" }
+    if !tr_keep(pad + s + pad) {
+      panic("'\{s}' not kept")
+    }
+    let longer = s + chars_to_string(str_chars("ABCD"), 0, 4 - n)
+    if tr_keep(longer) {
+      panic("'\{longer}' kept")
+    }
+    let at = r.int(0, n)
+    let cs = str_chars(s)
+    let mixed = chars_to_string(cs, 0, at) + other[r.int(0, other.length() - 1)] + chars_to_string(cs, at, cs.length())
+    if str_chars(mixed).length() <= 3 && tr_keep(mixed) {
+      panic("'\{mixed}' kept")
+    }
+  }
+  assert_false(tr_keep(""))
+  assert_false(tr_keep("   "))
+}
+
+test "translate: a model's numbered answer is put back by its numbers, in any order" {
+  let r = rng(41)
+  let seps = [".", "．", "、", ")", ":", "："]
+  for _ in 0..<600 {
+    let n = r.int(1, 30)
+    let want : Array[String] = []
+    let order : Array[Int] = []
+    for i in 0..<n {
+      want.push(if r.chance(5) { "" } else { "译\{i} " + ow_texts[r.int(0, ow_texts.length() - 1)] + " 12:30" })
+      order.push(i)
+    }
+    for i in 0..<n {
+      let j = r.int(i, n - 1)
+      let t = order[i]
+      order[i] = order[j]
+      order[j] = t
+    }
+    let sb = StringBuilder::new()
+    if r.chance(2) {
+      sb.write_string("Here are the translations:\n")
+    }
+    for i in order {
+      if want[i] != "" {
+        sb.write_string("\{i + 1}" + seps[r.int(0, seps.length() - 1)] + " " + want[i] + "\n")
+      }
+    }
+    if r.chance(3) {
+      sb.write_string("\{n + 1}. extra\n")
+    }
+    let got = tr_answer_parts(true, sb.to_string(), n)
+    if got.length() != n {
+      panic("\{n} lines answered as \{got.length()}")
+    }
+    let mut any = false
+    for i in 0..<n {
+      if want[i] != "" {
+        any = true
+      }
+    }
+    if !any {
+      continue
+    }
+    for i in 0..<n {
+      if got[i] != want[i] {
+        panic("line \{i + 1} of \{n} put back as '\{got[i]}', want '\{want[i]}'")
+      }
+    }
+  }
+}
+
+fn tr_test_lines(r : Rng, n : Int) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<n {
+    let len = if r.chance(8) { r.int(3000, 5000) } else { r.int(0, 900) }
+    let sb = StringBuilder::new()
+    sb.write_string("\{i}:")
+    for _ in 0..<len {
+      sb.write_string(if r.chance(3) { "字" } else { "a" })
+    }
+    out.push(sb.to_string())
+  }
+  out
+}
+
+test "translate: long text is asked for in pieces of at most 4000 characters, in order" {
+  let r = rng(43)
+  for _ in 0..<300 {
+    let lines = tr_test_lines(r, r.int(0, 40))
+    let ps = tr_pieces(lines, tr_chunk_most)
+    let mut next = 0
+    for pc in ps {
+      let (a, b) = pc
+      if a != next || b <= a {
+        panic("pieces not in order: (\{a}, \{b}) after \{next}")
+      }
+      let mut size = 0
+      for i in a..<b {
+        size += str_chars(lines[i]).length() + 1
+      }
+      if b - a > 1 && size > tr_chunk_most {
+        panic("a piece of \{b - a} lines holds \{size} characters")
+      }
+      next = b
+    }
+    if next != lines.length() {
+      panic("pieces cover \{next} of \{lines.length()} lines")
+    }
+  }
+}
+
+test "translate: a cancelled translation asks for no further pieces" {
+  let r = rng(47)
+  for round in 0..<120 {
+    let lines = tr_test_lines(r, r.int(12, 30))
+    let pieces = tr_pieces(lines, tr_chunk_most).length()
+    let stop_after = if round % 3 == 0 { pieces + 1 } else { r.int(1, pieces) }
+    let asked = signals::ref_new(0)
+    let finished = signals::ref_new(0)
+    let got : signals::Ref[Array[String]] = signals::ref_new([])
+    tr_pieces_asked(lines, true, fn() { asked.v < stop_after }, fn(res) {
+      finished.v += 1
+      match res {
+        Ok(v) => got.v = v
+        Err(_) => ()
+      }
+    }, fn(text, answered) {
+      asked.v += 1
+      let sb = StringBuilder::new()
+      let ls = text.split("\n")
+      for i in 0..<ls.length() {
+        let k = ls.length() - 1 - i
+        sb.write_string("\{k + 1}. T" + ls[k] + "\n")
+      }
+      answered(TrDone(sb.to_string()))
+    })
+    if stop_after > pieces {
+      if asked.v != pieces || finished.v != 1 || got.v.length() != lines.length() {
+        panic("whole translation: asked \{asked.v} of \{pieces}, finished \{finished.v}, \{got.v.length()} lines")
+      }
+      for i, l in lines {
+        if got.v[i] != "T" + trim_ws(l) {
+          panic("line \{i} came back as another")
+        }
+      }
+    } else if asked.v != stop_after || finished.v != 0 {
+      panic("cancelled after \{stop_after} of \{pieces} pieces, still asked \{asked.v}, finished \{finished.v}")
+    }
+  }
+}
+
+test "ocr: a copy breaks lines where paragraphs end, not where a paragraph wraps" {
+  let r = rng(53)
+  for _ in 0..<500 {
+    let ws : Array[OcrWord] = []
+    let mut line = 0
+    let paras = r.int(1, 5)
+    for p in 0..<paras {
+      for l in 0..<r.int(1, 4) {
+        for k in 0..<r.int(1, 5) {
+          let first = l == 0 && k == 0
+          ws.push(ow(line, p, !first, 0.1 * k.to_double(), 0.05 * line.to_double(), 0.08, 0.04, ow_texts[r.int(0, ow_texts.length() - 1)]))
+        }
+        line += 1
+      }
+    }
+    let a = r.int(0, ws.length() - 1)
+    let b = r.int(0, ws.length() - 1)
+    let lo = if a < b { a } else { b }
+    let hi = if a < b { b } else { a }
+    let out = ocr_text_range(ws, a, b)
+    let mut breaks = 0
+    for i in (lo + 1)..=hi {
+      if ws[i].para != ws[i - 1].para {
+        breaks += 1
+      }
+    }
+    let got = out.split("\n").length() - 1
+    if got != breaks {
+      panic("words \{lo}..\{hi} copied with \{got} line breaks, \{breaks} paragraphs end there: '\{out}'")
+    }
+    let sb = StringBuilder::new()
+    for i in lo..=hi {
+      if i > lo {
+        sb.write_char(' ')
+      }
+      sb.write_string(ws[i].text)
+    }
+    if str_replace_all(out, "\n", " ") != sb.to_string() {
+      panic("copied words differ: '\{out}'")
+    }
+  }
+}
+
+test "ocr: a drag selects from the word pressed to the word under the pointer, however slowly it moves" {
+  let png = tiny_png()
+  let ws = [
+    ow(0, 0, false, 0.05, 0.1, 0.15, 0.1, "one"),
+    ow(0, 0, true, 0.25, 0.1, 0.15, 0.1, "two"),
+    ow(0, 0, true, 0.45, 0.1, 0.15, 0.1, "three"),
+    ow(1, 1, false, 0.05, 0.4, 0.15, 0.1, "four"),
+    ow(1, 1, true, 0.25, 0.4, 0.15, 0.1, "five"),
+  ]
+  let p = new_pin(png, 400, 200)
+  p.ocr.set(PinOcr::Ready(ws, ocr_full_text(ws)))
+  let r = rng(59)
+  for round in 0..<300 {
+    let a = r.int(0, ws.length() - 1)
+    let b = r.int(0, ws.length() - 1)
+    let pw = 400.0
+    let ph = 200.0
+    let cx = fn(i : Int) { (ws[i].x + ws[i].w * 0.5) * pw }
+    let cy = fn(i : Int) { (ws[i].y + ws[i].h * 0.5) * ph }
+    let at0 = round.to_double() * 1000.0
+    assert_true(ocr_sel_down(p, cx(a) / pw, cy(a) / ph, pw, ph, cx(a), cy(a)))
+    let steps = r.int(4, 60)
+    let tx = if a == b { cx(b) + 4.0 } else { cx(b) }
+    let ty = cy(b)
+    for s in 1..=steps {
+      let f = s.to_double() / steps.to_double()
+      let x = cx(a) + (tx - cx(a)) * f
+      let y = cy(a) + (ty - cy(a)) * f
+      ocr_sel_move(p, true, x, y, at0 + s.to_double(), x / pw, y / ph)
+    }
+    ocr_sel_move(p, false, tx, ty, at0 + steps.to_double() + 1.0, tx / pw, ty / ph)
+    match p.ocr_sel.untracked() {
+      Some((x, y)) if x == a && y == b => ()
+      Some((x, y)) => panic("drag \{a}->\{b} in \{steps} steps selected \{x}..\{y}")
+      None => panic("drag \{a}->\{b} in \{steps} steps selected nothing")
+    }
+  }
+  let i = 1
+  let x = (ws[i].x + ws[i].w * 0.5) * 400.0
+  let y = (ws[i].y + ws[i].h * 0.5) * 200.0
+  let clicks = fn(n : Int, at : Double) {
+    for c in 0..<n {
+      let _ = ocr_sel_down(p, x / 400.0, y / 200.0, 400.0, 200.0, x, y)
+      ocr_sel_move(p, false, x, y, at + c.to_double() * 100.0, x / 400.0, y / 200.0)
+    }
+  }
+  clicks(2, 1.0e7)
+  assert_true(p.ocr_sel.untracked() == Some((1, 1)))
+  clicks(3, 2.0e7)
+  assert_true(p.ocr_sel.untracked() == Some((0, 2)))
+}

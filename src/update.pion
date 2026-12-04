@@ -195,10 +195,16 @@ fn update_ticks_now() -> Unit {
   if !updates_here() || (test_run() && ui::env("PINSHOT_UPDATE_URL") == "") {
     return
   }
-  if settings.untracked().auto_update || update_now_test() {
-    ps_update_ticks(if update_now_test() { 2000 } else { 60 * 1000 }, if update_now_test() { 3000 } else { 10 * 60 * 1000 })
+  let (first, every) = update_ticks_for(settings.untracked().auto_update, update_now_test())
+  ps_update_ticks(first, every)
+}
+
+/// The update ticks (first, then every, ms) while automatic updates are `auto`: none while they are off.
+fn update_ticks_for(auto : Bool, now_test : Bool) -> (Int, Int) {
+  if auto || now_test {
+    (if now_test { 2000 } else { 60 * 1000 }, if now_test { 3000 } else { 10 * 60 * 1000 })
   } else {
-    ps_update_ticks(0, 0)
+    (0, 0)
   }
 }
 

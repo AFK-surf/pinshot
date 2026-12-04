@@ -1230,11 +1230,15 @@ fn ocr_sel_down(p : Pin, u : Double, v : Double, pw : Double, ph : Double, x : D
 /// The selection begun by `ocr_sel_down` carried on by drag `d`, now at (`u`, `v`): stretched while it moves; on its
 /// release, a click (one, two or three: none, the word, the line).
 fn ocr_sel_drag(p : Pin, d : view::Drag, u : Double, v : Double) -> Unit {
+  ocr_sel_move(p, d.kind == view::DragIs::Moved, d.x, d.y, d.at, u, v)
+}
+
+fn ocr_sel_move(p : Pin, moved : Bool, x : Double, y : Double, at : Double, u : Double, v : Double) -> Unit {
   match pin_sel_state(p) {
     Ready(ws, _) if ws.length() > 0 => {
-      if d.kind == view::DragIs::Moved {
+      if moved {
         if !p.ocr_drag_moved.v &&
-           (d.x - p.ocr_down_x.v).abs() + (d.y - p.ocr_down_y.v).abs() >= 3.0 {
+           (x - p.ocr_down_x.v).abs() + (y - p.ocr_down_y.v).abs() >= 3.0 {
           p.ocr_drag_moved.v = true
         }
         if p.ocr_drag_moved.v {
@@ -1252,10 +1256,10 @@ fn ocr_sel_drag(p : Pin, d : view::Drag, u : Double, v : Double) -> Unit {
             p.ocr_clicks.v = 0
           } else if idx >= 0 && idx < ws.length() {
             let prev_i = p.ocr_click_word.v
-            let same = d.at - p.ocr_click_at.v <= 420.0 &&
+            let same = at - p.ocr_click_at.v <= 420.0 &&
               (prev_i == idx || (prev_i >= 0 && prev_i < ws.length() && ws[prev_i].line == ws[idx].line))
             let clicks = if same { (p.ocr_clicks.v % 3) + 1 } else { 1 }
-            p.ocr_click_at.v = d.at
+            p.ocr_click_at.v = at
             p.ocr_click_word.v = idx
             p.ocr_clicks.v = clicks
             if clicks == 1 {
