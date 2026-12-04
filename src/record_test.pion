@@ -413,3 +413,32 @@ test "record: the export preview is aspect-fitted inside the stage and unmounted
   t.frames_unjudged(false)
   t.dispose()
 }
+
+test "record: capture-to-record flag opens on recent request and hides annotation toolbar" {
+  let saved_cap = capture_recording.untracked()
+  let saved_tr = capture_translating.untracked()
+  let saved_sel = sel.untracked()
+  let saved_hand = hand.untracked()
+  capture_translate_asked.v = ps_now_ms()
+  capture_record_asked.v = ps_now_ms()
+  capture_record_opening()
+  if !capture_recording.untracked() {
+    panic("capture_record_opening did not arm capture_recording on recent request")
+  }
+  sel.set(Some(Rect::{ x: 10, y: 10, w: 200, h: 120 }))
+  hand.set(Free)
+  if bar_shown() {
+    panic("annotation toolbar must stay hidden during capture-to-record")
+  }
+  capture_record_asked.v = -1.0e9
+  capture_record_opening()
+  if capture_recording.untracked() {
+    panic("stale capture_record_asked must not arm capture_recording")
+  }
+  capture_recording.set(saved_cap)
+  capture_translating.set(saved_tr)
+  sel.set(saved_sel)
+  hand.set(saved_hand)
+  capture_translate_asked.v = -1.0e9
+  capture_record_asked.v = -1.0e9
+}

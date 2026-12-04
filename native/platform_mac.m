@@ -262,15 +262,21 @@ static OSStatus hitKey(EventHandlerCallRef next, EventRef event, void *user) {
   if (key.id == 1)
     ps_capture_ask();
   else
-    ps_post(@{@"do" : key.id == 2 ? @"pin-clipboard" : key.id == 4 ? @"pin-restore" : key.id == 5 ? @"capture-translate" : @"pins"});
+    ps_post(@{
+      @"do" : key.id == 2   ? @"pin-clipboard"
+              : key.id == 4 ? @"pin-restore"
+              : key.id == 5 ? @"capture-translate"
+              : key.id == 6 ? @"capture-record"
+                            : @"pins"
+    });
   return noErr;
 }
 int ps_hotkey(int which, int mods, int vk) {
   if (testing())
     return 1;
-  static EventHotKeyRef keys[6];
+  static EventHotKeyRef keys[7];
   static EventHandlerRef handler;
-  if (which < 1 || which > 5)
+  if (which < 1 || which > 6)
     return 0;
   if (keys[which]) {
     UnregisterEventHotKey(keys[which]);
@@ -365,10 +371,25 @@ extern void mb_host_window_drag(void);
 static NSRunningApplication *previousApp;
 static NSMapTable<NSWindow *, NSScreen *> *windowScreens;
 static NSHashTable<NSWindow *> *pinWindows;
+static NSHashTable<NSWindow *> *ownOverlayWindows;
 BOOL ps_is_pin_window_number(NSInteger num) {
   for (NSWindow *w in pinWindows) {
     if (w.visible && w.alphaValue > 0.01 && w.windowNumber == num)
       return YES;
+  }
+  return NO;
+}
+BOOL ps_is_own_selectable_window_number(NSInteger num) {
+  if (ps_is_pin_window_number(num))
+    return YES;
+  for (NSWindow *w in NSApp.windows) {
+    if (w.windowNumber != num)
+      continue;
+    if (!w.visible || w.alphaValue <= 0.01)
+      return NO;
+    if (ownOverlayWindows && [ownOverlayWindows containsObject:w])
+      return NO;
+    return (w.styleMask & NSWindowStyleMaskTitled) != 0;
   }
   return NO;
 }
@@ -391,6 +412,9 @@ int ps_own(int wid, int top) {
   if (!windowScreens)
     windowScreens = [NSMapTable weakToStrongObjectsMapTable];
   [windowScreens setObject:(ps_capture_screen() ?: ps_mouse_screen()) forKey:w];
+  if (!ownOverlayWindows)
+    ownOverlayWindows = [NSHashTable weakObjectsHashTable];
+  [ownOverlayWindows addObject:w];
   w.styleMask = NSWindowStyleMaskBorderless;
   // Changing styleMask resets firstResponder back to NSWindow, dropping keyboard events (like Esc) until clicked.
   [w makeFirstResponder:mbViewOf(w)];
@@ -596,7 +620,11 @@ moonbit_bytes_t ps_window_label(int32_t x, int32_t y) {
   NSString *out = nil;
   pid_t self = getpid();
   for (NSDictionary *w in (__bridge NSArray *)list) {
-    if ([w[(id)kCGWindowOwnerPID] intValue] == self || [w[(id)kCGWindowLayer] intValue] != 0) continue;
+    if ([w[(id)kCGWindowLayer] intValue] != 0) continue;
+    if ([w[(id)kCGWindowOwnerPID] intValue] == self) {
+      NSNumber *num = w[(id)kCGWindowNumber];
+      if (!num || !ps_is_own_selectable_window_number(num.integerValue)) continue;
+    }
     NSString *owner = w[(id)kCGWindowOwnerName] ?: @"";
     NSString *name = w[(id)kCGWindowName] ?: @"";
     out = [NSString stringWithFormat:@"%@\t%@", owner, name];

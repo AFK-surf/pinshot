@@ -411,6 +411,7 @@ fn overlay_window(root : view::View) -> Unit {
     let _ = stage.box(fn(c) { let _ = c.over(view::Live::Is(true)).presses(view::Live::Is(false)).picture(view::Live::By(fn() { chrome_picture(c) })) })
     size_label(stage)
     capture_translate_hint(stage)
+    capture_record_hint(stage)
     toolbar(stage)
     magnifier(stage)
   })
@@ -1049,6 +1050,7 @@ fn press_up(x : Double, y : Double) -> Unit {
       }
       hand.set(Free)
       capture_translate_picked()
+      capture_record_picked()
     }
     Dragging(x0, y0, m, before, i, hx, hy) => {
       signals::start_batch()
@@ -1267,6 +1269,7 @@ fn overlay_actions(root : view::View) -> Unit {
       selected.set(None)
       sel.set(Some(Rect::{ x: 0, y: 0, w: mon.v.w, h: mon.v.h }))
       capture_translate_picked()
+      capture_record_picked()
     }
   })
   for step in [(1, ""), (10, "10")] {

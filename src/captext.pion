@@ -509,6 +509,7 @@ fn capture_to_translate() -> Unit {
     }
     return
   }
+  capture_record_asked.v = -1.0e9
   capture_translate_asked.v = ps_now_ms()
   ps_capture_ask()
 }

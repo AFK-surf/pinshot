@@ -2,7 +2,7 @@ test "settings: every hotkey list is labelled for the platform it is rebuilt on"
   let h = hostapi::host()
   let orig = h.platform
   let lists = fn() -> Array[Array[(String, Int, Int)]] {
-    [key_choices, pin_choices, confirm_choices, restore_choices, translate_choices]
+    [key_choices, pin_choices, confirm_choices, restore_choices, translate_choices, record_choices]
   }
   for p in [3, 0, 3] {
     h.platform = fn() -> Int { p }

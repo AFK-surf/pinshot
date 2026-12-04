@@ -120,6 +120,7 @@ fn prepare_capture(
   let was = frozen_key.untracked()
   cap_text_drop()
   capture_translate_opening()
+  capture_record_opening()
   mon.v = Rect::{ x, y, w, h }
   mon_work.v = if ww > 0 && wh > 0 { Rect::{ x: wx, y: wy, w: ww, h: wh } } else { Rect::{ x: 0, y: 0, w, h } }
   signals::start_batch()
@@ -199,6 +200,7 @@ fn close_capture() -> Unit {
   cap_text_drop()
   cap_text_last.v = None
   capture_translating.set(false)
+  capture_recording.set(false)
   signals::start_batch()
   overlay_disarm_discard()
   capturing.set(false)

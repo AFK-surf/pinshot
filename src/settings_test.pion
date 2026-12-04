@@ -124,3 +124,65 @@ test "settings: every page shows all its words, notes wrapping, in either langua
     panic("\{fails.length()} pages not shown whole: \{fails.join(" || ")}")
   }
 }
+
+test "settings: pressing sidebar tabs and segmented choices keeps their text stationary" {
+  let saved = settings.untracked()
+  settings.set(default_settings())
+  settings_tab.set(0)
+  english.set(false)
+  let t = ui::Tester::tree(settings_window, w=680.0, h=450.0, platform=3, unnamed_press_held=false)
+  t.motion_unjudged(true)
+  t.frame(ms=500.0)
+  let check_still = fn(label : String) {
+    let before = match t.rect_of(label) {
+      Some(b) => b
+      None => panic("missing control '\{label}'")
+    }
+    let cx = before.0 + before.2 * 0.5
+    let cy = before.1 + before.3 * 0.5
+    t.touch(0, cx, cy)
+    for _ in 0..<6 {
+      t.frame(ms=20.0)
+      let now = match t.rect_of(label) {
+        Some(b) => b
+        None => panic("control '\{label}' disappeared while pressed")
+      }
+      if (now.0 - before.0).abs() > 0.01 || (now.1 - before.1).abs() > 0.01 || (now.2 - before.2).abs() > 0.01 || (now.3 - before.3).abs() > 0.01 {
+        panic("'\{label}' shifted/scaled while pressed: was (\{before.0},\{before.1},\{before.2},\{before.3}), now (\{now.0},\{now.1},\{now.2},\{now.3})")
+      }
+    }
+    t.touch(2, cx, cy)
+    t.frame(ms=400.0)
+  }
+  check_still("快捷键")
+  check_still("常规")
+  check_still("跟随系统")
+  check_still("中文")
+  t.dispose()
+  settings_tab.set(0)
+  settings.set(saved)
+}
+
+test "settings: keys page includes recording shortcut on macOS and Windows" {
+  let saved = settings.untracked()
+  settings.set(Settings::{ ..default_settings(), record_key: Hotkey::{ mods: 3, vk: 0x52 } })
+  settings_tab.set(1)
+  for platform in [0, 3] {
+    for en in [false, true] {
+      english.set(en)
+      let t = ui::Tester::tree(settings_window, w=680.0, h=450.0, platform=platform, unnamed_press_held=false)
+      t.frame(ms=500.0)
+      if t.find(tr("录屏")).is_none() {
+        panic("platform \{platform} english \{en}: missing record hotkey row")
+      }
+      let want = if platform == 0 { "⌃⌥R" } else { "Ctrl+Alt+R" }
+      if t.find(want).is_none() {
+        panic("platform \{platform} english \{en}: missing record hotkey label \{want}")
+      }
+      t.dispose()
+    }
+  }
+  english.set(false)
+  settings_tab.set(0)
+  settings.set(saved)
+}
