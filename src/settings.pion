@@ -229,11 +229,9 @@ fn init_key_choices() -> Unit {
   }
 }
 
-fn load_settings() -> Unit {
-  init_key_choices()
-  let d = default_settings()
-  let read = json_of(text_of(ps_read_file(cstr(settings_path()))))
-  let s = match read {
+/// The settings `read` from settings.json says, `d` where it says nothing usable.
+fn settings_of(read : Option[json::Json], d : Settings) -> Settings {
+  match read {
     Some(json::Json::Object(o)) => {
       let num = fn(name : String, dflt : Int) { jnum(o, name, dflt.to_double()).to_int() }
       let flag = fn(name : String, dflt : Bool) { jbool(o, name, dflt) }
@@ -296,6 +294,9 @@ fn load_settings() -> Unit {
     }
     _ => d
   }
+}
+
+fn rec_settings_from(read : Option[json::Json]) -> Unit {
   match read {
     Some(json::Json::Object(o)) => {
       let rnum = fn(name : String, dflt : Int) { jnum(o, name, dflt.to_double()).to_int() }
@@ -316,6 +317,13 @@ fn load_settings() -> Unit {
     }
     _ => ()
   }
+}
+
+fn load_settings() -> Unit {
+  init_key_choices()
+  let read = json_of(text_of(ps_read_file(cstr(settings_path()))))
+  let s = settings_of(read, default_settings())
+  rec_settings_from(read)
   settings.set(s)
   apply_language(s.language)
   ps_set_capture_keep(if s.capture_keep { 1 } else { 0 })
@@ -323,8 +331,7 @@ fn load_settings() -> Unit {
   autostart.set(ps_autostart() == 1)
 }
 
-fn save_settings() -> Unit {
-  let s = settings.untracked()
+fn settings_text(s : Settings) -> String {
   let o : Map[String, json::Json] = Map::new()
   let hotkey = fn(h : Hotkey) {
     let k : Map[String, json::Json] = Map::new()
@@ -369,7 +376,11 @@ fn save_settings() -> Unit {
   o["rec_exp_scale"] = json_num(rec_exp_scale.untracked().to_double())
   o["rec_exp_gif_scale"] = json_num(rec_exp_gif_scale.untracked().to_double())
   o["rec_exp_gif_fps"] = json_num(rec_exp_gif_fps.untracked().to_double())
-  let _ = ps_write_file(cstr(settings_path()), utf8_encode(json_stringify(json_obj_map(o))))
+  json_stringify(json_obj_map(o))
+}
+
+fn save_settings() -> Unit {
+  let _ = ps_write_file(cstr(settings_path()), utf8_encode(settings_text(settings.untracked())))
 }
 
 fn change_settings(f : (Settings) -> Settings) -> Unit {
