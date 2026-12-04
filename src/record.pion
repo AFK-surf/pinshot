@@ -755,8 +755,13 @@ fn capture_record_picked() -> Unit {
   if sel.untracked().is_none() {
     return
   }
-  capture_recording.set(false)
+  // Keep capture_recording armed across rec_out() so bar_shown() stays false
+  // and the annotation toolbar does not flash or morph while handing off;
+  // close_capture() clears it on handoff (or clear here if rec_out() did not open).
   rec_out()
+  if rec_wid.v == 0 {
+    capture_recording.set(false)
+  }
 }
 
 fn capture_record_hint(stage : view::View) -> Unit {

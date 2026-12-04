@@ -164,7 +164,7 @@ test "settings: pressing sidebar tabs and segmented choices keeps their text sta
   settings.set(saved)
 }
 
-test "settings: keys page includes recording shortcut on macOS and Windows" {
+test "settings: keys page includes recording shortcut in Chinese and English" {
   let saved = settings.untracked()
   settings.set(Settings::{ ..default_settings(), record_key: Hotkey::{ mods: 3, vk: 0x52 } })
   settings_tab.set(1)
