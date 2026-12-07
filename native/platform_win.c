@@ -76,7 +76,9 @@ double ps_now_ms(void) { return ps_ms(); }
 #define PS_WGC_TIMER 8
 #define PS_IDLE_TRIM_TIMER 9
 #define PS_TRIM_SOON_TIMER 10
+#define PS_WARM_TRIM_TIMER 11
 #define IDLE_TRIM_MS 3000
+#define WARM_TRIM_MS 30000
 static int wgc_off;
 static const GUID display_state_guid = {0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
 
@@ -85,6 +87,7 @@ typedef struct {
   void *staging;
   HANDLE shm;
   void *shm_view;
+  int uses_warm;
   uint8_t *bits;
   int w, h, pitch;
 } Shot;
@@ -97,12 +100,27 @@ typedef struct {
   int32_t said_half;
   int32_t pad;
 } WgcShmHeader;
+
+typedef struct {
+  int32_t cmd;
+  int32_t ok;
+  int32_t x, y, w, h;
+  int32_t pitch;
+  double take_ms;
+  double white;
+  int32_t said_half;
+  int32_t fresh;
+  int32_t need_recycle;
+  double age_s;
+} WgcWarmHeader;
+
 int ps_wgc_restart(void);
 int ps_wgc_borderless_ok(void);
 int ps_wgc_dd_ok(void);
 int ps_wgc_dd_black(void);
 int ps_wgc_dd_cursor_baked(void);
 int ps_wgc_last_dd_cursor_baked(void);
+int ps_wgc_cursor_in_mon(HMONITOR mon);
 int ps_wgc_last_used_dd(void);
 int ps_wgc_mon_hdr(HMONITOR mon, float *white);
 void *ps_wgc_take_dd(HMONITOR mon, int w, int h, uint8_t **bits, int *pitch);
@@ -110,7 +128,11 @@ void *ps_wgc_take_now(HMONITOR mon, int w, int h, uint8_t **bits, int *pitch);
 void ps_wgc_release(void *taken);
 void ps_wgc_trim(void);
 static HMONITOR cap_mon;
+static HMONITOR dd_cursor_skip_mon;
 static int cap_used_helper;
+static int cap_used_warm;
+static int warm_fresh;
+static double warm_age_s;
 static double helper_ms, helper_white;
 static int helper_said_half;
 
@@ -152,8 +174,10 @@ static UINT monitor_dpi(HMONITOR mon) {
 static void shot_free(Shot *s) {
   if (s->dib) DeleteObject(s->dib);
   if (s->staging) ps_wgc_release(s->staging);
-  if (s->shm_view) UnmapViewOfFile(s->shm_view);
-  if (s->shm) CloseHandle(s->shm);
+  if (!s->uses_warm) {
+    if (s->shm_view) UnmapViewOfFile(s->shm_view);
+    if (s->shm) CloseHandle(s->shm);
+  }
   memset(s, 0, sizeof *s);
 }
 
@@ -403,6 +427,267 @@ static int wgc_helper_begin(void) {
   return 1;
 }
 
+typedef struct {
+  HANDLE shm, req, rsp, stop, proc;
+  void *view;
+  size_t buf_cap;
+  int init_x, init_y, init_w, init_h;
+} WarmHelper;
+
+static WarmHelper warm;
+static CRITICAL_SECTION warm_lock;
+static INIT_ONCE warm_lock_once = INIT_ONCE_STATIC_INIT;
+static volatile LONG warm_seq;
+static volatile LONG warm_recycle_pending;
+static volatile LONG warm_bg_busy;
+static int capture_open;
+
+static BOOL CALLBACK warm_lock_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+  (void)once;
+  (void)param;
+  (void)ctx;
+  InitializeCriticalSection(&warm_lock);
+  return TRUE;
+}
+
+static void warm_lock_enter(void) {
+  InitOnceExecuteOnce(&warm_lock_once, warm_lock_init_cb, NULL, NULL);
+  EnterCriticalSection(&warm_lock);
+}
+
+static void warm_lock_leave(void) { LeaveCriticalSection(&warm_lock); }
+
+static int warm_alive_locked(void) {
+  return warm.proc && warm.view && warm.req && warm.rsp && warm.stop && WaitForSingleObject(warm.proc, 0) == WAIT_TIMEOUT;
+}
+
+static int warm_alive(void) {
+  warm_lock_enter();
+  int ok = warm_alive_locked();
+  warm_lock_leave();
+  return ok;
+}
+
+static void warm_stop_locked(void) {
+  if (warm.stop) SetEvent(warm.stop);
+  if (warm.proc) {
+    if (WaitForSingleObject(warm.proc, 250) == WAIT_TIMEOUT) {
+      TerminateProcess(warm.proc, 1);
+      WaitForSingleObject(warm.proc, 100);
+    }
+    CloseHandle(warm.proc);
+    warm.proc = NULL;
+  }
+  if (warm.view) UnmapViewOfFile(warm.view), warm.view = NULL;
+  if (warm.shm) CloseHandle(warm.shm), warm.shm = NULL;
+  if (warm.req) CloseHandle(warm.req), warm.req = NULL;
+  if (warm.rsp) CloseHandle(warm.rsp), warm.rsp = NULL;
+  if (warm.stop) CloseHandle(warm.stop), warm.stop = NULL;
+  warm.buf_cap = 0;
+  warm.init_x = warm.init_y = warm.init_w = warm.init_h = 0;
+}
+
+static void warm_helper_stop(void) {
+  InterlockedExchange(&warm_recycle_pending, 0);
+  warm_lock_enter();
+  warm_stop_locked();
+  warm_lock_leave();
+}
+
+typedef struct {
+  int has_hdr;
+  int hx, hy, hw, hh;
+  size_t max_bytes;
+} HdrScan;
+
+static BOOL CALLBACK hdr_scan_cb(HMONITOR mon, HDC dc, LPRECT r, LPARAM lp) {
+  (void)dc;
+  HdrScan *s = (HdrScan *)lp;
+  int w = r->right - r->left, h = r->bottom - r->top;
+  if (w > 0 && h > 0) {
+    size_t b = (size_t)w * (size_t)h * 4;
+    if (b > s->max_bytes) s->max_bytes = b;
+    float white = 1.0f;
+    if (ps_wgc_mon_hdr(mon, &white) > 0 && !s->has_hdr) {
+      s->has_hdr = 1;
+      s->hx = r->left, s->hy = r->top, s->hw = w, s->hh = h;
+    }
+  }
+  return TRUE;
+}
+
+static int warm_ensure_locked(size_t need_bytes, int ix, int iy, int iw, int ih) {
+  if (warm_alive_locked() && warm.buf_cap >= need_bytes) return 1;
+  warm_stop_locked();
+  if (need_bytes == 0) return 0;
+  HdrScan scan = {0, 0, 0, 0, 0, 0};
+  EnumDisplayMonitors(NULL, NULL, hdr_scan_cb, (LPARAM)&scan);
+  size_t cap_bytes = scan.max_bytes > need_bytes ? scan.max_bytes : need_bytes;
+  DWORD pid = GetCurrentProcessId();
+  LONG seq = InterlockedIncrement(&warm_seq);
+  wchar_t shm_n[64], req_n[64], rsp_n[64], stop_n[64];
+  _snwprintf(shm_n, 63, L"Local\\PinShot.WarmShm.%lu.%ld", pid, seq);
+  _snwprintf(req_n, 63, L"Local\\PinShot.WarmReq.%lu.%ld", pid, seq);
+  _snwprintf(rsp_n, 63, L"Local\\PinShot.WarmRsp.%lu.%ld", pid, seq);
+  _snwprintf(stop_n, 63, L"Local\\PinShot.WarmStop.%lu.%ld", pid, seq);
+  shm_n[63] = req_n[63] = rsp_n[63] = stop_n[63] = 0;
+  size_t total = sizeof(WgcWarmHeader) + cap_bytes;
+  warm.shm = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, (DWORD)(total >> 32), (DWORD)total, shm_n);
+  if (warm.shm) warm.view = MapViewOfFile(warm.shm, FILE_MAP_ALL_ACCESS, 0, 0, total);
+  warm.req = CreateEventW(NULL, FALSE, FALSE, req_n);
+  warm.rsp = CreateEventW(NULL, FALSE, FALSE, rsp_n);
+  warm.stop = CreateEventW(NULL, TRUE, FALSE, stop_n);
+  wchar_t exe[MAX_PATH * 2];
+  if (!warm.view || !warm.req || !warm.rsp || !warm.stop || GetModuleFileNameW(NULL, exe, MAX_PATH * 2) == 0) {
+    warm_stop_locked();
+    return 0;
+  }
+  memset(warm.view, 0, sizeof(WgcWarmHeader));
+  wchar_t cmd[MAX_PATH * 2 + 320];
+  _snwprintf(cmd, MAX_PATH * 2 + 319, L"\"%ls\" --wgc-warm %ls %ls %ls %ls %lu %llu %d %d %d %d", exe, shm_n, req_n,
+             rsp_n, stop_n, (unsigned long)pid, (unsigned long long)cap_bytes, ix, iy, iw, ih);
+  cmd[MAX_PATH * 2 + 319] = 0;
+  STARTUPINFOW si;
+  PROCESS_INFORMATION pi;
+  memset(&si, 0, sizeof si);
+  memset(&pi, 0, sizeof pi);
+  si.cb = sizeof si;
+  if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+    warm_stop_locked();
+    return 0;
+  }
+  CloseHandle(pi.hThread);
+  warm.proc = pi.hProcess;
+  warm.buf_cap = cap_bytes;
+  warm.init_x = ix, warm.init_y = iy, warm.init_w = iw, warm.init_h = ih;
+  return 1;
+}
+
+static void warm_prewarm_if_hdr(void) {
+  if (wgc_off || !keep_gpu_warm || !ps_wgc_borderless_ok()) return;
+  HdrScan scan = {0, 0, 0, 0, 0, 0};
+  EnumDisplayMonitors(NULL, NULL, hdr_scan_cb, (LPARAM)&scan);
+  if (!scan.has_hdr || scan.max_bytes == 0) return;
+  warm_lock_enter();
+  warm_ensure_locked(scan.max_bytes, scan.hx, scan.hy, scan.hw, scan.hh);
+  warm_lock_leave();
+}
+
+static DWORD WINAPI warm_maint_work(void *arg) {
+  int do_recycle = (int)(INT_PTR)arg;
+  warm_lock_enter();
+  if (!capture_open && !cap_busy && !cap.uses_warm && warm_alive_locked()) {
+    if (do_recycle) {
+      int ix = warm.init_x, iy = warm.init_y, iw = warm.init_w, ih = warm.init_h;
+      size_t cap_bytes = warm.buf_cap;
+      warm_stop_locked();
+      if (keep_gpu_warm && !wgc_off && ps_wgc_borderless_ok() && cap_bytes > 0) {
+        warm_ensure_locked(cap_bytes, ix, iy, iw, ih);
+      }
+    } else {
+      WgcWarmHeader *hdr = (WgcWarmHeader *)warm.view;
+      hdr->cmd = 2;
+      hdr->ok = 0;
+      ResetEvent(warm.rsp);
+      SetEvent(warm.req);
+      HANDLE waits[2] = {warm.rsp, warm.proc};
+      DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 500);
+      if (wr != WAIT_OBJECT_0 || !hdr->ok) warm_stop_locked();
+    }
+  }
+  warm_lock_leave();
+  InterlockedExchange(&warm_bg_busy, 0);
+  return 0;
+}
+
+static void warm_maint_async(int do_recycle) {
+  if (InterlockedCompareExchange(&warm_bg_busy, 1, 0) != 0) return;
+  HANDLE t = CreateThread(NULL, 0, warm_maint_work, (void *)(INT_PTR)do_recycle, 0, NULL);
+  if (t) CloseHandle(t);
+  else InterlockedExchange(&warm_bg_busy, 0);
+}
+
+static DWORD WINAPI wgc_warm_work(void *arg) {
+  (void)arg;
+  int ok = 0;
+  size_t need = (cap_w > 0 && cap_h > 0) ? (size_t)cap_w * (size_t)cap_h * 4 : 0;
+  warm_lock_enter();
+  if (need > 0 && warm_ensure_locked(need, cap_x, cap_y, cap_w, cap_h)) {
+    WgcWarmHeader *hdr = (WgcWarmHeader *)warm.view;
+    hdr->cmd = 1;
+    hdr->ok = 0;
+    hdr->x = cap_x;
+    hdr->y = cap_y;
+    hdr->w = cap_w;
+    hdr->h = cap_h;
+    ResetEvent(warm.rsp);
+    SetEvent(warm.req);
+    HANDLE waits[2] = {warm.rsp, warm.proc};
+    DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 1500);
+    if (wr == WAIT_OBJECT_0 && hdr->ok == 1 && hdr->pitch >= cap_w * 4) {
+      cap.bits = (uint8_t *)hdr + sizeof(WgcWarmHeader);
+      cap.uses_warm = 1;
+      cap.w = cap_w;
+      cap.h = cap_h;
+      cap.pitch = hdr->pitch;
+      helper_ms = hdr->take_ms;
+      helper_white = hdr->white;
+      helper_said_half = hdr->said_half;
+      warm_fresh = hdr->fresh;
+      warm_age_s = hdr->age_s;
+      cap_used_warm = 1;
+      if (hdr->need_recycle) InterlockedExchange(&warm_recycle_pending, 1);
+      ok = 1;
+    } else {
+      warm_stop_locked();
+      lstrcpynA(cap_helper_fail, wr == WAIT_TIMEOUT ? "warm timeout" : "warm failed", sizeof cap_helper_fail);
+    }
+  } else {
+    lstrcpynA(cap_helper_fail, "warm spawn failed", sizeof cap_helper_fail);
+  }
+  warm_lock_leave();
+  if (!ok) {
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = cap_w;
+    bi.bmiHeader.biHeight = -cap_h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    cap.dib = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (cap.dib && bits) {
+      cap.bits = (uint8_t *)bits;
+      cap.w = cap_w, cap.h = cap_h, cap.pitch = cap_w * 4;
+      HDC screen = GetDC(NULL);
+      HDC mem = CreateCompatibleDC(screen);
+      HGDIOBJ old = SelectObject(mem, cap.dib);
+      ok = BitBlt(mem, 0, 0, cap_w, cap_h, screen, cap_x, cap_y, SRCCOPY) != 0;
+      SelectObject(mem, old);
+      GdiFlush();
+      DeleteDC(mem);
+      ReleaseDC(NULL, screen);
+    }
+  }
+  cap_ok = ok;
+  cap_ms = ps_ms() - cap_t0;
+  InterlockedExchange(&cap_busy, 0);
+  if (tray_hwnd) PostMessageW(tray_hwnd, WM_PS_TAKEN, (WPARAM)ok, 0);
+  return 0;
+}
+
+static int wgc_warm_begin(void) {
+  InterlockedExchange(&cap_busy, 1);
+  HANDLE t = CreateThread(NULL, 0, wgc_warm_work, NULL, 0, NULL);
+  if (!t) {
+    InterlockedExchange(&cap_busy, 0);
+    return 0;
+  }
+  CloseHandle(t);
+  return 1;
+}
+
 static int cap_begin(void) {
   if (cap_busy) return 0;
   cap_t0 = ps_ms();
@@ -411,9 +696,22 @@ static int cap_begin(void) {
   windows_listed();
   cap_ok = 0;
   cap_used_helper = 0;
+  cap_used_warm = 0;
+  warm_fresh = 0;
+  warm_age_s = 0.0;
   cap_helper_fail[0] = 0;
   int test_screen = getenv("PINSHOT_TEST") && getenv("PINSHOT_TEST_SCREEN");
   if (!wgc_off && !test_screen && tray_hwnd) {
+    float hdr_white = 1.0f;
+    int is_hdr = ps_wgc_mon_hdr(cap_mon, &hdr_white);
+    if (is_hdr && ps_wgc_borderless_ok()) {
+      if (keep_gpu_warm && (warm_alive() || dd_cursor_skip_mon == cap_mon)) {
+        if (wgc_warm_begin()) return 1;
+      }
+      if (!keep_gpu_warm && dd_cursor_skip_mon == cap_mon && ps_wgc_cursor_in_mon(cap_mon)) {
+        if (wgc_helper_begin()) return 1;
+      }
+    }
     if (ps_wgc_dd_ok()) {
       uint8_t *bits = NULL;
       int pitch = 0;
@@ -427,21 +725,24 @@ static int cap_begin(void) {
         PostMessageW(tray_hwnd, WM_PS_TAKEN, 1, 0);
         return 1;
       }
-      // DXGI did not produce a usable frame (timeout, pointer-only storm, baked software cursor, or all-black guard):
-      // on SDR, GDI BitBlt never captures hardware or software cursors and avoids helper spawn latency;
-      // on HDR/WCG, fall back to the out-of-process WGC helper (put_IsCursorCaptureEnabled(FALSE)) with 0 MB VRAM leak.
-      float hdr_white = 1.0f;
-      if (ps_wgc_last_dd_cursor_baked() && !ps_wgc_mon_hdr(cap_mon, &hdr_white)) return gdi_begin();
+      if (ps_wgc_last_dd_cursor_baked()) {
+        if (!is_hdr) return gdi_begin();
+        dd_cursor_skip_mon = cap_mon;
+        if (keep_gpu_warm && ps_wgc_borderless_ok() && wgc_warm_begin()) return 1;
+      }
       if (ps_wgc_borderless_ok()) {
-        if (!keep_gpu_warm && !ps_wgc_mon_hdr(cap_mon, &hdr_white)) return gdi_begin();
+        if (!keep_gpu_warm && !is_hdr) return gdi_begin();
+        if (keep_gpu_warm && is_hdr && wgc_warm_begin()) return 1;
         if (wgc_helper_begin()) return 1;
       }
       return gdi_begin();
     }
-    if (!keep_gpu_warm && ps_wgc_borderless_ok()) {
-      float hdr_white = 1.0f;
-      if (!ps_wgc_mon_hdr(cap_mon, &hdr_white)) return gdi_begin();
-      if (wgc_helper_begin()) return 1;
+    if (ps_wgc_borderless_ok()) {
+      if (keep_gpu_warm && is_hdr && wgc_warm_begin()) return 1;
+      if (!keep_gpu_warm) {
+        if (!is_hdr) return gdi_begin();
+        if (wgc_helper_begin()) return 1;
+      }
     }
     uint8_t *bits = NULL;
     int pitch = 0;
@@ -517,7 +818,11 @@ moonbit_bytes_t ps_capture_info(void) {
     if (ps_wgc_dd_cursor_baked() > 0 && bk < (int)sizeof blk)
       snprintf(blk + bk, sizeof blk - bk, "; dxgi cursor %d", ps_wgc_dd_cursor_baked());
   }
-  if (cap_used_helper) {
+  if (cap_used_warm) {
+    snprintf(s, sizeof s, "%d,%d,%d,%d,%d,%.2f,wgc warm %.1f; hdr white %.2f%s; frame %.1f s old%s%s%s", cap_x, cap_y,
+             cap_w, cap_h, cap_dpi, cap_ms, helper_ms, helper_white, helper_said_half > 0 ? " (copied first)" : "",
+             warm_age_s, warm_fresh > 0 ? " (session made again)" : "", blk, lag);
+  } else if (cap_used_helper) {
     snprintf(s, sizeof s, "%d,%d,%d,%d,%d,%.2f,wgc helper %.1f; hdr white %.2f%s%s%s", cap_x, cap_y, cap_w, cap_h, cap_dpi,
              cap_ms, helper_ms, helper_white, helper_said_half > 0 ? " (copied first)" : "", blk, lag);
   } else if (cap.staging) {
@@ -563,9 +868,15 @@ moonbit_bytes_t ps_capture_crop_rgba(int32_t x, int32_t y, int32_t w, int32_t h)
 }
 
 void ps_capture_release(void) {
-  if ((!cap.dib && !cap.staging && !cap.shm) || cap_busy) return;
+  if ((!cap.dib && !cap.staging && !cap.shm && !cap.uses_warm) || cap_busy) return;
   cap_drop();
-  if (tray_hwnd) SetTimer(tray_hwnd, PS_FREE_TIMER, 1500, NULL);
+  if (InterlockedExchange(&warm_recycle_pending, 0) && !capture_open && !cap_busy) {
+    warm_maint_async(1);
+  }
+  if (tray_hwnd) {
+    SetTimer(tray_hwnd, PS_FREE_TIMER, 1500, NULL);
+    if (keep_gpu_warm && warm_alive()) SetTimer(tray_hwnd, PS_WARM_TRIM_TIMER, WARM_TRIM_MS, NULL);
+  }
 }
 
 int32_t ps_pixel(int32_t x, int32_t y) {
@@ -851,7 +1162,6 @@ static void tray_menu(int x, int y) {
 }
 
 static char cap_by[16];
-static int capture_open;
 static char ask_waiting[16];
 #define WM_PS_ASK (WM_APP + 45)
 #define WM_PS_MOVE (WM_APP + 46)
@@ -864,7 +1174,10 @@ static void capture_asked(const char *by) {
     return;
   }
   if (capture_open) return;
-  if (tray_hwnd) KillTimer(tray_hwnd, PS_IDLE_TRIM_TIMER);
+  if (tray_hwnd) {
+    KillTimer(tray_hwnd, PS_IDLE_TRIM_TIMER);
+    KillTimer(tray_hwnd, PS_WARM_TRIM_TIMER);
+  }
   if (strcmp(by, "key") != 0) cap_key_lag = 0.0;
   if (!cap_begin()) return;
   lstrcpynA(cap_by, by, sizeof cap_by);
@@ -919,11 +1232,22 @@ static LRESULT CALLBACK tray_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (!wgc_off) SetTimer(h, PS_WGC_TIMER, 250, NULL);
       return 0;
     case WM_POWERBROADCAST:
-      if (wp == PBT_APMRESUMEAUTOMATIC ||
-          (wp == PBT_POWERSETTINGCHANGE && lp &&
-           !memcmp(&((POWERBROADCAST_SETTING *)lp)->PowerSetting, &display_state_guid, sizeof(GUID)) &&
-           ((POWERBROADCAST_SETTING *)lp)->DataLength >= sizeof(DWORD) && *(DWORD *)((POWERBROADCAST_SETTING *)lp)->Data == 1))
+      if (wp == PBT_APMRESUMEAUTOMATIC) {
         SetTimer(h, PS_WGC_TIMER, 1500, NULL);
+      } else if (wp == PBT_POWERSETTINGCHANGE && lp &&
+                 !memcmp(&((POWERBROADCAST_SETTING *)lp)->PowerSetting, &display_state_guid, sizeof(GUID)) &&
+                 ((POWERBROADCAST_SETTING *)lp)->DataLength >= sizeof(DWORD)) {
+        DWORD st = *(DWORD *)((POWERBROADCAST_SETTING *)lp)->Data;
+        static int display_state_known = 0;
+        static DWORD display_state_last = 1;
+        // RegisterPowerSettingNotification delivers the current display state immediately on startup;
+        // only restart capture sessions on an actual wake back to display-on.
+        if (display_state_known && display_state_last != 1 && st == 1) {
+          SetTimer(h, PS_WGC_TIMER, 1500, NULL);
+        }
+        display_state_known = 1;
+        display_state_last = st;
+      }
       return TRUE;
     case WM_WTSSESSION_CHANGE:
       if (wp == WTS_SESSION_UNLOCK || wp == WTS_CONSOLE_CONNECT || wp == WTS_REMOTE_CONNECT)
@@ -932,7 +1256,14 @@ static LRESULT CALLBACK tray_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
       if (wp == PS_WGC_TIMER) {
         KillTimer(h, PS_WGC_TIMER);
-        if (!wgc_off) ps_wgc_restart();
+        dd_cursor_skip_mon = NULL;
+        if (!wgc_off) {
+          ps_wgc_restart();
+          if (!capture_open && !cap_busy) {
+            warm_helper_stop();
+            warm_prewarm_if_hdr();
+          }
+        }
       }
       if (wp == PS_TRIM_SOON_TIMER) {
         KillTimer(h, PS_TRIM_SOON_TIMER);
@@ -945,6 +1276,10 @@ static LRESULT CALLBACK tray_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == PS_IDLE_TRIM_TIMER) {
         KillTimer(h, PS_IDLE_TRIM_TIMER);
         if (!capture_open && !cap_busy) gpu_trim_now(1);
+      }
+      if (wp == PS_WARM_TRIM_TIMER) {
+        KillTimer(h, PS_WARM_TRIM_TIMER);
+        if (keep_gpu_warm && !capture_open && !cap_busy && warm_alive()) warm_maint_async(0);
       }
       return 0;
     case WM_PS_TAKEN: {
@@ -972,7 +1307,10 @@ static LRESULT CALLBACK tray_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 void ps_capture_open(int32_t on) {
   capture_open = on;
-  if (on && tray_hwnd) KillTimer(tray_hwnd, PS_IDLE_TRIM_TIMER);
+  if (on && tray_hwnd) {
+    KillTimer(tray_hwnd, PS_IDLE_TRIM_TIMER);
+    KillTimer(tray_hwnd, PS_WARM_TRIM_TIMER);
+  }
   if (!on && ask_waiting[0] && tray_hwnd) PostMessageW(tray_hwnd, WM_PS_ASK, 0, 0);
 }
 
@@ -1050,9 +1388,15 @@ int ps_capture_keep_on(void) { return keep_gpu_warm; }
 void ps_set_capture_keep(int32_t keep) {
   keep_gpu_warm = keep ? 1 : 0;
   if (!wgc_off) ps_wgc_set_keep(keep);
-  if (!keep && tray_hwnd) {
-    KillTimer(tray_hwnd, PS_IDLE_TRIM_TIMER);
-    PostMessageW(tray_hwnd, WM_PS_TRIM, 0, 0);
+  if (!keep) {
+    if (tray_hwnd) {
+      KillTimer(tray_hwnd, PS_IDLE_TRIM_TIMER);
+      KillTimer(tray_hwnd, PS_WARM_TRIM_TIMER);
+      PostMessageW(tray_hwnd, WM_PS_TRIM, 0, 0);
+    }
+    if (!capture_open && !cap_busy) warm_helper_stop();
+  } else {
+    warm_prewarm_if_hdr();
   }
 }
 
@@ -1746,6 +2090,7 @@ static void gpu_trim_now(int force_trim) {
       IDXGIDevice3_Release(xd);
     }
     if (!wgc_off) ps_wgc_trim();
+    if (!keep_gpu_warm && !capture_open && !cap_busy) warm_helper_stop();
   }
 }
 
@@ -2183,6 +2528,7 @@ moonbit_bytes_t ps_clipboard_image(void) {
 }
 
 void ps_run_handover(void) {
+  warm_helper_stop();
   tray_gone();
   tray_on = 0;
   for (int i = 1; i < HK_MOST; i++)
@@ -2207,6 +2553,7 @@ void ps_run_handover(void) {
 
 void ps_rec_quit(void);
 void ps_quit(void) {
+  warm_helper_stop();
   tray_gone();
   ps_rec_quit();
   fflush(stdout);
