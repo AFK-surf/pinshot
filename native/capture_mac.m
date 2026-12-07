@@ -291,6 +291,8 @@ moonbit_bytes_t ps_capture_take(void) {
     return moonbit_make_bytes(0, 0);
   return ps_raw_bmp(capBits, width, height, pitch);
 }
+int32_t ps_capture_bmp_len(void) { return 0; }
+const void *ps_capture_bmp_ptr(void) { return NULL; }
 moonbit_bytes_t ps_capture_crop_rgba(int32_t x, int32_t y, int32_t w, int32_t h) {
   if (!capBits || width <= 0 || height <= 0 || x < 0 || y < 0 || w <= 0 || h <= 0)
     return moonbit_make_bytes(0, 0);

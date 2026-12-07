@@ -1931,6 +1931,7 @@ typedef struct {
   int32_t fresh;
   int32_t need_recycle;
   double age_s;
+  uint8_t bmp_pad[64];
 } WgcWarmHeader;
 
 static int wgc_warm_cli(LPWSTR *argv, int argc) {
