@@ -112,6 +112,7 @@ typedef struct {
   int32_t fresh;
   int32_t need_recycle;
   double age_s;
+  uint8_t bmp_pad[64];
 } WgcWarmHeader;
 
 int ps_wgc_restart(void);
@@ -843,6 +844,21 @@ moonbit_bytes_t ps_capture_info(void) {
 moonbit_bytes_t ps_capture_take(void) {
   if (!cap.bits || cap_busy || !cap_ok) return moonbit_make_bytes(0, 0);
   return ps_raw_bmp(cap.bits, cap.w, cap.h, cap.pitch);
+}
+
+int32_t ps_capture_bmp_len(void) {
+  if (!cap.bits || cap_busy || !cap_ok || !cap.uses_warm) return 0;
+  if (cap.w <= 0 || cap.h <= 0 || cap.pitch != cap.w * 4) return 0;
+  size_t total = 54u + (size_t)cap.w * (size_t)cap.h * 4u;
+  if (total > 0x7FFFFFFFu) return 0;
+  return (int32_t)total;
+}
+
+const void *ps_capture_bmp_ptr(void) {
+  if (ps_capture_bmp_len() <= 0) return NULL;
+  uint8_t *dst = cap.bits - 54;
+  ps_bmp_header(dst, cap.w, cap.h);
+  return dst;
 }
 
 moonbit_bytes_t ps_capture_crop_rgba(int32_t x, int32_t y, int32_t w, int32_t h) {

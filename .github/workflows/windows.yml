@@ -50,7 +50,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: AFK-surf/invar
-          ref: 8f3118ba9835f31fca8b3803a0dc4dcba10d818c
+          ref: 417985054e06ebd502ba4a70d2fac51d03da6c2b
           path: invar
           persist-credentials: false
 
@@ -66,7 +66,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: AFK-surf/pion
-          ref: ce3bdf885bf5ac4f30e140ed823c07f091782021
+          ref: 92c24e1497ddbbfc5cf2a0cd33034a08a0c6f991
           path: pion
           persist-credentials: false
 
@@ -77,17 +77,17 @@ jobs:
           path: |
             pion/out/pionc_release.exe
             pion/out/qbe.exe
-          key: pion-windows-x86_64-ce3bdf885bf5ac4f30e140ed823c07f091782021
+          key: pion-windows-x86_64-92c24e1497ddbbfc5cf2a0cd33034a08a0c6f991
 
       # (pionc's content-addressed cache: what an unchanged package compiled to is taken from it, not compiled again)
       - name: Cache pionc objects
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}\pion-cas
-          key: pion-cas-windows-ce3bdf885bf5ac4f30e140ed823c07f091782021-8f3118ba-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
+          key: pion-cas-windows-92c24e1497ddbbfc5cf2a0cd33034a08a0c6f991-41798505-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
           restore-keys: |
-            pion-cas-windows-ce3bdf885bf5ac4f30e140ed823c07f091782021-8f3118ba-
-            pion-cas-windows-ce3bdf885bf5ac4f30e140ed823c07f091782021-
+            pion-cas-windows-92c24e1497ddbbfc5cf2a0cd33034a08a0c6f991-41798505-
+            pion-cas-windows-92c24e1497ddbbfc5cf2a0cd33034a08a0c6f991-
 
       # (only when the toolchain is not cached: gcc for qbe, the runtime and the seed; Python is left out, see below)
       - name: Set up MSYS2 (pionc's bootstrap)
@@ -121,7 +121,7 @@ jobs:
           path: |
             pion/out/pionc_release.exe
             pion/out/qbe.exe
-          key: pion-windows-x86_64-ce3bdf885bf5ac4f30e140ed823c07f091782021
+          key: pion-windows-x86_64-92c24e1497ddbbfc5cf2a0cd33034a08a0c6f991
 
       # (WebView2's header and static loader, which Invar's Windows host is built with)
       - name: Fetch the WebView2 SDK
