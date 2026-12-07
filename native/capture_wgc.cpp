@@ -216,8 +216,10 @@ static ComPtr<ID3D11ComputeShader> dd_srgb;
 static ComPtr<ID3D11Buffer> dd_srgb_k;
 static LUID dd_luid = {0, 0};
 static int dd_ok = -1;
+static int wgc_force_only = 0;
 
 static int dd_disabled(void) {
+  if (wgc_force_only) return 1;
   const char *how = getenv("PINSHOT_CAPTURE");
   return how && (!strcmp(how, "gdi") || !strcmp(how, "wgc"));
 }
@@ -912,6 +914,13 @@ static int cursor_showing_in_rect(HMONITOR mon, int rx, int ry, int rw, int rh) 
   return x >= rx - margin && x < rx + rw + margin && y >= ry - margin && y < ry + rh + margin;
 }
 
+extern "C" int ps_wgc_cursor_in_mon(HMONITOR mon) {
+  MONITORINFO mi = {};
+  mi.cbSize = sizeof mi;
+  if (!mon || !GetMonitorInfoW(mon, &mi)) return 0;
+  return cursor_showing_in_rect(mon, 0, 0, mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top);
+}
+
 static int hdr_convert_gpu(ID3D11DeviceContext *c, ID3D11ComputeShader *srgb_cs, ID3D11Buffer *srgb_k,
                            ID3D11ShaderResourceView *src_srv, ID3D11UnorderedAccessView *dst_uav,
                            float white, uint32_t ox, uint32_t oy, int rw, int rh) {
@@ -1464,6 +1473,7 @@ static int wgc_long_take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int
   at = m->last_at;
   LeaveCriticalSection(&frame_lock);
   double age = fr ? (t0.QuadPart - at) / (double)f.QuadPart : 1e9;
+  if (age < 0.0) age = 0.0;
   if (!fr || !m->pool || (need_first && age > FRAME_TRUSTED_S)) {
     fr.Reset();
     mon_stop(m);
@@ -1611,16 +1621,21 @@ static void *take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh, in
     return NULL;
   }
   if (!ps_wgc_ready() || !borderless_allowed()) return NULL;
-  if (keep_sessions && nmons == 0 && dd_ok != 1) ps_wgc_restart();
+  if (keep_sessions && nmons == 0 && dd_ok != 1 && !wgc_force_only) ps_wgc_restart();
   Mon *m = NULL;
   for (int i = 0; i < nmons; i++)
     if (mons[i].mon == mon) m = &mons[i];
   int one_shot = !keep_sessions || (dd_ok == 1 && !m);
-  if (!m && one_shot) {
-    for (int i = 0; i < nmons; i++) mon_stop(&mons[i]);
-    nmons = 1;
-    m = &mons[0];
-    m->mon = mon, m->w = w, m->h = h;
+  if (!m) {
+    if (one_shot) {
+      for (int i = 0; i < nmons; i++) mon_stop(&mons[i]);
+      nmons = 1;
+      m = &mons[0];
+      m->mon = mon, m->w = w, m->h = h;
+    } else if (wgc_force_only && nmons < MONS_MOST) {
+      m = &mons[nmons++];
+      m->mon = mon, m->w = w, m->h = h;
+    }
   }
   if (!m) return NULL;
   float white = 1.0f;
@@ -1641,6 +1656,7 @@ static void *take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh, in
     trusted = e ? atof(e) : FRAME_TRUSTED_S;
   }
   double age = fr ? (t0.QuadPart - at) / (double)f.QuadPart : 1e9;
+  if (age < 0.0) age = 0.0;
   if (age > trusted && !(any_age && fr)) {
     fr.Reset();
     mon_stop(m);
@@ -1900,6 +1916,142 @@ typedef struct {
   int32_t need_first;
 } WgcShmHeader;
 
+// Persistent warm out-of-process WGC capture worker (`pinshot.exe --wgc-warm ...`):
+// keeps D3D11Device + compute shader + WGC session warm across captures so HDR cursor-free shots avoid ~300-400 ms
+// cold D3D11CreateDevice/process-spawn latency, while keeping 0 MB WGC VRAM inside the main process and recycling
+// cleanly after a bounded number of WGC session recreations so Win11's per-session GPU counter never grows unbounded.
+typedef struct {
+  int32_t cmd;  // 1 = capture, 2 = trim
+  int32_t ok;
+  int32_t x, y, w, h;
+  int32_t pitch;
+  double take_ms;
+  double white;
+  int32_t said_half;
+  int32_t fresh;
+  int32_t need_recycle;
+  double age_s;
+} WgcWarmHeader;
+
+static int wgc_warm_cli(LPWSTR *argv, int argc) {
+  int idx = -1;
+  for (int i = 1; i + 10 < argc; i++) {
+    if (!wcscmp(argv[i], L"--wgc-warm")) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx < 0) return 0;
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  const wchar_t *shm_name = argv[idx + 1];
+  const wchar_t *req_name = argv[idx + 2];
+  const wchar_t *rsp_name = argv[idx + 3];
+  const wchar_t *stop_name = argv[idx + 4];
+  DWORD ppid = (DWORD)_wtoi(argv[idx + 5]);
+  size_t buf_cap = (size_t)_wcstoui64(argv[idx + 6], NULL, 10);
+  int ix = _wtoi(argv[idx + 7]);
+  int iy = _wtoi(argv[idx + 8]);
+  int iw = _wtoi(argv[idx + 9]);
+  int ih = _wtoi(argv[idx + 10]);
+
+  HANDLE shm = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, shm_name);
+  HANDLE req = OpenEventW(SYNCHRONIZE, FALSE, req_name);
+  HANDLE rsp = OpenEventW(EVENT_MODIFY_STATE, FALSE, rsp_name);
+  HANDLE stop = OpenEventW(SYNCHRONIZE, FALSE, stop_name);
+  HANDLE parent = ppid ? OpenProcess(SYNCHRONIZE, FALSE, ppid) : NULL;
+  WgcWarmHeader *hdr = NULL;
+  size_t total = sizeof(WgcWarmHeader) + buf_cap;
+  if (shm && buf_cap > 0) hdr = (WgcWarmHeader *)MapViewOfFile(shm, FILE_MAP_ALL_ACCESS, 0, 0, total);
+
+  if (hdr && req && rsp && stop) {
+    uint8_t *px_base = (uint8_t *)hdr + sizeof(WgcWarmHeader);
+    for (size_t off = 0; off < buf_cap; off += 4096) px_base[off] = 0;
+    keep_sessions = 1;
+    long_holds = 1;
+    wgc_force_only = 1;
+    dd_ok = 0;
+    int recreates = 0;
+    if (ps_wgc_ready() && borderless_allowed() && iw > 0 && ih > 0) {
+      POINT pt = {ix + iw / 2, iy + ih / 2};
+      HMONITOR imon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+      if (imon && mon_start(&mons[0], imon, iw, ih)) {
+        nmons = 1;
+        recreates = 1;
+      }
+    }
+    HANDLE waits[3] = {stop, req, parent};
+    DWORD nwait = parent ? 3 : 2;
+    for (;;) {
+      DWORD w = WaitForMultipleObjects(nwait, waits, FALSE, INFINITE);
+      if (w == WAIT_OBJECT_0 + 1) {
+        int32_t cmd = hdr->cmd;
+        hdr->ok = 0;
+        if (cmd == 2) {
+          for (int i = 0; i < nmons; i++) mon_stop(&mons[i]);
+          nmons = 0;
+          kept_let_go();
+          if (ctx) {
+            ctx->ClearState();
+            ctx->Flush();
+          }
+          if (dev) {
+            ComPtr<IDXGIDevice3> d3;
+            if (SUCCEEDED(dev.As(&d3))) d3->Trim();
+          }
+          MemoryBarrier();
+          hdr->ok = 1;
+          SetEvent(rsp);
+        } else if (cmd == 1) {
+          int x = hdr->x, y = hdr->y, mw = hdr->w, mh = hdr->h;
+          size_t need = (mw > 0 && mh > 0) ? (size_t)mw * (size_t)mh * 4 : 0;
+          void *taken = NULL;
+          if (need > 0 && need <= buf_cap) {
+            POINT pt = {x + mw / 2, y + mh / 2};
+            HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            uint8_t *bits = NULL;
+            int pitch = 0;
+            taken = take(mon, mw, mh, 0, 0, mw, mh, 0, &bits, &pitch);
+            if (taken && bits && pitch >= mw * 4) {
+              if (take_fresh) recreates++;
+              size_t row = (size_t)mw * 4;
+              if (pitch == (int)row) {
+                memcpy(px_base, bits, row * (size_t)mh);
+              } else {
+                for (int r = 0; r < mh; r++) memcpy(px_base + (size_t)r * row, bits + (size_t)r * (size_t)pitch, row);
+              }
+              hdr->pitch = (int32_t)row;
+              hdr->take_ms = take_ms;
+              hdr->white = take_white;
+              hdr->said_half = said_half;
+              hdr->fresh = take_fresh;
+              hdr->age_s = take_age;
+              hdr->need_recycle = recreates >= 6 ? 1 : 0;
+              MemoryBarrier();
+              hdr->ok = 1;
+            }
+          }
+          SetEvent(rsp);
+          if (taken) ps_wgc_release(taken);
+        } else {
+          SetEvent(rsp);
+        }
+      } else {
+        break;
+      }
+    }
+    long_holds = 0;
+    wgc_teardown();
+  }
+  if (hdr) UnmapViewOfFile(hdr);
+  if (parent) CloseHandle(parent);
+  if (stop) CloseHandle(stop);
+  if (rsp) CloseHandle(rsp);
+  if (req) CloseHandle(req);
+  if (shm) CloseHandle(shm);
+  LocalFree(argv);
+  ExitProcess(0);
+}
+
 static int wgc_long_cli(LPWSTR *argv, int argc) {
   int idx = -1;
   for (int i = 1; i + 13 < argc; i++) {
@@ -1990,10 +2142,11 @@ static int wgc_long_cli(LPWSTR *argv, int argc) {
 
 extern "C" int ps_wgc_shot_cli(void) {
   const wchar_t *cmd = GetCommandLineW();
-  if (!cmd || (!wcsstr(cmd, L"--wgc-shot") && !wcsstr(cmd, L"--wgc-long"))) return 0;
+  if (!cmd || (!wcsstr(cmd, L"--wgc-shot") && !wcsstr(cmd, L"--wgc-long") && !wcsstr(cmd, L"--wgc-warm"))) return 0;
   int argc = 0;
   LPWSTR *argv = CommandLineToArgvW(cmd, &argc);
   if (!argv) return 0;
+  if (wcsstr(cmd, L"--wgc-warm") && wgc_warm_cli(argv, argc)) return 1;
   if (wcsstr(cmd, L"--wgc-long") && wgc_long_cli(argv, argc)) return 1;
   int idx = -1;
   for (int i = 1; i + 6 < argc; i++) {
