@@ -13,6 +13,10 @@ let rec_wid : signals::Ref[Int] = signals::ref_new(0)
 
 let rec_fps_wid : signals::Ref[Int] = signals::ref_new(0)
 
+let rec_size_wid : signals::Ref[Int] = signals::ref_new(0)
+
+let rec_size_placed : signals::Ref[(Int, Int, Int, Int)] = signals::ref_new((0, 0, 0, 0))
+
 let rec_root : signals::Ref[Option[view::View]] = signals::ref_new(None)
 
 let rec_content : signals::Ref[Option[view::View]] = signals::ref_new(None)
@@ -30,6 +34,8 @@ let rec_handoff_cancel : signals::Ref[() -> Unit] = signals::ref_new(fn() {  })
 let rec_placed_size : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
 
 let rec_part : signals::Ref[Rect] = signals::ref_new(Rect::{ x: 0, y: 0, w: 0, h: 0 })
+
+let rec_part_sig : signals::Signal[Rect] = signals::signal(Rect::{ x: 0, y: 0, w: 0, h: 0 })
 
 let rec_mon : signals::Ref[Rect] = signals::ref_new(Rect::{ x: 0, y: 0, w: 0, h: 0 })
 
@@ -141,6 +147,135 @@ let rec_fps_open : signals::Signal[Bool] = signals::signal(false)
 
 let rec_fps_up : signals::Signal[Bool] = signals::signal(false)
 
+let rec_aspect_open : signals::Signal[Bool] = signals::signal(false)
+
+let rec_size_halo : (Double, Double, Double, Double) = ui::shadow_halo(10.0, 3.0)
+
+let rec_size_pad_l : Double = rec_size_halo.0
+
+let rec_size_pad_t : Double = rec_size_halo.1
+
+let rec_size_pad_r : Double = rec_size_halo.2
+
+let rec_size_pad_b : Double = rec_size_halo.3
+
+fn rec_size_pill_width(p : Rect, open : Bool) -> Double {
+  let dim_w = ui::measure_text_width("\{p.w} × \{p.h}", 12.0, weight=500).ceil()
+  let ctrl_w = if open { aspect_expanded_width() } else { aspect_collapsed_width(aspect_idx.untracked()) }
+  dim_w + ctrl_w + 23.0
+}
+
+fn rec_size_max_width() -> Double {
+  let dim_w = ui::measure_text_width("9999 × 9999", 12.0, weight=500).ceil()
+  dim_w + aspect_expanded_width() + 29.0
+}
+
+fn rec_size_place() -> Unit {
+  if rec_wid.v == 0 || rec_phase.untracked() != 0 {
+    return
+  }
+  let p = rec_part.v
+  if p.w <= 0 || p.h <= 0 {
+    return
+  }
+  let m = rec_mon.v
+  let wk = rec_work.v
+  let k = if rec_scale.v > 0.0 { rec_scale.v } else { 1.0 }
+  let work_pt = (
+    (wk.x - m.x).to_double() / k,
+    (wk.y - m.y).to_double() / k,
+    (wk.right() - m.x).to_double() / k,
+    (wk.bottom() - m.y).to_double() / k,
+  )
+  let open = rec_aspect_open.untracked()
+  let cur_w = rec_size_pill_width(p, open)
+  let max_w = dmax(cur_w + 6.0, rec_size_max_width())
+  let (bx, by) = size_badge_at(
+    (p.x - m.x).to_double() / k,
+    (p.y - m.y).to_double() / k,
+    work_pt,
+    width=cur_w + 8.0,
+  )
+  let pw = ((max_w + rec_size_pad_l + rec_size_pad_r) * k).ceil().to_int()
+  let ph = ((24.0 + rec_size_pad_t + rec_size_pad_b) * k).ceil().to_int()
+  let px = m.x + ((bx - rec_size_pad_l) * k).round().to_int()
+  let py = m.y + ((by - rec_size_pad_t) * k).round().to_int()
+  let mut opened = false
+  if rec_size_wid.v == 0 {
+    ps_next_win_clear()
+    let wid = ui::window_open_here("rec_size")
+    if wid <= 0 {
+      return
+    }
+    rec_size_wid.v = wid
+    opened = true
+    let _ = ps_own(wid, 2)
+    ps_rec_exclude(wid)
+    if ui::env("PINSHOT_TEST_CLOAKED") != "" {
+      ps_cloak(wid, 1)
+    }
+  }
+  let right_inset = ((dmax(0.0, max_w - cur_w) + rec_size_pad_r) * k).round().to_int()
+  ps_hit_inset(
+    rec_size_wid.v,
+    (rec_size_pad_l * k).round().to_int(),
+    (rec_size_pad_t * k).round().to_int(),
+    right_inset,
+    (rec_size_pad_b * k).round().to_int(),
+  )
+  let next_box = (px, py, pw, ph)
+  if opened || next_box != rec_size_placed.v {
+    rec_size_placed.v = next_box
+    ps_place(rec_size_wid.v, px, py, pw, ph, 1, 0)
+  }
+}
+
+fn rec_size_sync() -> Unit {
+  if rec_wid.v != 0 && rec_phase.untracked() == 0 && !rec_closing_overlay.v {
+    rec_size_place()
+  } else if rec_size_wid.v != 0 {
+    rec_size_placed.v = (0, 0, 0, 0)
+    ps_hide(rec_size_wid.v)
+  }
+}
+
+fn rec_size_close_window() -> Unit {
+  rec_size_placed.v = (0, 0, 0, 0)
+  if rec_size_wid.v != 0 {
+    let swid = rec_size_wid.v
+    rec_size_wid.v = 0
+    close_window(swid)
+  }
+}
+
+fn rec_aspect_pick(idx : Int) -> Unit {
+  if idx < 0 || idx >= aspect_presets.length() || rec_wid.v == 0 || rec_phase.untracked() != 0 {
+    return
+  }
+  let (rw, rh) = aspect_dims(idx)
+  ps_rec_set_aspect(rw, rh)
+  signals::start_batch()
+  aspect_idx.set(idx)
+  rec_aspect_open.set(false)
+  if idx > 0 {
+    let m = rec_mon.v
+    let p = rec_part.v
+    let rel = Rect::{ x: p.x - m.x, y: p.y - m.y, w: p.w, h: p.h }
+    let fit = aspect_fit_rect(rel, rw, rh, m.w, m.h, min_side=64, even=true)
+    ps_rec_set_rect(m.x + fit.x, m.y + fit.y, fit.w, fit.h)
+    let nums = numbers_of(text_of(ps_rec_rect()))
+    let next = if nums.length() >= 4 {
+      Rect::{ x: nums[0].to_int(), y: nums[1].to_int(), w: nums[2].to_int(), h: nums[3].to_int() }
+    } else {
+      Rect::{ x: m.x + fit.x, y: m.y + fit.y, w: fit.w, h: fit.h }
+    }
+    rec_part.v = next
+    rec_part_sig.set(next)
+  }
+  signals::end_batch()
+  rec_size_sync()
+}
+
 fn rec_fps_should_open_up() -> Bool {
   if rec_wid.v == 0 {
     return false
@@ -230,6 +365,9 @@ fn rec_fps_place() -> Unit {
 
 fn rec_fps_sync() -> Unit {
   if rec_wid.v != 0 && rec_phase.untracked() == 0 && rec_fps_open.untracked() {
+    if rec_aspect_open.untracked() {
+      rec_aspect_open.set(false)
+    }
     rec_fps_place()
   } else if rec_fps_wid.v != 0 {
     ps_hide(rec_fps_wid.v)
@@ -245,11 +383,16 @@ fn rec_fps_close_window() -> Unit {
 }
 
 fn rec_active(wid : Int, on : Bool, other : Int) -> Unit {
-  if on || !rec_fps_open.untracked() {
+  if on {
     return
   }
-  if (wid == rec_wid.v && other != rec_fps_wid.v) || (wid == rec_fps_wid.v && other != rec_wid.v) {
+  if rec_fps_open.untracked() &&
+    ((wid == rec_wid.v && other != rec_fps_wid.v) || (wid == rec_fps_wid.v && other != rec_wid.v)) {
     rec_fps_open.set(false)
+  }
+  if rec_aspect_open.untracked() &&
+    ((wid == rec_size_wid.v && other != rec_wid.v) || (wid == rec_wid.v && other != rec_size_wid.v)) {
+    rec_aspect_open.set(false)
   }
 }
 
@@ -818,6 +961,8 @@ fn rec_out() -> Unit {
     toast(tr("选区太小，不能录屏"))
     return
   }
+  let (arw, arh) = aspect_dims(aspect_idx.untracked())
+  ps_rec_set_aspect(arw, arh)
   let nums = numbers_of(text_of(ps_rec_rect()))
   let part : Rect = if nums.length() >= 4 {
     Rect::{ x: nums[0].to_int(), y: nums[1].to_int(), w: nums[2].to_int(), h: nums[3].to_int() }
@@ -837,6 +982,9 @@ fn rec_out() -> Unit {
   rec_closing_overlay.v = true
   rec_placed_size.v = (0, 0)
   signals::start_batch()
+  rec_part_sig.set(part)
+  aspect_open.set(false)
+  rec_aspect_open.set(false)
   rec_morph_in.set(from_bar.is_some())
   rec_phase.set(0)
   rec_ms.set(0)
@@ -1080,9 +1228,11 @@ fn rec_start_now() -> Unit {
   rec_ms.set(0)
   rec_err.set("")
   rec_fps_open.set(false)
+  rec_aspect_open.set(false)
   rec_clear_exports()
   rec_phase.set(1)
   signals::end_batch()
+  rec_size_sync()
   ps_rec_input_show(if rec_input.untracked() { 1 } else { 0 })
   if ps_rec_start(fps, cur, aud) == 0 {
     rec_err.set(tr("启动录屏失败"))
@@ -1221,24 +1371,15 @@ fn rec_rect_told(x : Int, y : Int, w : Int, h : Int) -> Unit {
   if rec_wid.v == 0 || w <= 0 || h <= 0 {
     return
   }
-  rec_part.v = Rect::{ x, y, w, h }
-  let label = "\{w} × \{h}"
-  rec_tip.set(label)
-  (rec_dim_tip_cancel.v)()
-  match rec_root.v {
-    Some(root) =>
-      rec_dim_tip_cancel.v = root.at_moment(
-        root.cause_at() + 900.0,
-        fn() {
-          rec_dim_tip_cancel.v = fn() {  }
-          if rec_tip.untracked() == label {
-            rec_tip.set("")
-          }
-        },
-        later=true,
-      )
-    None => ()
+  let next = Rect::{ x, y, w, h }
+  rec_part.v = next
+  signals::start_batch()
+  rec_part_sig.set(next)
+  if rec_aspect_open.untracked() {
+    rec_aspect_open.set(false)
   }
+  signals::end_batch()
+  rec_size_sync()
 }
 
 fn rec_av1_told(v : Int) -> Unit {
@@ -1308,6 +1449,7 @@ fn rec_close() -> Unit {
     return
   }
   rec_fps_close_window()
+  rec_size_close_window()
   ps_rec_end()
   ps_capture_open(0)
   let wid = rec_wid.v
@@ -1318,6 +1460,7 @@ fn rec_close() -> Unit {
 
 fn rec_gone() -> Unit {
   rec_fps_close_window()
+  rec_size_close_window()
   if rec_wid.v != 0 {
     rec_wid.v = 0
     ps_rec_end()
@@ -1331,6 +1474,8 @@ fn rec_gone() -> Unit {
   rec_handoff_cancel.v = fn() {  }
   rec_disarm_discard()
   rec_fps_open.set(false)
+  rec_aspect_open.set(false)
+  aspect_reset()
   (rec_dim_tip_cancel.v)()
   rec_dim_tip_cancel.v = fn() {  }
   rec_tip.set("")
@@ -1991,6 +2136,10 @@ fn rec_window(root : view::View) -> Unit {
       rec_fps_open.set(false)
       return true
     }
+    if ph == 0 && rec_aspect_open.untracked() {
+      rec_aspect_open.set(false)
+      return true
+    }
     if ph == 1 || ph == 2 {
       return true
     }
@@ -2124,11 +2273,16 @@ fn rec_window(root : view::View) -> Unit {
     rec_tips.dismiss()
     rec_fps_open.set(false)
     rec_fps_up.set(false)
+    rec_aspect_open.set(false)
     rec_disarm_discard()
   })
 
   root.reacts(fn() { (rec_phase.get(), rec_fps_open.get(), rec_fps_up.get()) }, at_start=false, fn(_) {
     rec_fps_sync()
+  })
+
+  root.reacts(fn() { (rec_phase.get(), rec_aspect_open.get(), aspect_idx.get(), english.get()) }, at_start=false, fn(_) {
+    rec_size_sync()
   })
 
   root.reacts(fn() {
@@ -3851,6 +4005,7 @@ fn rec_window(root : view::View) -> Unit {
                   rec_closing_overlay.v = false
                   close_capture()
                   ps_capture_open(1)
+                  rec_size_sync()
                 }
                 if rec_morph_in.untracked() {
                   rec_morph_in.set(false)
@@ -3926,6 +4081,70 @@ fn rec_fps_window(root : view::View) -> Unit {
       rec_fps_open.set(false)
     })
     rec_fps_menu_view(page)
+  })
+}
+
+fn rec_size_window(root : view::View) -> Unit {
+  root.tree.hand_over_presses(false)
+  let _ = root.keymap(view::Live::Is(rec_keys()))
+  let _ = root.on_action("cancel", fn(_) {
+    if rec_aspect_open.untracked() {
+      rec_aspect_open.set(false)
+    } else {
+      rec_cancel()
+    }
+    true
+  })
+  let _ = root.on_action("primary", fn(_) {
+    if rec_phase.untracked() == 0 {
+      rec_start_now()
+      true
+    } else {
+      false
+    }
+  })
+  let _ = root.on_action("space", fn(_) {
+    if rec_phase.untracked() == 0 {
+      rec_start_now()
+      true
+    } else {
+      false
+    }
+  })
+  let _ = root.box(fn(page) {
+    let _ = page
+    .over(view::Live::Is(true))
+    .padding(view::Live::Is((rec_size_pad_l, rec_size_pad_t, rec_size_pad_r, rec_size_pad_b)))
+    .lines_up(view::Live::Is(Some(view::Along::Start)))
+    let _ = page.box(fn(l) {
+      let _ = l
+      .row(view::Live::Is(true))
+      .gap(view::Live::Is(5.0))
+      .height(view::Live::Is(Some(24.0)))
+      .padding(view::Live::Is((8.0, 0.0, 5.0, 0.0)))
+      .radius(view::Live::Is(7.5))
+      .ground(view::Live::Is(0x18191DF2L))
+      .edge(view::Live::Is((1.0, 0xFFFFFF2AL)))
+      .shadow(view::Live::Is((10.0, 3.0, 0x00000060L)))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .presses(view::Live::Is(true))
+      .cursor(view::Live::Is(Some(view::Cursor::Arrow)))
+      let _ = l.box(fn(t) {
+        let _ = t
+        .words(view::Live::By(fn() {
+          let r = rec_part_sig.get()
+          if r.w > 0 && r.h > 0 { "\{r.w} × \{r.h}" } else { "" }
+        }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
+        .ink(view::Live::Is(0xF5F6F8FFL))
+      })
+      aspect_badge_controls(
+        l,
+        open_sig=rec_aspect_open,
+        active=fn() { rec_phase.get() == 0 },
+        on_pick=rec_aspect_pick,
+        on_open=fn() { rec_fps_open.set(false) },
+      )
+    })
   })
 }
 

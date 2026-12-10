@@ -1,5 +1,7 @@
+import "motion"
 import "pixels"
 import "signals"
+import "ui"
 import "view"
 
 let aspect_presets : Array[(String, Int, Int)] = [
@@ -38,20 +40,41 @@ fn aspect_reset() -> Unit {
   aspect_open.set(false)
 }
 
-fn aspect_fit_rect(r : Rect, rw : Int, rh : Int, mw : Int, mh : Int) -> Rect {
-  if rw <= 0 || rh <= 0 || mw < 2 || mh < 2 {
+fn aspect_fit_rect(
+  r : Rect,
+  rw : Int,
+  rh : Int,
+  mw : Int,
+  mh : Int,
+  min_side~ : Int = 2,
+  even~ : Bool = false,
+) -> Rect {
+  let lo = if even { (min_side + 1) & -2 } else { min_side }
+  let max_w = if even { mw & -2 } else { mw }
+  let max_h = if even { mh & -2 } else { mh }
+  if rw <= 0 || rh <= 0 || max_w < lo || max_h < lo {
     return r
   }
   let rwf = rw.to_double()
   let rhf = rh.to_double()
-  let area = dmax(4.0, r.w.to_double() * r.h.to_double())
-  let max_s = dmin(mw.to_double() / rwf, mh.to_double() / rhf)
-  let min_s = dmax(2.0 / rwf, 2.0 / rhf)
-  let s = clamp((area / (rwf * rhf)).sqrt(), min_s, max_s)
-  let mut nw = clampi((s * rwf).round().to_int(), 2, mw)
-  let mut nh = clampi((nw.to_double() * rhf / rwf).round().to_int(), 2, mh)
-  if nh == mh {
-    nw = clampi((nh.to_double() * rwf / rhf).round().to_int(), 2, mw)
+  let lof = lo.to_double()
+  let area = dmax(lof * lof, r.w.to_double() * r.h.to_double())
+  let max_s = dmin(max_w.to_double() / rwf, max_h.to_double() / rhf)
+  let min_s = dmax(lof / rwf, lof / rhf)
+  let s = if min_s > max_s { max_s } else { clamp((area / (rwf * rhf)).sqrt(), min_s, max_s) }
+  let snap = fn(v : Double, hi : Int) -> Int {
+    let raw = clampi(v.round().to_int(), lo, hi)
+    if even {
+      let ev = (raw + 1) & -2
+      if ev > hi { hi & -2 } else if ev < lo { lo } else { ev }
+    } else {
+      raw
+    }
+  }
+  let mut nw = snap(s * rwf, max_w)
+  let mut nh = snap(nw.to_double() * rhf / rwf, max_h)
+  if nh == max_h {
+    nw = snap(nh.to_double() * rwf / rhf, max_w)
   }
   let cx = r.x.to_double() + r.w.to_double() * 0.5
   let cy = r.y.to_double() + r.h.to_double() * 0.5
@@ -148,6 +171,7 @@ fn aspect_pick(idx : Int) -> Unit {
   if idx < 0 || idx >= aspect_presets.length() {
     return
   }
+  signals::start_batch()
   aspect_idx.set(idx)
   aspect_open.set(false)
   if idx > 0 {
@@ -159,23 +183,60 @@ fn aspect_pick(idx : Int) -> Unit {
       None => ()
     }
   }
+  signals::end_batch()
 }
 
-fn aspect_chip(parent : view::View, idx : Int, height : Double) -> Unit {
+fn aspect_collapsed_width(idx : Int) -> Double {
+  (ui::measure_text_width(aspect_label(idx), 11.5, weight=500) + 22.0).ceil()
+}
+
+fn aspect_chip_width(idx : Int) -> Double {
+  (ui::measure_text_width(aspect_label(idx), 11.5, weight=500) + 16.0).ceil()
+}
+
+fn aspect_expanded_width() -> Double {
+  let mut w = 0.0
+  for i in 0..<aspect_presets.length() {
+    if i > 0 {
+      w = w + 1.5
+    }
+    w = w + aspect_chip_width(i)
+  }
+  w.ceil()
+}
+
+fn aspect_overlay_active() -> Bool {
+  sel.get().is_some() &&
+  !cap_text_on() &&
+  !capture_recording.get() &&
+  (match hand.get() {
+    Free => true
+    _ => false
+  })
+}
+
+fn aspect_chip(
+  parent : view::View,
+  idx : Int,
+  height : Double,
+  open_sig : signals::Signal[Bool],
+  on_pick : (Int) -> Unit,
+) -> Unit {
   let _ = parent.box(fn(b) {
     let on = fn() { aspect_idx.get() == idx }
-    let hov = smooth_hover(b, ms=100.0)
-    tactile_press(b, sink_px=0.8)
+    let hov = smooth_hover(b, live=fn() { open_sig.get() }, ms=100.0)
+    tactile_press(b, live=fn() { open_sig.get() }, sink_px=0.8)
     let _ = b
+    .width(view::Live::By(fn() { Some(aspect_chip_width(idx)) }))
     .height(view::Live::Is(Some(height)))
-    .padding(view::Live::Is((7.5, 0.0, 7.5, 0.0)))
+    .shrink(view::Live::Is(0.0))
     .radius(view::Live::Is(height * 0.5))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
-    .presses(view::Live::Is(true))
+    .presses(view::Live::By(fn() { open_sig.get() }))
     .cursor(view::Live::Is(Some(view::Cursor::Hand)))
     .says(view::Live::By(fn() { Some(view::said(view::Role::Radio, label=aspect_label(idx), selected=on())) }))
-    .on_press(fn() { aspect_pick(idx) })
+    .on_press(fn() { on_pick(idx) })
     .ground(view::Live::By(fn() {
       if b.pressed() {
         0xFFFFFF38L
@@ -193,17 +254,14 @@ fn aspect_chip(parent : view::View, idx : Int, height : Double) -> Unit {
   })
 }
 
-fn aspect_badge_controls(badge : view::View) -> Unit {
+fn aspect_badge_controls(
+  badge : view::View,
+  open_sig~ : signals::Signal[Bool] = aspect_open,
+  active~ : () -> Bool = aspect_overlay_active,
+  on_pick~ : (Int) -> Unit = aspect_pick,
+  on_open~ : () -> Unit = fn() {  },
+) -> Unit {
   let chev : pixels::Vector = { w: 9.0, h: 9.0, layers: [stroke_layer("M2 3.2l2.5 2.5 2.5-2.5", 0xFFFFFFFFL, 1.35)] }
-  let active = fn() {
-    sel.get().is_some() &&
-    !cap_text_on() &&
-    !capture_recording.get() &&
-    (match hand.get() {
-      Free => true
-      _ => false
-    })
-  }
   let _ = badge.box(fn(wrap) {
     let _ = wrap
     .row(view::Live::Is(true))
@@ -216,43 +274,87 @@ fn aspect_badge_controls(badge : view::View) -> Unit {
       .height(view::Live::Is(Some(12.0)))
       .ground(view::Live::Is(0xFFFFFF28L))
     })
-    let _ = wrap.box(fn(btn) {
-      let hov = smooth_hover(btn, ms=100.0)
-      let _ = btn
-      .row(view::Live::Is(true))
-      .gap(view::Live::Is(3.0))
+    let _ = wrap.box(fn(slot) {
+      let p = motion::NodeWay::new(if signals::untracked(fn() { open_sig.get() && active() }) { 1.0 } else { 0.0 })
+      let ww = motion::NodeWay::new(
+        signals::untracked(fn() {
+          if open_sig.get() && active() {
+            aspect_expanded_width()
+          } else {
+            aspect_collapsed_width(aspect_idx.get())
+          }
+        }),
+      )
+      let placed = signals::ref_new(false)
+      slot.reacts(fn() { (open_sig.get(), aspect_idx.get(), english.get(), active()) }, fn(st) {
+        let (on, idx, _, live) = st
+        let target = if on && live { aspect_expanded_width() } else { aspect_collapsed_width(idx) }
+        if !placed.v || !live {
+          p.put(if on && live { 1.0 } else { 0.0 })
+          ww.put(target)
+          placed.v = true
+        } else {
+          let sp = motion_tween(if on { 185.0 } else { 145.0 })
+          p.go(slot, if on { 1.0 } else { 0.0 }, sp)
+          ww.go(slot, target, sp)
+        }
+      })
+      let _ = slot
+      .width(view::Live::By(fn() { Some(ww.shown(slot)) }))
       .height(view::Live::Is(Some(18.0)))
-      .padding(view::Live::Is((4.0, 0.0, 4.0, 0.0)))
-      .radius(view::Live::Is(5.0))
+      .shrink(view::Live::Is(0.0))
+      .clips(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
-      .presses(view::Live::Is(true))
-      .cursor(view::Live::Is(Some(view::Cursor::Hand)))
-      .laid_nowhere(view::Live::By(fn() { aspect_open.get() }))
-      .says(view::Live::By(fn() { Some(view::said(view::Role::Combobox, label=tr("画面比例"), value=aspect_label(aspect_idx.get()))) }))
-      .on_press(fn() { aspect_open.set(true) })
-      .ground(view::Live::By(fn() { if btn.pressed() { 0xFFFFFF2EL } else { mix_rgba(0L, 0xFFFFFF1EL, hov()) } }))
-      let _ = btn.box(fn(t) {
-        let _ = t
-        .words(view::Live::By(fn() { aspect_label(aspect_idx.get()) }), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false })
-        .ink(view::Live::By(fn() { if aspect_idx.get() > 0 { 0x8EC2FFFFL } else { mix_rgba(0xC8CDD8FFL, 0xFFFFFFFFL, hov()) } }))
+      let _ = slot.box(fn(btn) {
+        let hov = smooth_hover(btn, live=fn() { !open_sig.get() }, ms=100.0)
+        let _ = btn
+        .over_at(view::Live::Is((Some(0.0), Some(0.0), None, Some(0.0))))
+        .row(view::Live::Is(true))
+        .gap(view::Live::Is(3.0))
+        .width(view::Live::By(fn() { Some(aspect_collapsed_width(aspect_idx.get())) }))
+        .height(view::Live::Is(Some(18.0)))
+        .radius(view::Live::Is(5.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .presses(view::Live::By(fn() { !open_sig.get() }))
+        .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+        .alpha(view::Live::By(fn() { clamp(1.0 - p.shown(btn) / 0.30, 0.0, 1.0) }))
+        .drawn_off(view::Live::By(fn() { (-5.0 * dmin(1.0, p.shown(btn) / 0.30), 0.0) }))
+        .laid_nowhere(view::Live::By(fn() { p.shown(btn) >= 0.30 }))
+        .says(view::Live::By(fn() { Some(view::said(view::Role::Combobox, label=tr("画面比例"), value=aspect_label(aspect_idx.get()))) }))
+        .on_press(fn() {
+          on_open()
+          open_sig.set(true)
+        })
+        .ground(view::Live::By(fn() { if btn.pressed() { 0xFFFFFF2EL } else { mix_rgba(0L, 0xFFFFFF1EL, hov()) } }))
+        let _ = btn.box(fn(t) {
+          let _ = t
+          .words(view::Live::By(fn() { aspect_label(aspect_idx.get()) }), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false })
+          .ink(view::Live::By(fn() { if aspect_idx.get() > 0 { 0x8EC2FFFFL } else { mix_rgba(0xC8CDD8FFL, 0xFFFFFFFFL, hov()) } }))
+        })
+        let _ = btn.box(fn(c) {
+          let _ = c
+          .width(view::Live::Is(Some(9.0)))
+          .height(view::Live::Is(Some(9.0)))
+          .picture(view::Live::Is(Some(chev)))
+          .tint(view::Live::By(fn() { if aspect_idx.get() > 0 { 0x8EC2FFFFL } else { mix_rgba(0x9FA7B5FFL, 0xFFFFFFFFL, hov()) } }))
+        })
       })
-      let _ = btn.box(fn(c) {
-        let _ = c
-        .width(view::Live::Is(Some(9.0)))
-        .height(view::Live::Is(Some(9.0)))
-        .picture(view::Live::Is(Some(chev)))
-        .tint(view::Live::By(fn() { if aspect_idx.get() > 0 { 0x8EC2FFFFL } else { mix_rgba(0x9FA7B5FFL, 0xFFFFFFFFL, hov()) } }))
+      let _ = slot.box(fn(row) {
+        let _ = row
+        .over_at(view::Live::Is((Some(0.0), Some(0.0), None, Some(0.0))))
+        .row(view::Live::Is(true))
+        .gap(view::Live::Is(1.5))
+        .height(view::Live::Is(Some(18.0)))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .alpha(view::Live::By(fn() { clamp((p.shown(row) - 0.32) / 0.68, 0.0, 1.0) }))
+        .drawn_off(view::Live::By(fn() { (-6.0 * (1.0 - clamp((p.shown(row) - 0.32) / 0.68, 0.0, 1.0)), 0.0) }))
+        .laid_nowhere(view::Live::By(fn() { p.shown(row) <= 0.32 }))
+        .presses(view::Live::By(fn() { open_sig.get() }))
+        for i in 0..<aspect_presets.length() {
+          aspect_chip(row, i, 18.0, open_sig, on_pick)
+        }
       })
-    })
-    let _ = wrap.box(fn(row) {
-      let _ = row
-      .row(view::Live::Is(true))
-      .gap(view::Live::Is(1.5))
-      .lines_up(view::Live::Is(Some(view::Along::Middle)))
-      .laid_nowhere(view::Live::By(fn() { !aspect_open.get() }))
-      for i in 0..<aspect_presets.length() {
-        aspect_chip(row, i, 18.0)
-      }
     })
   })
 }

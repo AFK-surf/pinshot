@@ -207,6 +207,7 @@ static struct {
   BOOL prepared;
   int x, y, w, h;
   int mx, my, mw, mh;
+  int aspectW, aspectH;
   int session;
   BOOL inputShow;
 } R;
@@ -462,6 +463,85 @@ static NSCursor *cursorFor(int hx, int hy) {
   fromX = R.x, fromY = R.y, fromW = R.w, fromH = R.h;
   [cursorFor(hx, hy) set];
 }
+static int recSnapEven(double v, int minSz, int hi) {
+  int raw = (int)llround(v);
+  int ev = (raw + 1) & ~1;
+  if (ev > hi) ev = hi & ~1;
+  if (ev < minSz) ev = minSz;
+  return ev;
+}
+
+static BOOL recResizeAspect(int hx, int hy, int rx, int ry, int rw, int rh, int dx, int dy, int arw, int arh,
+                            int ml, int mt, int mr, int mb, int minSz, int *nx, int *ny, int *nw, int *nh) {
+  double rwf = (double)arw, rhf = (double)arh;
+  if (hx != 0 && hy != 0) {
+    int ax = hx < 0 ? (rx + rw) : rx;
+    int ay = hy < 0 ? (ry + rh) : ry;
+    int px = hx < 0 ? (rx + dx) : (rx + rw + dx);
+    int py = hy < 0 ? (ry + dy) : (ry + rh + dy);
+    int sx = hx > 0 ? (px - ax) : (ax - px);
+    int sy = hy > 0 ? (py - ay) : (ay - py);
+    int maxW = (hx > 0 ? (mr - ax) : (ax - ml)) & ~1;
+    int maxH = (hy > 0 ? (mb - ay) : (ay - mt)) & ~1;
+    if (maxW < minSz || maxH < minSz) return NO;
+    double maxT = MIN((double)maxW / rwf, (double)maxH / rhf);
+    double minT = MAX((double)minSz / rwf, (double)minSz / rhf);
+    if (minT > maxT) return NO;
+    double wantT = MAX(MAX(0.0, (double)sx) / rwf, MAX(0.0, (double)sy) / rhf);
+    double t = MAX(minT, MIN(maxT, wantT));
+    int w = recSnapEven(t * rwf, minSz, maxW);
+    int h = recSnapEven((double)w * rhf / rwf, minSz, maxH);
+    if (h == maxH) w = recSnapEven((double)h * rwf / rhf, minSz, maxW);
+    int x = hx < 0 ? (ax - w) : ax;
+    int y = hy < 0 ? (ay - h) : ay;
+    *nx = x, *ny = y, *nw = w, *nh = h;
+    return w >= minSz && h >= minSz && x >= ml && y >= mt && x + w <= mr && y + h <= mb;
+  }
+  if (hx != 0) {
+    int ax = hx < 0 ? (rx + rw) : rx;
+    double cy = (double)ry + (double)rh * 0.5;
+    int px = hx < 0 ? (rx + dx) : (rx + rw + dx);
+    int sx = hx > 0 ? (px - ax) : (ax - px);
+    int maxWEdge = (hx > 0 ? (mr - ax) : (ax - ml)) & ~1;
+    int maxHAll = (mb - mt) & ~1;
+    double maxW = MIN((double)maxWEdge, (double)maxHAll * rwf / rhf);
+    double minW = MAX((double)minSz, (double)minSz * rwf / rhf);
+    if (maxW < minW) return NO;
+    double wf = MAX(minW, MIN(maxW, (double)sx));
+    int w = recSnapEven(wf, minSz, maxWEdge);
+    int h = recSnapEven((double)w * rhf / rwf, minSz, maxHAll);
+    if (h == maxHAll) w = recSnapEven((double)h * rwf / rhf, minSz, maxWEdge);
+    int x = hx < 0 ? (ax - w) : ax;
+    int y = (int)llround(cy - (double)h * 0.5);
+    if (y < mt) y = mt;
+    if (y + h > mb) y = mb - h;
+    *nx = x, *ny = y, *nw = w, *nh = h;
+    return w >= minSz && h >= minSz && x >= ml && y >= mt && x + w <= mr && y + h <= mb;
+  }
+  if (hy != 0) {
+    int ay = hy < 0 ? (ry + rh) : ry;
+    double cx = (double)rx + (double)rw * 0.5;
+    int py = hy < 0 ? (ry + dy) : (ry + rh + dy);
+    int sy = hy > 0 ? (py - ay) : (ay - py);
+    int maxHEdge = (hy > 0 ? (mb - ay) : (ay - mt)) & ~1;
+    int maxWAll = (mr - ml) & ~1;
+    double maxH = MIN((double)maxHEdge, (double)maxWAll * rhf / rwf);
+    double minH = MAX((double)minSz, (double)minSz * rhf / rwf);
+    if (maxH < minH) return NO;
+    double hf = MAX(minH, MIN(maxH, (double)sy));
+    int h = recSnapEven(hf, minSz, maxHEdge);
+    int w = recSnapEven((double)h * rwf / rhf, minSz, maxWAll);
+    if (w == maxWAll) h = recSnapEven((double)w * rhf / rwf, minSz, maxHEdge);
+    int y = hy < 0 ? (ay - h) : ay;
+    int x = (int)llround(cx - (double)w * 0.5);
+    if (x < ml) x = ml;
+    if (x + w > mr) x = mr - w;
+    *nx = x, *ny = y, *nw = w, *nh = h;
+    return w >= minSz && h >= minSz && x >= ml && y >= mt && x + w <= mr && y + h <= mb;
+  }
+  return NO;
+}
+
 - (void)mouseDragged:(NSEvent *)e {
   if (!dragX && !dragY)
     return;
@@ -470,22 +550,35 @@ static NSCursor *cursorFor(int hx, int hy) {
   int dx = (int)lround((p.x - dragFrom.x) * k), dy = (int)lround((dragFrom.y - p.y) * k);
   int minSz = (int)(64 * k / 2) * 2;
   int ml = R.mx, mt = R.my, mr = R.mx + R.mw, mb = R.my + R.mh;
-  int x0 = fromX, y0 = fromY, x1 = fromX + fromW, y1 = fromY + fromH;
-  if (dragX < 0)
-    x0 = MAX(ml, MIN(x1 - minSz, x0 + dx));
-  else if (dragX > 0)
-    x1 = MIN(mr, MAX(x0 + minSz, x1 + dx));
-  if (dragY < 0)
-    y0 = MAX(mt, MIN(y1 - minSz, y0 + dy));
-  else if (dragY > 0)
-    y1 = MIN(mb, MAX(y0 + minSz, y1 + dy));
-  int nw = MAX(minSz, (x1 - x0) & ~1), nh = MAX(minSz, (y1 - y0) & ~1);
-  int nx = MAX(ml, dragX < 0 ? x1 - nw : x0), ny = MAX(mt, dragY < 0 ? y1 - nh : y0);
-  if (nx + nw > mr)
-    nw = (mr - nx) & ~1;
-  if (ny + nh > mb)
-    nh = (mb - ny) & ~1;
-  if (nw >= minSz && nh >= minSz && (nx != R.x || ny != R.y || nw != R.w || nh != R.h)) {
+  int arw = R.aspectW, arh = R.aspectH;
+  if ((arw <= 0 || arh <= 0) && (e.modifierFlags & NSEventModifierFlagShift) != 0 && fromW > 0 && fromH > 0) {
+    arw = fromW;
+    arh = fromH;
+  }
+  int nx = R.x, ny = R.y, nw = R.w, nh = R.h;
+  BOOL ok = NO;
+  if (arw > 0 && arh > 0) {
+    ok = recResizeAspect(dragX, dragY, fromX, fromY, fromW, fromH, dx, dy, arw, arh, ml, mt, mr, mb, minSz,
+                         &nx, &ny, &nw, &nh);
+  } else {
+    int x0 = fromX, y0 = fromY, x1 = fromX + fromW, y1 = fromY + fromH;
+    if (dragX < 0)
+      x0 = MAX(ml, MIN(x1 - minSz, x0 + dx));
+    else if (dragX > 0)
+      x1 = MIN(mr, MAX(x0 + minSz, x1 + dx));
+    if (dragY < 0)
+      y0 = MAX(mt, MIN(y1 - minSz, y0 + dy));
+    else if (dragY > 0)
+      y1 = MIN(mb, MAX(y0 + minSz, y1 + dy));
+    nw = MAX(minSz, (x1 - x0) & ~1), nh = MAX(minSz, (y1 - y0) & ~1);
+    nx = MAX(ml, dragX < 0 ? x1 - nw : x0), ny = MAX(mt, dragY < 0 ? y1 - nh : y0);
+    if (nx + nw > mr)
+      nw = (mr - nx) & ~1;
+    if (ny + nh > mb)
+      nh = (mb - ny) & ~1;
+    ok = nw >= minSz && nh >= minSz;
+  }
+  if (ok && (nx != R.x || ny != R.y || nw != R.w || nh != R.h)) {
     R.x = nx, R.y = ny, R.w = nw, R.h = nh;
     framePlace();
     postRect();
@@ -1266,6 +1359,7 @@ int32_t ps_rec_prepare(int32_t x, int32_t y, int32_t w, int32_t h) {
   R.prepared = YES;
   R.x = x, R.y = y, R.w = w, R.h = h;
   R.mx = mx, R.my = my, R.mw = mw, R.mh = mh;
+  R.aspectW = 0, R.aspectH = 0;
   frameShow(rgb(0x2F9BFF), NO, YES);
   return 1;
 }
@@ -1274,6 +1368,37 @@ moonbit_bytes_t ps_rec_rect(void) {
   if (!R.prepared)
     return moonbit_make_bytes(0, 0);
   return ps_string([NSString stringWithFormat:@"%d,%d,%d,%d", R.x, R.y, R.w, R.h]);
+}
+
+void ps_rec_set_aspect(int32_t rw, int32_t rh) {
+  if (rw > 0 && rh > 0) {
+    R.aspectW = rw;
+    R.aspectH = rh;
+  } else {
+    R.aspectW = 0;
+    R.aspectH = 0;
+  }
+}
+
+void ps_rec_set_rect(int32_t x, int32_t y, int32_t w, int32_t h) {
+  if (!R.prepared || atomic_load(&recRunning) || recorder)
+    return;
+  int ml = R.mx, mt = R.my, mr = R.mx + R.mw, mb = R.my + R.mh;
+  if (x < ml)
+    w -= ml - x, x = ml;
+  if (y < mt)
+    h -= mt - y, y = mt;
+  if (x + w > mr)
+    w = mr - x;
+  if (y + h > mb)
+    h = mb - y;
+  w &= ~1;
+  h &= ~1;
+  if (w < 16 || h < 16)
+    return;
+  R.x = x, R.y = y, R.w = w, R.h = h;
+  framePlace();
+  recDrawRegion();
 }
 
 int32_t ps_rec_start(int32_t fps, int32_t cursor, int32_t audio) {
@@ -2588,6 +2713,7 @@ void ps_rec_end(void) {
   frameHide();
   drawRecording = NO;
   R.prepared = NO;
+  R.aspectW = 0, R.aspectH = 0;
   drawSync();
   R.session++;
   atomic_fetch_add(&expGen, 1);
