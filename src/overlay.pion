@@ -411,7 +411,7 @@ fn overlay_window(root : view::View) -> Unit {
     let _ = stage.box(fn(c) { let _ = c.over(view::Live::Is(true)).presses(view::Live::Is(false)).picture(view::Live::By(fn() { chrome_picture(c) })) })
     size_label(stage)
     capture_translate_hint(stage)
-    capture_record_hint(stage)
+    aspect_top_bar(stage)
     toolbar(stage)
     magnifier(stage)
   })
@@ -573,9 +573,9 @@ fn words_mark(b : view::View, m : Mark, k : Double) -> Unit {
   })
 }
 
-fn size_badge_at(rx : Double, ry : Double, work : (Double, Double, Double, Double)) -> (Double, Double) {
+fn size_badge_at(rx : Double, ry : Double, work : (Double, Double, Double, Double), width~ : Double = 160.0) -> (Double, Double) {
   let (wx0, wy0, wx1, wy1) = work
-  let x = clamp(rx, wx0 + 8.0, dmax(wx0 + 8.0, wx1 - 160.0))
+  let x = clamp(rx, wx0 + 8.0, dmax(wx0 + 8.0, wx1 - dmax(160.0, width)))
   let y = if ry >= wy0 + 34.0 {
     ry - 32.0
   } else {
@@ -586,7 +586,7 @@ fn size_badge_at(rx : Double, ry : Double, work : (Double, Double, Double, Doubl
 
 fn size_label(stage : view::View) -> Unit {
   let _ = stage.box(fn(o) {
-    let _ = o.over(view::Live::Is(true)).presses(view::Live::Is(false)).lines_up(view::Live::Is(Some(view::Along::Start)))
+    let _ = o.over(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Start)))
     let _ = o.box(fn(l) {
       let badge_in = motion::NodeWay::new(if signals::untracked(fn() { clear_part().is_some() }) { 1.0 } else { 0.0 })
       l.reacts(fn() { clear_part().is_some() }, at_start=false, fn(on) {
@@ -598,8 +598,9 @@ fn size_label(stage : view::View) -> Unit {
       })
       let _ = l
       .row(view::Live::Is(true))
+      .gap(view::Live::Is(6.0))
       .height(view::Live::Is(Some(24.0)))
-      .padding(view::Live::Is((9.0, 0.0, 9.0, 0.0)))
+      .padding(view::Live::By(fn() { if sel.get().is_some() && !cap_text_on() && !capture_recording.get() { (9.0, 0.0, 5.0, 0.0) } else { (9.0, 0.0, 9.0, 0.0) } }))
       .radius(view::Live::Is(7.5))
       .ground(view::Live::Is(0x18191DF2L))
       .edge(view::Live::Is((1.0, 0xFFFFFF2AL)))
@@ -607,10 +608,24 @@ fn size_label(stage : view::View) -> Unit {
       .alpha(view::Live::By(fn() { badge_in.shown(l) }))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .laid_nowhere(view::Live::By(fn() { clear_part().is_none() }))
+      .presses(view::Live::By(fn() {
+        sel.get().is_some() &&
+        !cap_text_on() &&
+        !capture_recording.get() &&
+        (match hand.get() {
+          Free => true
+          _ => false
+        })
+      }))
+      .cursor(view::Live::Is(Some(view::Cursor::Arrow)))
       .offset(view::Live::By(fn() {
         let k = mon_scale.get()
+        let bw = match l.laid_size_told() {
+          Some((pw, _)) if pw > 0.0 => pw + 8.0
+          _ => 160.0
+        }
         match shown_whole(l) {
-          Some(r) => size_badge_at(r.x.to_double() / k, r.y.to_double() / k, work_pt())
+          Some(r) => size_badge_at(r.x.to_double() / k, r.y.to_double() / k, work_pt(), width=bw)
           None => (0.0, 0.0)
         }
       }))
@@ -625,6 +640,7 @@ fn size_label(stage : view::View) -> Unit {
         }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
         .ink(view::Live::Is(0xF5F6F8FFL))
       })
+      aspect_badge_controls(l)
     })
   })
   let _ = stage.box(fn(dw) {
@@ -814,6 +830,7 @@ fn take_up(i : Int, x : Double, y : Double, hx : Int, hy : Int) -> Unit {
 
 fn press_down(x : Double, y : Double) -> Unit {
   overlay_disarm_discard()
+  aspect_open.set(false)
   down_at.v = (x, y, false)
   words_put_down.v = false
   if words_open.untracked().is_some() {
@@ -900,7 +917,14 @@ fn press_moved(x : Double, y : Double) -> Unit {
   match hand.untracked() {
     Drawing(x0, y0) =>
       if moved {
-        let r = rect_between(x0.round().to_int(), y0.round().to_int(), x.round().to_int(), y.round().to_int())
+        let (rw, rh) = if aspect_idx.untracked() > 0 {
+          aspect_dims(aspect_idx.untracked())
+        } else if ps_shift_down() == 1 {
+          (1, 1)
+        } else {
+          (0, 0)
+        }
+        let r = aspect_draw_rect(x0.round().to_int(), y0.round().to_int(), x.round().to_int(), y.round().to_int(), rw, rh, w, h)
         sel.set(r.within(w, h))
       }
     Moving(x0, y0, r) => {
@@ -911,13 +935,16 @@ fn press_moved(x : Double, y : Double) -> Unit {
     Sizing(hx, hy, r) => {
       let xi = x.round().to_int()
       let yi = y.round().to_int()
-      let x0 = if hx < 0 { xi } else { r.x }
-      let x1 = if hx > 0 { xi } else { r.right() }
-      let y0 = if hy < 0 { yi } else { r.y }
-      let y1 = if hy > 0 { yi } else { r.bottom() }
-      match rect_between(x0, y0, x1, y1).within(w, h) {
-        Some(n) if n.w >= 1 && n.h >= 1 => sel.set(Some(n))
-        _ => ()
+      let (rw, rh) = if aspect_idx.untracked() > 0 {
+        aspect_dims(aspect_idx.untracked())
+      } else if ps_shift_down() == 1 && r.w > 0 && r.h > 0 {
+        (r.w, r.h)
+      } else {
+        (0, 0)
+      }
+      match aspect_size_rect(r, hx, hy, xi, yi, rw, rh, w, h) {
+        Some(n) => sel.set(Some(n))
+        None => ()
       }
     }
     Dragging(x0, y0, m, _, _, hx, hy) => if moved { draft.set(Some(held_to(m, hx, hy, x0, y0, x, y))) }
@@ -1041,7 +1068,14 @@ fn press_up(x : Double, y : Double) -> Unit {
   match hand.untracked() {
     Drawing(_, _) => {
       if !moved {
-        sel.set(window_at(x, y))
+        let picked = match window_at(x, y) {
+          Some(r) if aspect_idx.untracked() > 0 => {
+            let (rw, rh) = aspect_dims(aspect_idx.untracked())
+            Some(aspect_fit_rect(r, rw, rh, mon.v.w, mon.v.h))
+          }
+          other => other
+        }
+        sel.set(picked)
       } else {
         match sel.untracked() {
           Some(r) if r.w < 2 || r.h < 2 => sel.set(None)
@@ -1109,6 +1143,8 @@ fn press_up(x : Double, y : Double) -> Unit {
 fn step_back(at~ : Option[(Double, Double)] = None) -> Unit {
   if cap_text.untracked() is Some(p) {
     cap_text_action("close", p)
+  } else if aspect_open.untracked() {
+    aspect_open.set(false)
   } else if words_open.untracked().is_some() {
     overlay_disarm_discard()
     words_open.set(None)
@@ -1236,7 +1272,9 @@ fn overlay_actions(root : view::View) -> Unit {
     })
   }
   on("close", fn() {
-    if words_open.untracked().is_some() {
+    if aspect_open.untracked() {
+      aspect_open.set(false)
+    } else if words_open.untracked().is_some() {
       overlay_disarm_discard()
       commit_words()
     } else if selected.untracked().is_some() {
@@ -1267,6 +1305,7 @@ fn overlay_actions(root : view::View) -> Unit {
   on("whole", fn() {
     if marks.untracked().length() == 0 {
       selected.set(None)
+      aspect_reset()
       sel.set(Some(Rect::{ x: 0, y: 0, w: mon.v.w, h: mon.v.h }))
       capture_translate_picked()
       capture_record_picked()

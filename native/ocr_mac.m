@@ -39,6 +39,8 @@ static void ocrRun(NSData *png, OcrOut *o, BOOL wantBoxes) {
     CFRelease(src);
   if (!image)
     return;
+  double imgW = (double)CGImageGetWidth(image);
+  double imgH = (double)CGImageGetHeight(image);
   VNRecognizeTextRequest *req = [VNRecognizeTextRequest new];
   req.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
   req.usesLanguageCorrection = YES;
@@ -66,16 +68,27 @@ static void ocrRun(NSData *png, OcrOut *o, BOOL wantBoxes) {
   NSMutableString *boxes = wantBoxes ? [NSMutableString string] : nil;
   NSUInteger i = 0;
   BOOL cjk = NO;
+  double (^obsAngle)(VNRecognizedTextObservation *) = ^double(VNRecognizedTextObservation *ob) {
+    double dx = (ob.topRight.x - ob.topLeft.x) * imgW;
+    double dy = (ob.topLeft.y - ob.topRight.y) * imgH;
+    double deg = atan2(dy, dx) * 180.0 / M_PI;
+    return fabs(deg) < 1.0 ? 0.0 : deg;
+  };
   while (i < obs.count) {
     VNRecognizedTextObservation *first = obs[i];
+    double firstAng = obsAngle(first);
     CGRect band = first.boundingBox;
     NSMutableArray<VNRecognizedTextObservation *> *row = [NSMutableArray arrayWithObject:first];
     NSUInteger j = i + 1;
-    for (; j < obs.count; j++) {
-      CGFloat mid = CGRectGetMidY(obs[j].boundingBox);
-      if (mid < CGRectGetMinY(band) || mid > CGRectGetMaxY(band))
-        break;
-      [row addObject:obs[j]];
+    if (fabs(firstAng) <= 2.0) {
+      for (; j < obs.count; j++) {
+        if (fabs(obsAngle(obs[j]) - firstAng) > 4.0)
+          break;
+        CGFloat mid = CGRectGetMidY(obs[j].boundingBox);
+        if (mid < CGRectGetMinY(band) || mid > CGRectGetMaxY(band))
+          break;
+        [row addObject:obs[j]];
+      }
     }
     [row sortUsingComparator:^NSComparisonResult(VNRecognizedTextObservation *a, VNRecognizedTextObservation *b) {
       CGFloat ax = CGRectGetMinX(a.boundingBox), bx = CGRectGetMinX(b.boundingBox);
@@ -134,11 +147,25 @@ static void ocrRun(NSData *png, OcrOut *o, BOOL wantBoxes) {
         [line appendString:tok];
 
         VNRectangleObservation *boxObs = [cand boundingBoxForRange:tokRange error:nil];
-        CGRect bb = boxObs ? boxObs.boundingBox : r.boundingBox;
-        double nx = clamp01(bb.origin.x);
-        double ny = clamp01(1.0 - (bb.origin.y + bb.size.height));
-        double bw = clamp01(bb.size.width);
-        double bh = clamp01(bb.size.height);
+        double deg = obsAngle(r);
+        double nx, ny, bw, bh;
+        if (boxObs && fabs(deg) > 0.5 && imgW > 0.0 && imgH > 0.0) {
+          CGPoint tl = boxObs.topLeft, tr = boxObs.topRight, bl = boxObs.bottomLeft, br = boxObs.bottomRight;
+          double cx = (tl.x + tr.x + bl.x + br.x) * 0.25;
+          double cy = 1.0 - (tl.y + tr.y + bl.y + br.y) * 0.25;
+          double wPx = hypot((tr.x - tl.x) * imgW, (tr.y - tl.y) * imgH);
+          double hPx = hypot((tl.x - bl.x) * imgW, (tl.y - bl.y) * imgH);
+          bw = clamp01(wPx / imgW);
+          bh = clamp01(hPx / imgH);
+          nx = clamp01(cx - bw * 0.5);
+          ny = clamp01(cy - bh * 0.5);
+        } else {
+          CGRect bb = boxObs ? boxObs.boundingBox : r.boundingBox;
+          nx = clamp01(bb.origin.x);
+          ny = clamp01(1.0 - (bb.origin.y + bb.size.height));
+          bw = clamp01(bb.size.width);
+          bh = clamp01(bb.size.height);
+        }
         if (nx + bw > 1.0)
           bw = 1.0 - nx;
         if (ny + bh > 1.0)
@@ -146,7 +173,7 @@ static void ocrRun(NSData *png, OcrOut *o, BOOL wantBoxes) {
         NSString *clean = [[[tok stringByReplacingOccurrencesOfString:@"\t" withString:@" "]
             stringByReplacingOccurrencesOfString:@"\r"
                                       withString:@" "] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
-        [boxes appendFormat:@"%d\t%d\t%.5f\t%.5f\t%.5f\t%.5f\t%@\n", lineIdx, space, nx, ny, bw, bh, clean];
+        [boxes appendFormat:@"%d\t%d\t%.5f\t%.5f\t%.5f\t%.5f\t%.2f\t%@\n", lineIdx, space, nx, ny, bw, bh, deg, clean];
       }
     }
     for (NSUInteger k = 0; !cjk && k < line.length; k++)
@@ -193,7 +220,7 @@ static void ocrLoop(void) {
           @"lang" : o.lang,
           @"lines" : @(o.lines),
           @"ms" : @(round(o.ms)),
-          @"fmt" : @"boxes"
+          @"fmt" : @"boxes2"
         };
         NSData *json = [NSJSONSerialization dataWithJSONObject:head options:0 error:nil];
         NSData *payload = [o.boxes dataUsingEncoding:NSUTF8StringEncoding];

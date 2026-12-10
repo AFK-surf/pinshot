@@ -126,6 +126,7 @@ fn prepare_capture(
   signals::start_batch()
   mon_scale.set(dmax(1.0, dpi / 96.0))
   reset_marks()
+  aspect_reset()
   sel.set(None)
   hand.set(Free)
   tool.set(Move)

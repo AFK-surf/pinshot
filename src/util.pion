@@ -121,6 +121,28 @@ fn superellipse_rect_path(x : Double, y : Double, w : Double, h : Double, r : Do
   "C\{num(x)} \{num(y + c)} \{num(x + c)} \{num(y)} \{num(x + rr)} \{num(y)}Z"
 }
 
+fn rotate_pt(x : Double, y : Double, cx : Double, cy : Double, angle_deg : Double) -> (Double, Double) {
+  let rad = angle_deg * 0.017453292519943295
+  let c = rad.cos()
+  let s = rad.sin()
+  let dx = x - cx
+  let dy = y - cy
+  (cx + dx * c - dy * s, cy + dx * s + dy * c)
+}
+
+fn rotated_rect_path(cx : Double, cy : Double, w : Double, h : Double, angle_deg : Double) -> String {
+  if w <= 0.0 || h <= 0.0 {
+    return ""
+  }
+  let hw = w * 0.5
+  let hh = h * 0.5
+  let (x0, y0) = rotate_pt(cx - hw, cy - hh, cx, cy, angle_deg)
+  let (x1, y1) = rotate_pt(cx + hw, cy - hh, cx, cy, angle_deg)
+  let (x2, y2) = rotate_pt(cx + hw, cy + hh, cx, cy, angle_deg)
+  let (x3, y3) = rotate_pt(cx - hw, cy + hh, cx, cy, angle_deg)
+  "M\{num(x0)} \{num(y0)}L\{num(x1)} \{num(y1)}L\{num(x2)} \{num(y2)}L\{num(x3)} \{num(y3)}Z"
+}
+
 test "rect_between and within" {
   let r = rect_between(10, 20, 4, 2)
   assert_eq(r, Rect::{ x: 4, y: 2, w: 6, h: 18 })

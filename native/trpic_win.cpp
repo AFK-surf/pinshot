@@ -1,13 +1,11 @@
-// The translation drawn into a copy of the picture, off the UI thread: each block's background taken from the picture
-// round it, its words laid out by DirectWrite in the block's place (smaller, then wider, then taller where they do not
-// fit) and drawn; the place of every word kept so the pin can select them. The pin then shows this picture, so zoom
-// costs nothing and no glyph goes through the UI's atlas.
 #define NOMINMAX
+#define _USE_MATH_DEFINES
 #include <windows.h>
 #include <wincodec.h>
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wrl.h>
+#include <cmath>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,7 +31,7 @@ struct TrJob {
 };
 
 struct Block {
-  double x, y, w, h, lh;
+  double x, y, w, h, lh, angle;
   int draw;
   std::wstring text;
 };
@@ -61,23 +59,23 @@ static std::vector<Block> parse_spec(const std::string &spec) {
     std::string row = spec.substr(at, end - at);
     at = end + 1;
     Block b = {};
-    double v[5] = {0};
+    double v[6] = {0};
     int draw = 0;
     size_t p = 0;
     bool ok = true;
-    for (int i = 0; i < 6 && ok; i++) {
+    for (int i = 0; i < 7 && ok; i++) {
       size_t t = row.find('\t', p);
       if (t == std::string::npos) {
         ok = false;
         break;
       }
       std::string f = row.substr(p, t - p);
-      if (i < 5) v[i] = atof(f.c_str());
+      if (i < 6) v[i] = atof(f.c_str());
       else draw = atoi(f.c_str());
       p = t + 1;
     }
     if (!ok) continue;
-    b.x = v[0], b.y = v[1], b.w = v[2], b.h = v[3], b.lh = v[4], b.draw = draw;
+    b.x = v[0], b.y = v[1], b.w = v[2], b.h = v[3], b.lh = v[4], b.angle = v[5], b.draw = draw;
     b.text = wide(row.substr(p));
     out.push_back(b);
   }
@@ -97,6 +95,8 @@ static int channel_median(std::vector<int> &v) {
   std::nth_element(v.begin(), v.begin() + m, v.end());
   return v[m];
 }
+
+static double clamp01(double v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }
 
 static void tell_failed(int id, const char *why) {
   char json[128];
@@ -129,7 +129,6 @@ static void tr_run(TrJob *job) {
   }
   std::vector<Block> blocks = parse_spec(job->spec);
 
-  // backgrounds: the median of the ring just outside each block (opaque pixels only)
   std::vector<uint32_t> bgs(blocks.size(), 0xFFFFFFFFu);
   bool solid = true;
   {
@@ -149,18 +148,34 @@ static void tr_run(TrJob *job) {
       for (size_t i = 0; i < blocks.size(); i++) {
         const Block &b = blocks[i];
         double pad = std::max(2.0, b.lh * H * 0.25);
-        int x0 = std::max(0, (int)(b.x * W - pad)), y0 = std::max(0, (int)(b.y * H - pad));
-        int x1 = std::min((int)W - 1, (int)((b.x + b.w) * W + pad)), y1 = std::min((int)H - 1, (int)((b.y + b.h) * H + pad));
         std::vector<int> r, g, bl;
         auto take = [&](int x, int y) {
+          if (x < 0 || y < 0 || x >= (int)W || y >= (int)H) return;
           const BYTE *p = px + (size_t)y * stride + (size_t)x * 4;
           if (p[3] < 128) return;
           bl.push_back(p[0] * 255 / p[3]);
           g.push_back(p[1] * 255 / p[3]);
           r.push_back(p[2] * 255 / p[3]);
         };
-        for (int x = x0; x <= x1; x += 2) take(x, y0), take(x, y1);
-        for (int y = y0; y <= y1; y += 2) take(x0, y), take(x1, y);
+        if (fabs(b.angle) <= 0.25) {
+          int x0 = std::max(0, (int)(b.x * W - pad)), y0 = std::max(0, (int)(b.y * H - pad));
+          int x1 = std::min((int)W - 1, (int)((b.x + b.w) * W + pad)),
+              y1 = std::min((int)H - 1, (int)((b.y + b.h) * H + pad));
+          for (int x = x0; x <= x1; x += 2) take(x, y0), take(x, y1);
+          for (int y = y0; y <= y1; y += 2) take(x0, y), take(x1, y);
+        } else {
+          double cx = (b.x + b.w * 0.5) * W, cy = (b.y + b.h * 0.5) * H;
+          double hw = b.w * W * 0.5 + pad, hh = b.h * H * 0.5 + pad;
+          double rad = b.angle * M_PI / 180.0;
+          double ca = cos(rad), sa = sin(rad);
+          auto take_rot = [&](double lx, double ly) {
+            int rx = (int)llround(cx + lx * ca - ly * sa);
+            int ry = (int)llround(cy + lx * sa + ly * ca);
+            take(rx, ry);
+          };
+          for (double lx = -hw; lx <= hw; lx += 2.0) take_rot(lx, -hh), take_rot(lx, hh);
+          for (double ly = -hh; ly <= hh; ly += 2.0) take_rot(-hw, ly), take_rot(hw, ly);
+        }
         if (!r.empty())
           bgs[i] = ((uint32_t)channel_median(r) << 16) | ((uint32_t)channel_median(g) << 8) | (uint32_t)channel_median(bl);
         else
@@ -201,30 +216,57 @@ static void tr_run(TrJob *job) {
   for (size_t bi = 0; bi < blocks.size(); bi++) {
     const Block &b = blocks[bi];
     if (b.text.empty()) continue;
+    bool rotated = fabs(b.angle) > 0.25;
+    double rad = rotated ? b.angle * M_PI / 180.0 : 0.0;
+    double ca = rotated ? cos(rad) : 1.0;
+    double sa = rotated ? sin(rad) : 0.0;
+    float piv_x = (float)((b.x + b.w * 0.5) * W);
+    float piv_y = (float)((b.y + b.h * 0.5) * H);
     float pad = (float)std::min(std::max(b.lh * H * 0.12, 1.0), 6.0);
-    float x = (float)std::max(0.0, b.x * W - pad);
-    float y = (float)std::max(0.0, b.y * H - pad);
-    float w = (float)std::min((double)W - x, b.w * W + pad * 2.0);
+    float x = rotated ? (float)(b.x * W - pad) : (float)std::max(0.0, b.x * W - pad);
+    float y = rotated ? (float)(b.y * H - pad) : (float)std::max(0.0, b.y * H - pad);
+    float w = rotated ? (float)(b.w * W + pad * 2.0) : (float)std::min((double)W - x, b.w * W + pad * 2.0);
     float h = (float)(b.h * H + pad * 2.0);
     auto pad_of = [&](const Block &o) { return (float)std::min(std::max(o.lh * H * 0.12, 1.0), 6.0); };
-    // the room right of it: up to the next block beside it (in its band), else the picture's edge
-    float most_w = (float)W - x - 1.0f;
+    auto local_other = [&](const Block &o, float &ox0, float &oy0, float &ox1, float &oy1) {
+      float op = pad_of(o);
+      if (!rotated) {
+        ox0 = (float)(o.x * W) - op;
+        oy0 = (float)(o.y * H) - op;
+        ox1 = (float)((o.x + o.w) * W) + op;
+        oy1 = (float)((o.y + o.h) * H) + op;
+      } else {
+        double ocx = (o.x + o.w * 0.5) * W - piv_x;
+        double ocy = (o.y + o.h * 0.5) * H - piv_y;
+        double lcx = piv_x + ocx * ca + ocy * sa;
+        double lcy = piv_y - ocx * sa + ocy * ca;
+        double ohw = o.w * W * 0.5 + op;
+        double ohh = o.h * H * 0.5 + op;
+        ox0 = (float)(lcx - ohw);
+        oy0 = (float)(lcy - ohh);
+        ox1 = (float)(lcx + ohw);
+        oy1 = (float)(lcy + ohh);
+      }
+    };
+    float most_w = rotated ? std::max(w, (float)(w * 1.4)) : (float)W - x - 1.0f;
     for (size_t j = 0; j < blocks.size(); j++) {
       if (j == bi) continue;
       const Block &o = blocks[j];
-      float oy0 = (float)(o.y * H) - pad_of(o), oy1 = (float)((o.y + o.h) * H) + pad_of(o);
-      float ox0 = (float)(o.x * W) - pad_of(o);
+      if (rotated && fabs(o.angle - b.angle) > 8.0) continue;
+      float ox0, oy0, ox1, oy1;
+      local_other(o, ox0, oy0, ox1, oy1);
       if (oy1 > y && oy0 < y + h && ox0 >= x + w * 0.5f) most_w = std::min(most_w, ox0 - x - 2.0f);
     }
     most_w = std::max(most_w, w);
-    // the room below it, for a width: down to the next block under it
     auto room_for = [&](float width) {
-      float room = (float)H - y;
+      float room = rotated ? std::max(h, (float)(h * 1.6)) : (float)H - y;
       for (size_t j = 0; j < blocks.size(); j++) {
         if (j == bi) continue;
         const Block &o = blocks[j];
-        float oy = (float)(o.y * H) - pad_of(o), ox0 = (float)(o.x * W), ox1 = (float)((o.x + o.w) * W);
-        if (oy > y + 1.0f && ox1 > x && ox0 < x + width) room = std::min(room, oy - y - 1.0f);
+        if (rotated && fabs(o.angle - b.angle) > 8.0) continue;
+        float ox0, oy0, ox1, oy1;
+        local_other(o, ox0, oy0, ox1, oy1);
+        if (oy0 > y + 1.0f && ox1 > x && ox0 < x + width) room = std::min(room, oy0 - y - 1.0f);
       }
       return std::max(room, h);
     };
@@ -270,14 +312,15 @@ static void tr_run(TrJob *job) {
       ComPtr<ID2D1SolidColorBrush> ground, ink;
       rt->CreateSolidColorBrush(D2D1::ColorF(r, g, bl, 1.0f), &ground);
       rt->CreateSolidColorBrush(lum > 0.55f ? D2D1::ColorF(0.08f, 0.08f, 0.08f, 1.0f) : D2D1::ColorF(0.96f, 0.96f, 0.96f, 1.0f), &ink);
+      if (rotated) rt->SetTransform(D2D1::Matrix3x2F::Rotation((float)b.angle, D2D1::Point2F(piv_x, piv_y)));
       D2D1_RECT_F box = {x, y, x + w, y + h};
-      float rad = std::min(4.0f, size * 0.25f);
-      rt->FillRoundedRectangle(D2D1::RoundedRect(box, rad, rad), ground.Get());
+      float rad_r = std::min(4.0f, size * 0.25f);
+      rt->FillRoundedRectangle(D2D1::RoundedRect(box, rad_r, rad_r), ground.Get());
       rt->PushAxisAlignedClip(box, D2D1_ANTIALIAS_MODE_ALIASED);
       rt->DrawTextLayout(D2D1::Point2F(x + 1.0f, ty), lay.Get(), ink.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
       rt->PopAxisAlignedClip();
+      if (rotated) rt->SetTransform(D2D1::Matrix3x2F::Identity());
     }
-    // the words' places, for selecting them
     const std::wstring &t = b.text;
     size_t i = 0;
     float last_top = -1.0f;
@@ -303,9 +346,27 @@ static void tr_run(TrJob *job) {
         for (UINT32 k = 0; k < got; k++)
           if (hm[k].top == hm[0].top) ww += hm[k].width;
         if (hm[0].top + hm[0].height <= y + h + 1.0f) {
-          char row[160];
-          int n = snprintf(row, sizeof row, "%d\t%d\t%d\t%.5f\t%.5f\t%.5f\t%.5f\t", line_n, (int)bi, sp ? 1 : 0,
-                           hm[0].left / W, hm[0].top / H, ww / W, hm[0].height / H);
+          double nx, ny, nw, nh;
+          if (!rotated) {
+            nx = clamp01(hm[0].left / (double)W);
+            ny = clamp01(hm[0].top / (double)H);
+            nw = clamp01(ww / (double)W);
+            nh = clamp01(hm[0].height / (double)H);
+          } else {
+            double lx = hm[0].left + ww * 0.5 - piv_x;
+            double ly = hm[0].top + hm[0].height * 0.5 - piv_y;
+            double wx = piv_x + lx * ca - ly * sa;
+            double wy = piv_y + lx * sa + ly * ca;
+            nx = clamp01((wx - ww * 0.5) / (double)W);
+            ny = clamp01((wy - hm[0].height * 0.5) / (double)H);
+            nw = clamp01(ww / (double)W);
+            nh = clamp01(hm[0].height / (double)H);
+          }
+          if (nx + nw > 1.0) nw = 1.0 - nx;
+          if (ny + nh > 1.0) nh = 1.0 - ny;
+          char row[192];
+          int n = snprintf(row, sizeof row, "%d\t%d\t%d\t%.5f\t%.5f\t%.5f\t%.5f\t%.2f\t", line_n, (int)bi, sp ? 1 : 0,
+                           nx, ny, nw, nh, rotated ? b.angle : 0.0);
           if (n > 0) words.append(row, (size_t)n);
           words += narrow(t.data() + i, (int)(j - i));
           words.push_back('\n');
@@ -323,7 +384,6 @@ static void tr_run(TrJob *job) {
     return;
   }
 
-  // (a PNG, not raw pixels: what the pin keeps to show, copy and save is a few MB, not 33 for a 4K picture)
   std::vector<uint8_t> out;
   {
     ComPtr<IStream> mem;
@@ -357,9 +417,8 @@ static void tr_run(TrJob *job) {
     tell_failed(job->id, "encode");
     return;
   }
-  // (the words first, then the picture: one channel, read in order)
   char json[128];
-  int n = snprintf(json, sizeof json, "{\"do\":\"tr-words\",\"id\":%d}", job->id);
+  int n = snprintf(json, sizeof json, "{\"do\":\"tr-words\",\"id\":%d,\"fmt\":\"v2\"}", job->id);
   mb_post("ps", json, (size_t)(n > 0 ? n : 0), (const uint8_t *)words.data(), words.size());
   n = snprintf(json, sizeof json, "{\"do\":\"tr-pic\",\"id\":%d,\"ok\":1,\"w\":%u,\"h\":%u}", job->id, W, H);
   mb_post("ps", json, (size_t)(n > 0 ? n : 0), out.data(), out.size());

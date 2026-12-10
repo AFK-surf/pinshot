@@ -1,0 +1,83 @@
+fn tilted_word(
+  line : Int,
+  space : Bool,
+  ux : Double,
+  uy : Double,
+  uw : Double,
+  uh : Double,
+  pw : Double,
+  ph : Double,
+  ang : Double,
+  text : String,
+) -> OcrWord {
+  let (ox, oy) = rotate_pt(ux + uw * 0.5, uy + uh * 0.5, pw * 0.5, ph * 0.5, ang)
+  OcrWord::{
+    line,
+    para: line,
+    space,
+    x: (ox - uw * 0.5) / pw,
+    y: (oy - uh * 0.5) / ph,
+    w: uw / pw,
+    h: uh / ph,
+    angle: ang,
+    text,
+  }
+}
+
+test "tilted ocr: boxes2 parses angle and preserves fields" {
+  let raw = "0\t0\t0.10000\t0.20000\t0.30000\t0.04000\t-12.50\tSILDENAFIL\n" +
+    "0\t1\t0.42000\t0.13000\t0.18000\t0.04000\t-12.50\tORAL\n"
+  let ws = ocr_parse_boxes_v2(raw)
+  assert_eq(ws.length(), 2)
+  assert_true((ws[0].angle - -12.5).abs() < 0.01)
+  assert_eq(ws[0].text, "SILDENAFIL")
+  assert_true(ws[1].space)
+  assert_eq(ws[1].text, "ORAL")
+}
+
+test "tilted ocr: hit testing follows rotated box rather than horizontal AABB" {
+  let pw = 1000.0
+  let ph = 1000.0
+  let ang = -25.0
+  let w = tilted_word(0, false, 300.0, 480.0, 400.0, 32.0, pw, ph, ang, "RotatedHeadline")
+  let ws = [w]
+  let (cx, cy) = (500.0, 496.0)
+  let (on_x, on_y) = rotate_pt(660.0, 496.0, cx, cy, ang)
+  assert_eq(ocr_hit_word(ws, on_x / pw, on_y / ph, pw, ph), 0)
+  assert_eq(ocr_hit_word(ws, 0.66, 0.496, pw, ph), -1)
+}
+
+test "tilted translate: tr_blocks merges aligned tilted lines and splits mismatched angles" {
+  let pw = 1000.0
+  let ph = 1000.0
+  let ang = -15.0
+  let ws = [
+    tilted_word(0, false, 260.0, 360.0, 180.0, 26.0, pw, ph, ang, "Sildenafil"),
+    tilted_word(0, true, 455.0, 360.0, 120.0, 26.0, pw, ph, ang, "Oral"),
+    tilted_word(1, false, 260.0, 396.0, 130.0, 26.0, pw, ph, ang, "Jelly"),
+    tilted_word(1, true, 405.0, 396.0, 110.0, 26.0, pw, ph, ang, "100mg"),
+    OcrWord::{ line: 2, para: 2, space: false, x: 0.26, y: 0.43, w: 0.24, h: 0.026, angle: 0.0, text: "Horizontal" },
+  ]
+  let blocks = tr_blocks(ws, pw, ph)
+  assert_eq(blocks.length(), 2)
+  assert_eq(blocks[0].src, "Sildenafil Oral Jelly 100mg")
+  assert_true((blocks[0].angle - ang).abs() < 0.01)
+  assert_true((blocks[0].w * pw - 315.0).abs() < 2.0)
+  assert_true((blocks[0].h * ph - 62.0).abs() < 2.0)
+  assert_eq(blocks[1].src, "Horizontal")
+  assert_true(blocks[1].angle.abs() < 0.01)
+
+  let spec = tr_spec([TrBlock::{ ..blocks[0], text: "西地那非口服果冻 100mg" }])
+  let cols = trim_ws(spec).split("\t")
+  assert_eq(cols.length(), 8)
+  assert_true((parse_double_or(cols[5], 0.0) - ang).abs() < 0.01)
+}
+
+test "tilted translate: tr_parse_words v2 keeps word angles and ocr_span_path draws rotated polygon" {
+  let raw = "0\t0\t0\t0.25000\t0.35000\t0.20000\t0.04000\t-18.00\t译文\n"
+  let ws = tr_parse_words(raw, has_angle=true)
+  assert_eq(ws.length(), 1)
+  assert_true((ws[0].angle - -18.0).abs() < 0.01)
+  let p = ocr_span_path(ws, 0, 0, 1000.0, 1000.0, 0.1, 0.1, 0.2)
+  assert_true(str_has_prefix(p, "M") && str_has_suffix(p, "Z") && str_contains(p, "L"))
+}
