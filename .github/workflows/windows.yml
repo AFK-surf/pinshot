@@ -26,6 +26,12 @@ on:
       - '.github/workflows/windows.yml'
 permissions:
   contents: read
+# (one run per ref: a newer push to a pull request cancels the older run; master and tags always finish, so master keeps
+# saving warm caches and a release is never cut off. The group is named after this file, not github.workflow, which is
+# the caller's name when release.yml calls it, so the Windows and macOS builds of one tag never share a group.)
+concurrency:
+  group: windows-package-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && !startsWith(github.ref, 'refs/tags/') }}
 jobs:
   package:
     # (Visual Studio 2022's headers and libraries, as the releases made by hand were built with)
@@ -72,7 +78,7 @@ jobs:
 
       - name: Cache pion toolchain
         id: pion-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             pion/out/pionc_release.exe
@@ -80,8 +86,11 @@ jobs:
           key: pion-windows-x86_64-47991b90fcee067447c6a115c15d9e007bdbd326
 
       # (pionc's content-addressed cache: what an unchanged package compiled to is taken from it, not compiled again)
-      - name: Cache pionc objects
-        uses: actions/cache@v4
+      # (restored on every run, pull requests included, from this ref's own cache or master's; saved below on master
+      # alone, so a pull request's snapshot never evicts master's from the repository's cache quota)
+      - name: Restore pionc objects
+        id: pion-cas
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}\pion-cas
           key: pion-cas-windows-47991b90fcee067447c6a115c15d9e007bdbd326-097d2b4a-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
@@ -140,6 +149,14 @@ jobs:
           Select-String -Path pinshot\out\build-Release.log -Pattern '^test result:'
           $exe = Get-Item pinshot\out\Release\pinshot.exe
           "pinshot.exe: $($exe.Length) bytes, sha256 $((Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower())"
+
+      # (after the build and the tests passed, before the timing check; the whole CAS, ssa/ included)
+      - name: Save pionc objects
+        if: github.ref == 'refs/heads/master' && steps.pion-cas.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}\pion-cas
+          key: pion-cas-windows-47991b90fcee067447c6a115c15d9e007bdbd326-097d2b4a-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
 
       - uses: actions/upload-artifact@v4
         with:
