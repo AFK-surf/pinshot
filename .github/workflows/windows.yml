@@ -99,13 +99,15 @@ jobs:
             pion-cas-windows-a20749c6b64ad76055f22342d538af343caa7961-
 
       # (only when the toolchain is not cached: gcc for qbe, the runtime and the seed; Python is left out, see below)
+      # (cache: false: no pull request saves an msys2-pkgs-* cache that would evict master's; the toolchain cache above
+      # already skips this step on every warm run)
       - name: Set up MSYS2 (pionc's bootstrap)
         if: steps.pion-cache.outputs.cache-hit != 'true'
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
           update: false
-          cache: true
+          cache: false
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             gzip
