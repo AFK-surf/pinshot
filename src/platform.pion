@@ -209,6 +209,8 @@ extern "C" fn ps_long_export(req_id : Int) -> Int = "ps_long_export"
 extern "C" fn ps_long_exclude(wid : Int) -> Unit = "ps_long_exclude"
 
 extern "C" fn ps_rec_prepare(x : Int, y : Int, w : Int, h : Int) -> Int = "ps_rec_prepare"
+extern "C" fn ps_rec_set_rect(x : Int, y : Int, w : Int, h : Int) -> Unit = "ps_rec_set_rect"
+extern "C" fn ps_rec_set_aspect(rw : Int, rh : Int) -> Unit = "ps_rec_set_aspect"
 extern "C" fn c_ps_rec_rect() -> Ptr = "ps_rec_rect"
 extern "C" fn ps_rec_start(fps : Int, cursor : Int, audio : Int) -> Int = "ps_rec_start"
 extern "C" fn ps_rec_pause(on : Int) -> Unit = "ps_rec_pause"

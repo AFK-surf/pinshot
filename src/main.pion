@@ -53,6 +53,8 @@ pub fn main(_world : World) -> Int {
       rec_window
     } else if what == "rec_fps" {
       rec_fps_window
+    } else if what == "rec_size" {
+      rec_size_window
     } else if str_has_prefix(what, "bar:") {
       ocr_bar_window(str_slice_bytes(what, 4, what.length()))
     } else {
@@ -89,6 +91,10 @@ pub fn main(_world : World) -> Int {
     if wid == rec_fps_wid.v {
       rec_fps_wid.v = 0
       rec_fps_open.set(false)
+    }
+    if wid == rec_size_wid.v {
+      rec_size_wid.v = 0
+      rec_aspect_open.set(false)
     }
     pin_gone(wid)
     for k in pins.keys() {
@@ -236,6 +242,8 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
           rec_cancel()
         } else if wid == rec_fps_wid.v {
           rec_fps_open.set(false)
+        } else if wid == rec_size_wid.v {
+          rec_aspect_open.set(false)
         } else {
           close_pin(wid)
         }

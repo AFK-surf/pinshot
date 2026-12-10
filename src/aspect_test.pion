@@ -86,3 +86,83 @@ test "prop: aspect_size_rect stays in bounds and keeps ratio for all 8 handles" 
     }
   }
 }
+
+test "prop: aspect_fit_rect even recording mode keeps even >= 64px in monitor bounds" {
+  let rng = rng(904)
+  for _ in 0..<600 {
+    let mw = rng.int(400, 3840) & -2
+    let mh = rng.int(300, 2160) & -2
+    let x = rng.int(0, mw - 64)
+    let y = rng.int(0, mh - 64)
+    let w = rng.int(20, mw - x)
+    let h = rng.int(20, mh - y)
+    let idx = rng.int(1, aspect_presets.length() - 1)
+    let (rw, rh) = aspect_dims(idx)
+    let out = aspect_fit_rect(Rect::{ x, y, w, h }, rw, rh, mw, mh, min_side=64, even=true)
+    assert_true(out.x >= 0 && out.y >= 0 && out.right() <= mw && out.bottom() <= mh)
+    assert_true(out.w >= 64 && out.h >= 64)
+    assert_eq(out.w & 1, 0)
+    assert_eq(out.h & 1, 0)
+    assert_true(ratio_close(out.w, out.h, rw, rh))
+  }
+}
+
+test "aspect: rec_size_window animates expand/collapse smoothly and passes shadow_clip" {
+  rec_wid.v = 0
+  rec_size_wid.v = 0
+  rec_phase.set(0)
+  aspect_idx.set(0)
+  rec_aspect_open.set(false)
+  rec_part.v = Rect::{ x: 200, y: 200, w: 1280, h: 720 }
+  rec_part_sig.set(rec_part.v)
+  let h = 24.0 + rec_size_pad_t + rec_size_pad_b
+  let t = ui::Tester::tree(rec_size_window, w=480.0, h=h)
+  let w = rec_size_max_width() + rec_size_pad_l + rec_size_pad_r
+  t.resize(w, h)
+  t.frame(ms=16.0)
+  t.assert_shadow_clip(sigma=3.0, label="rec_size_window-collapsed")
+  if !(aspect_expanded_width() > aspect_collapsed_width(0) + 100.0) {
+    panic("expected expanded width > collapsed + 100, got \{aspect_expanded_width()} vs \{aspect_collapsed_width(0)}")
+  }
+  match t.find(aspect_label(0)) {
+    Some(pt) => t.tap(pt.0, pt.1)
+    None => panic("rec_size_window missing aspect button")
+  }
+  t.frame(ms=16.0)
+  if !rec_aspect_open.untracked() {
+    panic("tapping aspect button in rec_size_window did not open rec_aspect_open")
+  }
+  t.frame(ms=60.0)
+  t.assert_shadow_clip(sigma=3.0, label="rec_size_window-mid-expand")
+  t.frame(ms=240.0)
+  t.assert_shadow_clip(sigma=3.0, label="rec_size_window-expanded")
+  if t.query(view::Role::Radio, label="16:9").is_none() {
+    panic("16:9 radio chip missing after expand animation")
+  }
+  rec_aspect_open.set(false)
+  t.frame(ms=60.0)
+  t.frame(ms=200.0)
+  if t.query(view::Role::Combobox, label=tr("画面比例")).is_none() {
+    panic("aspect combobox missing after collapse animation")
+  }
+  t.dispose()
+}
+
+test "aspect: rec_active closes rec_aspect_open when focus leaves recording windows" {
+  let saved = (rec_wid.v, rec_size_wid.v, rec_aspect_open.untracked())
+  rec_wid.v = 11
+  rec_size_wid.v = 12
+  rec_aspect_open.set(true)
+  rec_active(12, false, 11)
+  assert_true(rec_aspect_open.untracked())
+  rec_active(12, false, 99)
+  assert_false(rec_aspect_open.untracked())
+  rec_aspect_open.set(true)
+  rec_active(11, false, 12)
+  assert_true(rec_aspect_open.untracked())
+  rec_active(11, false, 99)
+  assert_false(rec_aspect_open.untracked())
+  rec_wid.v = saved.0
+  rec_size_wid.v = saved.1
+  rec_aspect_open.set(saved.2)
+}

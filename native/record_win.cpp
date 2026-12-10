@@ -230,6 +230,7 @@ static struct {
   int drag_hx, drag_hy;
   int drag_sx, drag_sy;
   int drag_rx, drag_ry, drag_rw, drag_rh;
+  int aspect_w, aspect_h;
 
   HANDLE rec_thread;
   HANDLE exp_thread;
@@ -396,6 +397,81 @@ static void rec_post_rect(void) {
   if (n > 0) mb_post("ps", buf, (size_t)n, NULL, 0);
 }
 
+static bool rec_resize_aspect(int hx, int hy, int rx, int ry, int rw, int rh, int dx, int dy, int arw, int arh,
+                              int ml, int mt, int mr, int mb, int min_sz, int &nx, int &ny, int &nw, int &nh) {
+  double rwf = (double)arw, rhf = (double)arh;
+  auto snap_even = [min_sz](double v, int hi) -> int {
+    int raw = (int)llround(v);
+    int ev = (raw + 1) & ~1;
+    if (ev > hi) ev = hi & ~1;
+    if (ev < min_sz) ev = min_sz;
+    return ev;
+  };
+  if (hx != 0 && hy != 0) {
+    int ax = hx < 0 ? (rx + rw) : rx;
+    int ay = hy < 0 ? (ry + rh) : ry;
+    int px = hx < 0 ? (rx + dx) : (rx + rw + dx);
+    int py = hy < 0 ? (ry + dy) : (ry + rh + dy);
+    int sx = hx > 0 ? (px - ax) : (ax - px);
+    int sy = hy > 0 ? (py - ay) : (ay - py);
+    int max_w = (hx > 0 ? (mr - ax) : (ax - ml)) & ~1;
+    int max_h = (hy > 0 ? (mb - ay) : (ay - mt)) & ~1;
+    if (max_w < min_sz || max_h < min_sz) return false;
+    double max_t = std::min((double)max_w / rwf, (double)max_h / rhf);
+    double min_t = std::max((double)min_sz / rwf, (double)min_sz / rhf);
+    if (min_t > max_t) return false;
+    double want_t = std::max(std::max(0.0, (double)sx) / rwf, std::max(0.0, (double)sy) / rhf);
+    double t = std::max(min_t, std::min(max_t, want_t));
+    nw = snap_even(t * rwf, max_w);
+    nh = snap_even((double)nw * rhf / rwf, max_h);
+    if (nh == max_h) nw = snap_even((double)nh * rwf / rhf, max_w);
+    nx = hx < 0 ? (ax - nw) : ax;
+    ny = hy < 0 ? (ay - nh) : ay;
+    return nw >= min_sz && nh >= min_sz && nx >= ml && ny >= mt && nx + nw <= mr && ny + nh <= mb;
+  }
+  if (hx != 0) {
+    int ax = hx < 0 ? (rx + rw) : rx;
+    double cy = (double)ry + (double)rh * 0.5;
+    int px = hx < 0 ? (rx + dx) : (rx + rw + dx);
+    int sx = hx > 0 ? (px - ax) : (ax - px);
+    int max_w_edge = (hx > 0 ? (mr - ax) : (ax - ml)) & ~1;
+    int max_h_all = (mb - mt) & ~1;
+    double max_w = std::min((double)max_w_edge, (double)max_h_all * rwf / rhf);
+    double min_w = std::max((double)min_sz, (double)min_sz * rwf / rhf);
+    if (max_w < min_w) return false;
+    double wf = std::max(min_w, std::min(max_w, (double)sx));
+    nw = snap_even(wf, max_w_edge);
+    nh = snap_even((double)nw * rhf / rwf, max_h_all);
+    if (nh == max_h_all) nw = snap_even((double)nh * rwf / rhf, max_w_edge);
+    nx = hx < 0 ? (ax - nw) : ax;
+    ny = (int)llround(cy - (double)nh * 0.5);
+    if (ny < mt) ny = mt;
+    if (ny + nh > mb) ny = mb - nh;
+    return nw >= min_sz && nh >= min_sz && nx >= ml && ny >= mt && nx + nw <= mr && ny + nh <= mb;
+  }
+  if (hy != 0) {
+    int ay = hy < 0 ? (ry + rh) : ry;
+    double cx = (double)rx + (double)rw * 0.5;
+    int py = hy < 0 ? (ry + dy) : (ry + rh + dy);
+    int sy = hy > 0 ? (py - ay) : (ay - py);
+    int max_h_edge = (hy > 0 ? (mb - ay) : (ay - mt)) & ~1;
+    int max_w_all = (mr - ml) & ~1;
+    double max_h = std::min((double)max_h_edge, (double)max_w_all * rhf / rwf);
+    double min_h = std::max((double)min_sz, (double)min_sz * rhf / rwf);
+    if (max_h < min_h) return false;
+    double hf = std::max(min_h, std::min(max_h, (double)sy));
+    nh = snap_even(hf, max_h_edge);
+    nw = snap_even((double)nh * rwf / rhf, max_w_all);
+    if (nw == max_w_all) nh = snap_even((double)nw * rhf / rwf, max_h_edge);
+    ny = hy < 0 ? (ay - nh) : ay;
+    nx = (int)llround(cx - (double)nw * 0.5);
+    if (nx < ml) nx = ml;
+    if (nx + nw > mr) nx = mr - nw;
+    return nw >= min_sz && nh >= min_sz && nx >= ml && ny >= mt && nx + nw <= mr && ny + nh <= mb;
+  }
+  return false;
+}
+
 static LRESULT CALLBACK rec_frame_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == WM_NCHITTEST) {
     if (!R.frame_interactive) return HTTRANSPARENT;
@@ -440,29 +516,42 @@ static LRESULT CALLBACK rec_frame_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       int dy = pt.y - R.drag_sy;
       int min_sz = 64;
       int ml = R.mx, mt = R.my, mr = R.mx + R.mw, mb = R.my + R.mh;
-      int x0 = R.drag_rx, y0 = R.drag_ry;
-      int x1 = R.drag_rx + R.drag_rw, y1 = R.drag_ry + R.drag_rh;
-      if (R.drag_hx < 0) {
-        x0 = std::max(ml, std::min(x1 - min_sz, x0 + dx));
-      } else if (R.drag_hx > 0) {
-        x1 = std::min(mr, std::max(x0 + min_sz, x1 + dx));
+      int arw = R.aspect_w, arh = R.aspect_h;
+      if ((arw <= 0 || arh <= 0) && (GetKeyState(VK_SHIFT) & 0x8000) != 0 && R.drag_rw > 0 && R.drag_rh > 0) {
+        arw = R.drag_rw;
+        arh = R.drag_rh;
       }
-      if (R.drag_hy < 0) {
-        y0 = std::max(mt, std::min(y1 - min_sz, y0 + dy));
-      } else if (R.drag_hy > 0) {
-        y1 = std::min(mb, std::max(y0 + min_sz, y1 + dy));
+      int nx = R.x, ny = R.y, nw = R.w, nh = R.h;
+      bool ok = false;
+      if (arw > 0 && arh > 0) {
+        ok = rec_resize_aspect(R.drag_hx, R.drag_hy, R.drag_rx, R.drag_ry, R.drag_rw, R.drag_rh, dx, dy, arw, arh,
+                               ml, mt, mr, mb, min_sz, nx, ny, nw, nh);
+      } else {
+        int x0 = R.drag_rx, y0 = R.drag_ry;
+        int x1 = R.drag_rx + R.drag_rw, y1 = R.drag_ry + R.drag_rh;
+        if (R.drag_hx < 0) {
+          x0 = std::max(ml, std::min(x1 - min_sz, x0 + dx));
+        } else if (R.drag_hx > 0) {
+          x1 = std::min(mr, std::max(x0 + min_sz, x1 + dx));
+        }
+        if (R.drag_hy < 0) {
+          y0 = std::max(mt, std::min(y1 - min_sz, y0 + dy));
+        } else if (R.drag_hy > 0) {
+          y1 = std::min(mb, std::max(y0 + min_sz, y1 + dy));
+        }
+        nw = (x1 - x0) & ~1;
+        nh = (y1 - y0) & ~1;
+        if (nw < min_sz) nw = min_sz;
+        if (nh < min_sz) nh = min_sz;
+        nx = R.drag_hx < 0 ? (x1 - nw) : x0;
+        ny = R.drag_hy < 0 ? (y1 - nh) : y0;
+        if (nx < ml) nx = ml;
+        if (ny < mt) ny = mt;
+        if (nx + nw > mr) nw = (mr - nx) & ~1;
+        if (ny + nh > mb) nh = (mb - ny) & ~1;
+        ok = nw >= min_sz && nh >= min_sz;
       }
-      int nw = (x1 - x0) & ~1;
-      int nh = (y1 - y0) & ~1;
-      if (nw < min_sz) nw = min_sz;
-      if (nh < min_sz) nh = min_sz;
-      int nx = R.drag_hx < 0 ? (x1 - nw) : x0;
-      int ny = R.drag_hy < 0 ? (y1 - nh) : y0;
-      if (nx < ml) nx = ml;
-      if (ny < mt) ny = mt;
-      if (nx + nw > mr) nw = (mr - nx) & ~1;
-      if (ny + nh > mb) nh = (mb - ny) & ~1;
-      if (nw >= min_sz && nh >= min_sz && (nx != R.x || ny != R.y || nw != R.w || nh != R.h)) {
+      if (ok && (nx != R.x || ny != R.y || nw != R.w || nh != R.h)) {
         R.x = nx;
         R.y = ny;
         R.w = nw;
@@ -3743,6 +3832,8 @@ int32_t ps_rec_prepare(int32_t x, int32_t y, int32_t w, int32_t h) {
   R.y = y;
   R.w = w;
   R.h = h;
+  R.aspect_w = 0;
+  R.aspect_h = 0;
   R.mon = mon;
   R.mx = mi.rcMonitor.left;
   R.my = mi.rcMonitor.top;
@@ -3758,6 +3849,40 @@ moonbit_bytes_t ps_rec_rect(void) {
   char s[64];
   int n = snprintf(s, sizeof s, "%d,%d,%d,%d", R.x, R.y, R.w, R.h);
   return rec_bytes_of(s, (size_t)n);
+}
+
+void ps_rec_set_aspect(int32_t rw, int32_t rh) {
+  if (rw > 0 && rh > 0) {
+    R.aspect_w = rw;
+    R.aspect_h = rh;
+  } else {
+    R.aspect_w = 0;
+    R.aspect_h = 0;
+  }
+}
+
+void ps_rec_set_rect(int32_t x, int32_t y, int32_t w, int32_t h) {
+  if (!R.prepared || InterlockedCompareExchange(&R.running, 0, 0) != 0) return;
+  int ml = R.mx, mt = R.my, mr = R.mx + R.mw, mb = R.my + R.mh;
+  if (x < ml) {
+    w -= ml - x;
+    x = ml;
+  }
+  if (y < mt) {
+    h -= mt - y;
+    y = mt;
+  }
+  if (x + w > mr) w = mr - x;
+  if (y + h > mb) h = mb - y;
+  w &= ~1;
+  h &= ~1;
+  if (w < 16 || h < 16) return;
+  R.x = x;
+  R.y = y;
+  R.w = w;
+  R.h = h;
+  if (R.frame) ps_update_region_frame(R.frame, R.x, R.y, R.w, R.h, R.frame_color, R.frame_dashed, R.frame_interactive);
+  rec_draw_open(R.x, R.y, R.w, R.h);
 }
 
 int32_t ps_rec_start(int32_t fps, int32_t cursor, int32_t audio) {
@@ -4097,6 +4222,8 @@ void ps_rec_end(void) {
   R.rec_thread = NULL;
   R.exp_thread = NULL;
   R.prepared = 0;
+  R.aspect_w = 0;
+  R.aspect_h = 0;
   if (!e->rec_thread && !e->exp_thread && !e->trim_thread) {
     if (!e->master_path.empty()) DeleteFileW(e->master_path.c_str());
     delete e;
