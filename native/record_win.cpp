@@ -227,6 +227,7 @@ static struct {
   COLORREF frame_color;
   int frame_dashed;
   int frame_interactive;
+  int drag_mode;
   int drag_hx, drag_hy;
   int drag_sx, drag_sy;
   int drag_rx, drag_ry, drag_rw, drag_rh;
@@ -359,13 +360,17 @@ static void rec_exclude_hwnd(HWND h) {
 static int rec_frame_hit(HWND h, int sx, int sy, int *out_hx, int *out_hy) {
   UINT dpi = GetDpiForWindow(h);
   if (dpi < 96) dpi = 96;
-  int reach = (int)roundf(10.0f * (float)dpi / 96.0f);
-  int corner = (int)roundf(18.0f * (float)dpi / 96.0f);
-  if (reach < 8) reach = 8;
-  if (corner < 16) corner = 16;
+  int reach = (int)roundf(11.0f * (float)dpi / 96.0f);
+  int corner = (int)roundf(20.0f * (float)dpi / 96.0f);
+  if (reach < 9) reach = 9;
+  if (corner < 18) corner = 18;
   int x0 = R.x, y0 = R.y, x1 = R.x + R.w, y1 = R.y + R.h;
   if (sx < x0 - reach || sx > x1 + reach || sy < y0 - reach || sy > y1 + reach) return 0;
-  if (sx > x0 + reach && sx < x1 - reach && sy > y0 + reach && sy < y1 - reach) return 0;
+  if (sx > x0 + reach && sx < x1 - reach && sy > y0 + reach && sy < y1 - reach) {
+    *out_hx = 0;
+    *out_hy = 0;
+    return 2;
+  }
   int hx = 0, hy = 0;
   if (abs(sx - x0) <= reach) hx = -1;
   else if (abs(sx - x1) <= reach) hx = 1;
@@ -384,7 +389,8 @@ static int rec_frame_hit(HWND h, int sx, int sy, int *out_hx, int *out_hy) {
   return 1;
 }
 
-static LPCTSTR rec_frame_cursor_for(int hx, int hy) {
+static LPCTSTR rec_frame_cursor_for(int mode, int hx, int hy) {
+  if (mode == 2) return IDC_SIZEALL;
   if (hx == 0 && hy != 0) return IDC_SIZENS;
   if (hy == 0 && hx != 0) return IDC_SIZEWE;
   if ((hx < 0 && hy < 0) || (hx > 0 && hy > 0)) return IDC_SIZENWSE;
@@ -480,13 +486,13 @@ static LRESULT CALLBACK rec_frame_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return rec_frame_hit(h, sx, sy, &hx, &hy) ? HTCLIENT : HTTRANSPARENT;
   }
   if (msg == WM_SETCURSOR && R.frame_interactive && LOWORD(lp) == HTCLIENT) {
-    int hx = R.drag_hx, hy = R.drag_hy;
-    if (hx == 0 && hy == 0) {
+    int mode = R.drag_mode, hx = R.drag_hx, hy = R.drag_hy;
+    if (mode == 0) {
       POINT pt;
-      if (GetCursorPos(&pt)) rec_frame_hit(h, pt.x, pt.y, &hx, &hy);
+      if (GetCursorPos(&pt)) mode = rec_frame_hit(h, pt.x, pt.y, &hx, &hy);
     }
-    if (hx != 0 || hy != 0) {
-      SetCursor(LoadCursor(NULL, rec_frame_cursor_for(hx, hy)));
+    if (mode != 0) {
+      SetCursor(LoadCursor(NULL, rec_frame_cursor_for(mode, hx, hy)));
       return TRUE;
     }
   }
@@ -494,7 +500,9 @@ static LRESULT CALLBACK rec_frame_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     POINT pt;
     if (GetCursorPos(&pt)) {
       int hx = 0, hy = 0;
-      if (rec_frame_hit(h, pt.x, pt.y, &hx, &hy)) {
+      int mode = rec_frame_hit(h, pt.x, pt.y, &hx, &hy);
+      if (mode != 0) {
+        R.drag_mode = mode;
         R.drag_hx = hx;
         R.drag_hy = hy;
         R.drag_sx = pt.x;
@@ -504,18 +512,29 @@ static LRESULT CALLBACK rec_frame_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         R.drag_rw = R.w;
         R.drag_rh = R.h;
         SetCapture(h);
-        SetCursor(LoadCursor(NULL, rec_frame_cursor_for(hx, hy)));
+        SetCursor(LoadCursor(NULL, rec_frame_cursor_for(mode, hx, hy)));
         return 0;
       }
     }
   }
-  if (msg == WM_MOUSEMOVE && (R.drag_hx != 0 || R.drag_hy != 0)) {
+  if (msg == WM_MOUSEMOVE && R.drag_mode != 0) {
     POINT pt;
     if (GetCursorPos(&pt)) {
       int dx = pt.x - R.drag_sx;
       int dy = pt.y - R.drag_sy;
       int min_sz = 64;
       int ml = R.mx, mt = R.my, mr = R.mx + R.mw, mb = R.my + R.mh;
+      if (R.drag_mode == 2) {
+        int nx = std::max(ml, std::min(mr - R.drag_rw, R.drag_rx + dx));
+        int ny = std::max(mt, std::min(mb - R.drag_rh, R.drag_ry + dy));
+        if (nx != R.x || ny != R.y) {
+          R.x = nx;
+          R.y = ny;
+          ps_update_region_frame(h, R.x, R.y, R.w, R.h, R.frame_color, 0, 1);
+          rec_post_rect();
+        }
+        return 0;
+      }
       int arw = R.aspect_w, arh = R.aspect_h;
       if ((arw <= 0 || arh <= 0) && (GetKeyState(VK_SHIFT) & 0x8000) != 0 && R.drag_rw > 0 && R.drag_rh > 0) {
         arw = R.drag_rw;
@@ -562,7 +581,8 @@ static LRESULT CALLBACK rec_frame_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     return 0;
   }
-  if ((msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED) && (R.drag_hx != 0 || R.drag_hy != 0)) {
+  if ((msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED) && R.drag_mode != 0) {
+    R.drag_mode = 0;
     R.drag_hx = 0;
     R.drag_hy = 0;
     if (msg == WM_LBUTTONUP && GetCapture() == h) ReleaseCapture();
@@ -591,6 +611,7 @@ static void rec_frame_show(COLORREF color, int dashed, int interactive) {
   R.frame_dashed = dashed;
   R.frame_interactive = interactive ? 1 : 0;
   if (!interactive) {
+    R.drag_mode = 0;
     R.drag_hx = 0;
     R.drag_hy = 0;
   }
@@ -598,6 +619,8 @@ static void rec_frame_show(COLORREF color, int dashed, int interactive) {
   if (!R.frame) {
     R.frame = CreateWindowExW(ex, L"PinShot.RecFrame", L"", WS_POPUP, R.x, R.y, 16, 16, NULL, NULL, GetModuleHandleW(NULL), NULL);
     if (!R.frame) return;
+    BOOL no_trans = TRUE;
+    DwmSetWindowAttribute(R.frame, DWMWA_TRANSITIONS_FORCEDISABLED, &no_trans, sizeof no_trans);
     rec_exclude_hwnd(R.frame);
   } else {
     DWORD cur = (DWORD)GetWindowLongW(R.frame, GWL_EXSTYLE);
@@ -612,6 +635,9 @@ static void rec_frame_show(COLORREF color, int dashed, int interactive) {
 
 static void rec_frame_hide(void) {
   if (R.frame) {
+    BOOL on = TRUE;
+    DwmSetWindowAttribute(R.frame, DWMWA_CLOAK, &on, sizeof on);
+    ShowWindow(R.frame, SW_HIDE);
     DestroyWindow(R.frame);
     R.frame = NULL;
   }

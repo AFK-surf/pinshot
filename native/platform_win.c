@@ -1800,7 +1800,17 @@ void ps_move_window(int32_t wid) {
 
 void ps_let_close(int32_t wid) {
   HWND h = own_window(wid);
-  if (h) SetPropW(h, L"PinShot.Closing", (HANDLE)1);
+  if (!h) return;
+  SetPropW(h, L"PinShot.Closing", (HANDLE)1);
+  KillTimer(h, 0x5054);
+  RemovePropW(h, L"PinShot.HitInset");
+  LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+  if (ex & WS_EX_LAYERED) {
+    SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
+  }
+  BOOL on = TRUE;
+  DwmSetWindowAttribute(h, DWMWA_CLOAK, &on, sizeof on);
+  ShowWindow(h, SW_HIDE);
 }
 
 void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b) {
@@ -2613,7 +2623,7 @@ void ps_update_region_frame(HWND hwnd, int rx, int ry, int rw, int rh, COLORREF 
   UINT dpi = GetDpiForWindow(hwnd);
   if (dpi < 96) dpi = 96;
   float s = (float)dpi / 96.0f;
-  int pad = (int)roundf(10.0f * s);
+  int pad = (int)roundf((handles ? 12.0f : 10.0f) * s);
   if (pad < 8) pad = 8;
 
   RECT rc = {rx, ry, rx + rw, ry + rh};
@@ -2686,7 +2696,7 @@ void ps_update_region_frame(HWND hwnd, int rx, int ry, int rw, int rh, COLORREF 
   float inv2s2 = 1.0f / (2.0f * sigma * sigma);
   float half_w = handles ? (0.95f * s) : (1.1f * s);
   float brk_hw = 1.65f * s;
-  float hit_reach = 7.0f * s;
+  float hit_reach = 10.0f * s;
   float dash_per = 13.0f * s;
   float dash_len = 7.0f * s;
 
@@ -2706,6 +2716,9 @@ void ps_update_region_frame(HWND hwnd, int rx, int ry, int rw, int rh, COLORREF 
     uint32_t *row = pix + (size_t)py * (size_t)fw;
     for (int px = 0; px < fw; px++) {
       if (in_y && px == band_l && band_r > band_l) {
+        if (handles) {
+          for (int k = band_l; k < band_r; k++) row[k] = 0x01000000u;
+        }
         px = band_r - 1;
         continue;
       }
@@ -2833,8 +2846,7 @@ void ps_update_region_frame(HWND hwnd, int rx, int ry, int rw, int rh, COLORREF 
         if (g8 > a8) g8 = a8;
         if (b8 > a8) b8 = a8;
         row[px] = (a8 << 24) | (r8 << 16) | (g8 << 8) | b8;
-      } else if (handles && (d <= hit_reach || d_brk <= hit_reach || d_pill <= hit_reach)) {
-        // Invisible alpha=1 hit ring along the border so hover/resize grabs effortlessly while interior stays click-through.
+      } else if (handles && (sd <= hit_reach || d_brk <= hit_reach || d_pill <= hit_reach)) {
         row[px] = 0x01000000u;
       }
     }
