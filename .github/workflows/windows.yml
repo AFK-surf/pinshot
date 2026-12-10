@@ -56,7 +56,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: AFK-surf/invar
-          ref: 097d2b4a398ae1f461b9740c1906f045863aee35
+          ref: 9319949cb878b36bc244d0f8ddd24e6cf6d9bb7d
           path: invar
           persist-credentials: false
 
@@ -64,7 +64,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: AFK-surf/pion-packages
-          ref: 16b604ef1d8017081f3fe6d4529adf5cb242f194
+          ref: 5f1d4bd279bb2135acd2601ddbe0350d62f8234a
           path: pion-packages
           persist-credentials: false
 
@@ -72,7 +72,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: AFK-surf/pion
-          ref: 47991b90fcee067447c6a115c15d9e007bdbd326
+          ref: a20749c6b64ad76055f22342d538af343caa7961
           path: pion
           persist-credentials: false
 
@@ -83,7 +83,7 @@ jobs:
           path: |
             pion/out/pionc_release.exe
             pion/out/qbe.exe
-          key: pion-windows-x86_64-47991b90fcee067447c6a115c15d9e007bdbd326
+          key: pion-windows-x86_64-a20749c6b64ad76055f22342d538af343caa7961
 
       # (pionc's content-addressed cache: what an unchanged package compiled to is taken from it, not compiled again)
       # (restored on every run, pull requests included, from this ref's own cache or master's; saved below on master
@@ -93,10 +93,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}\pion-cas
-          key: pion-cas-windows-47991b90fcee067447c6a115c15d9e007bdbd326-097d2b4a-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
+          key: pion-cas-windows-a20749c6b64ad76055f22342d538af343caa7961-9319949c-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
           restore-keys: |
-            pion-cas-windows-47991b90fcee067447c6a115c15d9e007bdbd326-097d2b4a-
-            pion-cas-windows-47991b90fcee067447c6a115c15d9e007bdbd326-
+            pion-cas-windows-a20749c6b64ad76055f22342d538af343caa7961-9319949c-
+            pion-cas-windows-a20749c6b64ad76055f22342d538af343caa7961-
 
       # (only when the toolchain is not cached: gcc for qbe, the runtime and the seed; Python is left out, see below)
       - name: Set up MSYS2 (pionc's bootstrap)
@@ -130,7 +130,7 @@ jobs:
           path: |
             pion/out/pionc_release.exe
             pion/out/qbe.exe
-          key: pion-windows-x86_64-47991b90fcee067447c6a115c15d9e007bdbd326
+          key: pion-windows-x86_64-a20749c6b64ad76055f22342d538af343caa7961
 
       # (WebView2's header and static loader, which Invar's Windows host is built with)
       - name: Fetch the WebView2 SDK
@@ -156,7 +156,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}\pion-cas
-          key: pion-cas-windows-47991b90fcee067447c6a115c15d9e007bdbd326-097d2b4a-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
+          key: pion-cas-windows-a20749c6b64ad76055f22342d538af343caa7961-9319949c-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
 
       - uses: actions/upload-artifact@v4
         with:
