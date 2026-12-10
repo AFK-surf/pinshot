@@ -764,6 +764,42 @@ fn capture_record_picked() -> Unit {
   }
 }
 
+fn capture_record_hint(stage : view::View) -> Unit {
+  let _ = stage.box(fn(o) {
+    let _ = o
+    .over(view::Live::Is(true))
+    .presses(view::Live::Is(false))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .padding(view::Live::Is((0.0, 28.0, 0.0, 0.0)))
+    .laid_nowhere(view::Live::By(fn() { !capture_recording.get() || sel.get().is_some() }))
+    let _ = o.box(fn(pill) {
+      enter_reveal(pill)
+      let _ = pill
+      .height(view::Live::Is(Some(34.0)))
+      .padding(view::Live::Is((14.0, 0.0, 14.0, 0.0)))
+      .gap(view::Live::Is(8.0))
+      .row(view::Live::Is(true))
+      .radius(view::Live::Is(17.0))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .ground(view::Live::Is(0x18191DF0L))
+      .edge(view::Live::Is((1.0, 0xFFFFFF2EL)))
+      .shadow(view::Live::Is((18.0, 4.0, 0x00000073L)))
+      let _ = pill.box(fn(g) {
+        let _ = g
+        .width(view::Live::Is(Some(18.0)))
+        .height(view::Live::Is(Some(18.0)))
+        .picture(view::Live::Is(Some(glyph("record"))))
+        .tint(view::Live::Is(0xFF6B6BFFL))
+      })
+      let _ = pill.box(fn(t) {
+        let _ = t
+        .words(view::Live::By(fn() { tr("选择要录屏的区域") }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 17.0, wrap: false })
+        .ink(view::Live::Is(0xEDEEF0FFL))
+      })
+    })
+  })
+}
+
 fn rec_out() -> Unit {
   if !rec_here() || exporting.v != "" || long_wid.v != 0 || rec_wid.v != 0 {
     return

@@ -1,4 +1,3 @@
-import "motion"
 import "pixels"
 import "signals"
 import "view"
@@ -194,67 +193,6 @@ fn aspect_chip(parent : view::View, idx : Int, height : Double) -> Unit {
   })
 }
 
-fn aspect_top_shown() -> Bool {
-  capturing.get() &&
-  sel.get().is_none() &&
-  !capture_translating.get() &&
-  (match hand.get() {
-    Free => true
-    _ => false
-  })
-}
-
-fn aspect_top_bar(stage : view::View) -> Unit {
-  let _ = stage.box(fn(o) {
-    let _ = o
-    .over(view::Live::Is(true))
-    .lines_up(view::Live::Is(Some(view::Along::Middle)))
-    .padding(view::Live::By(fn() { (0.0, work_pt().1 + 20.0, 0.0, 0.0) }))
-    .laid_nowhere(view::Live::By(fn() { !aspect_top_shown() }))
-    let _ = o.box(fn(pill) {
-      enter_reveal(pill)
-      let _ = pill
-      .height(view::Live::Is(Some(34.0)))
-      .padding(view::Live::Is((6.0, 0.0, 6.0, 0.0)))
-      .gap(view::Live::Is(2.0))
-      .row(view::Live::Is(true))
-      .radius(view::Live::Is(17.0))
-      .lines_up(view::Live::Is(Some(view::Along::Middle)))
-      .ground(view::Live::Is(0x18191DF0L))
-      .edge(view::Live::Is((1.0, 0xFFFFFF2EL)))
-      .shadow(view::Live::Is((18.0, 4.0, 0x00000073L)))
-      .presses(view::Live::Is(true))
-      .cursor(view::Live::Is(Some(view::Cursor::Arrow)))
-      let _ = pill.box(fn(rec_lbl) {
-        let _ = rec_lbl
-        .row(view::Live::Is(true))
-        .gap(view::Live::Is(7.0))
-        .padding(view::Live::Is((6.0, 0.0, 6.0, 0.0)))
-        .lines_up(view::Live::Is(Some(view::Along::Middle)))
-        .laid_nowhere(view::Live::By(fn() { !capture_recording.get() }))
-        let _ = rec_lbl.box(fn(g) {
-          let _ = g
-          .width(view::Live::Is(Some(16.0)))
-          .height(view::Live::Is(Some(16.0)))
-          .picture(view::Live::Is(Some(glyph("record"))))
-          .tint(view::Live::Is(0xFF6B6BFFL))
-        })
-        let _ = rec_lbl.box(fn(t) {
-          let _ = t
-          .words(view::Live::By(fn() { tr("选择要录屏的区域") }), look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 500, line: 16.0, wrap: false })
-          .ink(view::Live::Is(0xEDEEF0FFL))
-        })
-        let _ = rec_lbl.box(fn(sep) {
-          let _ = sep.width(view::Live::Is(Some(1.0))).height(view::Live::Is(Some(14.0))).ground(view::Live::Is(0xFFFFFF26L))
-        })
-      })
-      for i in 0..<aspect_presets.length() {
-        aspect_chip(pill, i, 24.0)
-      }
-    })
-  })
-}
-
 fn aspect_badge_controls(badge : view::View) -> Unit {
   let chev : pixels::Vector = { w: 9.0, h: 9.0, layers: [stroke_layer("M2 3.2l2.5 2.5 2.5-2.5", 0xFFFFFFFFL, 1.35)] }
   let active = fn() {
@@ -269,7 +207,7 @@ fn aspect_badge_controls(badge : view::View) -> Unit {
   let _ = badge.box(fn(wrap) {
     let _ = wrap
     .row(view::Live::Is(true))
-    .gap(view::Live::Is(3.0))
+    .gap(view::Live::Is(4.0))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .laid_nowhere(view::Live::By(fn() { !active() }))
     let _ = wrap.box(fn(sep) {
@@ -284,7 +222,7 @@ fn aspect_badge_controls(badge : view::View) -> Unit {
       .row(view::Live::Is(true))
       .gap(view::Live::Is(3.0))
       .height(view::Live::Is(Some(18.0)))
-      .padding(view::Live::Is((5.0, 0.0, 4.0, 0.0)))
+      .padding(view::Live::Is((4.0, 0.0, 4.0, 0.0)))
       .radius(view::Live::Is(5.0))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .presses(view::Live::Is(true))
