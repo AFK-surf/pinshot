@@ -275,6 +275,8 @@ fn make_en_words() -> Map[String, String] {
   m["选择要翻译的区域"] = "Pick the area to translate"
   m["和「截图翻译」的快捷键相同"] = "Same as the Capture & translate shortcut"
   m["选择要录屏的区域"] = "Pick the area to record"
+  m["自由"] = "Free"
+  m["画面比例"] = "Aspect ratio"
   m["和「录屏」的快捷键相同"] = "Same as the Record area shortcut"
   m["原文"] = "Original"
   m["显示原文"] = "Show original"

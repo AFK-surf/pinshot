@@ -1,0 +1,320 @@
+import "motion"
+import "pixels"
+import "signals"
+import "view"
+
+let aspect_presets : Array[(String, Int, Int)] = [
+  ("自由", 0, 0),
+  ("16:9", 16, 9),
+  ("4:3", 4, 3),
+  ("1:1", 1, 1),
+  ("9:16", 9, 16),
+  ("3:4", 3, 4),
+]
+
+let aspect_idx : signals::Signal[Int] = signals::signal(0)
+
+let aspect_open : signals::Signal[Bool] = signals::signal(false)
+
+fn aspect_dims(idx : Int) -> (Int, Int) {
+  if idx > 0 && idx < aspect_presets.length() {
+    let (_, w, h) = aspect_presets[idx]
+    (w, h)
+  } else {
+    (0, 0)
+  }
+}
+
+fn aspect_label(idx : Int) -> String {
+  if idx >= 0 && idx < aspect_presets.length() {
+    let (name, _, _) = aspect_presets[idx]
+    if idx == 0 { tr(name) } else { name }
+  } else {
+    tr("自由")
+  }
+}
+
+fn aspect_reset() -> Unit {
+  aspect_idx.set(0)
+  aspect_open.set(false)
+}
+
+fn aspect_fit_rect(r : Rect, rw : Int, rh : Int, mw : Int, mh : Int) -> Rect {
+  if rw <= 0 || rh <= 0 || mw < 2 || mh < 2 {
+    return r
+  }
+  let rwf = rw.to_double()
+  let rhf = rh.to_double()
+  let area = dmax(4.0, r.w.to_double() * r.h.to_double())
+  let max_s = dmin(mw.to_double() / rwf, mh.to_double() / rhf)
+  let min_s = dmax(2.0 / rwf, 2.0 / rhf)
+  let s = clamp((area / (rwf * rhf)).sqrt(), min_s, max_s)
+  let mut nw = clampi((s * rwf).round().to_int(), 2, mw)
+  let mut nh = clampi((nw.to_double() * rhf / rwf).round().to_int(), 2, mh)
+  if nh == mh {
+    nw = clampi((nh.to_double() * rwf / rhf).round().to_int(), 2, mw)
+  }
+  let cx = r.x.to_double() + r.w.to_double() * 0.5
+  let cy = r.y.to_double() + r.h.to_double() * 0.5
+  let nx = clampi((cx - nw.to_double() * 0.5).round().to_int(), 0, mw - nw)
+  let ny = clampi((cy - nh.to_double() * 0.5).round().to_int(), 0, mh - nh)
+  Rect::{ x: nx, y: ny, w: nw, h: nh }
+}
+
+fn aspect_draw_rect(x0 : Int, y0 : Int, x : Int, y : Int, rw : Int, rh : Int, mw : Int, mh : Int) -> Rect {
+  if rw <= 0 || rh <= 0 {
+    return rect_between(x0, y0, x, y)
+  }
+  let ax = clampi(x0, 0, mw)
+  let ay = clampi(y0, 0, mh)
+  let sx = if x >= ax { 1 } else { -1 }
+  let sy = if y >= ay { 1 } else { -1 }
+  let dx = (x - ax).abs().to_double()
+  let dy = (y - ay).abs().to_double()
+  let max_w = (if sx > 0 { mw - ax } else { ax }).to_double()
+  let max_h = (if sy > 0 { mh - ay } else { ay }).to_double()
+  let rwf = rw.to_double()
+  let rhf = rh.to_double()
+  let t = dmin(dmax(dx / rwf, dy / rhf), dmin(max_w / rwf, max_h / rhf))
+  let nw = (t * rwf).round().to_int()
+  let nh = (t * rhf).round().to_int()
+  rect_between(ax, ay, ax + sx * nw, ay + sy * nh)
+}
+
+fn aspect_size_rect(
+  r : Rect,
+  hx : Int,
+  hy : Int,
+  x : Int,
+  y : Int,
+  rw : Int,
+  rh : Int,
+  mw : Int,
+  mh : Int,
+) -> Option[Rect] {
+  if rw <= 0 || rh <= 0 {
+    let x0 = if hx < 0 { x } else { r.x }
+    let x1 = if hx > 0 { x } else { r.right() }
+    let y0 = if hy < 0 { y } else { r.y }
+    let y1 = if hy > 0 { y } else { r.bottom() }
+    return match rect_between(x0, y0, x1, y1).within(mw, mh) {
+      Some(n) if n.w >= 1 && n.h >= 1 => Some(n)
+      _ => None
+    }
+  }
+  if hx != 0 && hy != 0 {
+    let ax = if hx < 0 { r.right() } else { r.x }
+    let ay = if hy < 0 { r.bottom() } else { r.y }
+    return match aspect_draw_rect(ax, ay, x, y, rw, rh, mw, mh).within(mw, mh) {
+      Some(n) if n.w >= 2 && n.h >= 2 => Some(n)
+      _ => None
+    }
+  }
+  let rwf = rw.to_double()
+  let rhf = rh.to_double()
+  if hx != 0 {
+    let ax = if hx < 0 { r.right() } else { r.x }
+    let cy = r.y.to_double() + r.h.to_double() * 0.5
+    let sx = if x >= ax { 1 } else { -1 }
+    let max_w = dmin((if sx > 0 { mw - ax } else { ax }).to_double(), mh.to_double() * rwf / rhf)
+    if max_w < 2.0 {
+      return None
+    }
+    let nw_f = clamp((x - ax).abs().to_double(), 2.0, max_w)
+    let nw = nw_f.round().to_int()
+    let nh = clampi((nw_f * rhf / rwf).round().to_int(), 2, mh)
+    let nx = if sx > 0 { ax } else { ax - nw }
+    let ny = clampi((cy - nh.to_double() * 0.5).round().to_int(), 0, mh - nh)
+    return Rect::{ x: nx, y: ny, w: nw, h: nh }.within(mw, mh)
+  }
+  if hy != 0 {
+    let ay = if hy < 0 { r.bottom() } else { r.y }
+    let cx = r.x.to_double() + r.w.to_double() * 0.5
+    let sy = if y >= ay { 1 } else { -1 }
+    let max_h = dmin((if sy > 0 { mh - ay } else { ay }).to_double(), mw.to_double() * rhf / rwf)
+    if max_h < 2.0 {
+      return None
+    }
+    let nh_f = clamp((y - ay).abs().to_double(), 2.0, max_h)
+    let nh = nh_f.round().to_int()
+    let nw = clampi((nh_f * rwf / rhf).round().to_int(), 2, mw)
+    let ny = if sy > 0 { ay } else { ay - nh }
+    let nx = clampi((cx - nw.to_double() * 0.5).round().to_int(), 0, mw - nw)
+    return Rect::{ x: nx, y: ny, w: nw, h: nh }.within(mw, mh)
+  }
+  Some(r)
+}
+
+fn aspect_pick(idx : Int) -> Unit {
+  if idx < 0 || idx >= aspect_presets.length() {
+    return
+  }
+  aspect_idx.set(idx)
+  aspect_open.set(false)
+  if idx > 0 {
+    match sel.untracked() {
+      Some(r) => {
+        let (rw, rh) = aspect_dims(idx)
+        sel.set(Some(aspect_fit_rect(r, rw, rh, mon.v.w, mon.v.h)))
+      }
+      None => ()
+    }
+  }
+}
+
+fn aspect_chip(parent : view::View, idx : Int, height : Double) -> Unit {
+  let _ = parent.box(fn(b) {
+    let on = fn() { aspect_idx.get() == idx }
+    let hov = smooth_hover(b, ms=100.0)
+    tactile_press(b, sink_px=0.8)
+    let _ = b
+    .height(view::Live::Is(Some(height)))
+    .padding(view::Live::Is((7.5, 0.0, 7.5, 0.0)))
+    .radius(view::Live::Is(height * 0.5))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .lies_along(view::Live::Is(view::Lies::Middle))
+    .presses(view::Live::Is(true))
+    .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Radio, label=aspect_label(idx), selected=on())) }))
+    .on_press(fn() { aspect_pick(idx) })
+    .ground(view::Live::By(fn() {
+      if b.pressed() {
+        0xFFFFFF38L
+      } else if on() {
+        mix_rgba(0xFFFFFF2EL, 0xFFFFFF3AL, hov())
+      } else {
+        mix_rgba(0L, 0xFFFFFF1EL, hov())
+      }
+    }))
+    let _ = b.box(fn(t) {
+      let _ = t
+      .words(view::Live::By(fn() { aspect_label(idx) }), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false })
+      .ink(view::Live::By(fn() { if on() { 0xFFFFFFFFL } else { mix_rgba(0xC8CDD8FFL, 0xF5F6F8FFL, hov()) } }))
+    })
+  })
+}
+
+fn aspect_top_shown() -> Bool {
+  capturing.get() &&
+  sel.get().is_none() &&
+  !capture_translating.get() &&
+  (match hand.get() {
+    Free => true
+    _ => false
+  })
+}
+
+fn aspect_top_bar(stage : view::View) -> Unit {
+  let _ = stage.box(fn(o) {
+    let _ = o
+    .over(view::Live::Is(true))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .padding(view::Live::By(fn() { (0.0, work_pt().1 + 20.0, 0.0, 0.0) }))
+    .laid_nowhere(view::Live::By(fn() { !aspect_top_shown() }))
+    let _ = o.box(fn(pill) {
+      enter_reveal(pill)
+      let _ = pill
+      .height(view::Live::Is(Some(34.0)))
+      .padding(view::Live::Is((6.0, 0.0, 6.0, 0.0)))
+      .gap(view::Live::Is(2.0))
+      .row(view::Live::Is(true))
+      .radius(view::Live::Is(17.0))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .ground(view::Live::Is(0x18191DF0L))
+      .edge(view::Live::Is((1.0, 0xFFFFFF2EL)))
+      .shadow(view::Live::Is((18.0, 4.0, 0x00000073L)))
+      .presses(view::Live::Is(true))
+      .cursor(view::Live::Is(Some(view::Cursor::Arrow)))
+      let _ = pill.box(fn(rec_lbl) {
+        let _ = rec_lbl
+        .row(view::Live::Is(true))
+        .gap(view::Live::Is(7.0))
+        .padding(view::Live::Is((6.0, 0.0, 6.0, 0.0)))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .laid_nowhere(view::Live::By(fn() { !capture_recording.get() }))
+        let _ = rec_lbl.box(fn(g) {
+          let _ = g
+          .width(view::Live::Is(Some(16.0)))
+          .height(view::Live::Is(Some(16.0)))
+          .picture(view::Live::Is(Some(glyph("record"))))
+          .tint(view::Live::Is(0xFF6B6BFFL))
+        })
+        let _ = rec_lbl.box(fn(t) {
+          let _ = t
+          .words(view::Live::By(fn() { tr("选择要录屏的区域") }), look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 500, line: 16.0, wrap: false })
+          .ink(view::Live::Is(0xEDEEF0FFL))
+        })
+        let _ = rec_lbl.box(fn(sep) {
+          let _ = sep.width(view::Live::Is(Some(1.0))).height(view::Live::Is(Some(14.0))).ground(view::Live::Is(0xFFFFFF26L))
+        })
+      })
+      for i in 0..<aspect_presets.length() {
+        aspect_chip(pill, i, 24.0)
+      }
+    })
+  })
+}
+
+fn aspect_badge_controls(badge : view::View) -> Unit {
+  let chev : pixels::Vector = { w: 9.0, h: 9.0, layers: [stroke_layer("M2 3.2l2.5 2.5 2.5-2.5", 0xFFFFFFFFL, 1.35)] }
+  let active = fn() {
+    sel.get().is_some() &&
+    !cap_text_on() &&
+    !capture_recording.get() &&
+    (match hand.get() {
+      Free => true
+      _ => false
+    })
+  }
+  let _ = badge.box(fn(wrap) {
+    let _ = wrap
+    .row(view::Live::Is(true))
+    .gap(view::Live::Is(3.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .laid_nowhere(view::Live::By(fn() { !active() }))
+    let _ = wrap.box(fn(sep) {
+      let _ = sep
+      .width(view::Live::Is(Some(1.0)))
+      .height(view::Live::Is(Some(12.0)))
+      .ground(view::Live::Is(0xFFFFFF28L))
+    })
+    let _ = wrap.box(fn(btn) {
+      let hov = smooth_hover(btn, ms=100.0)
+      let _ = btn
+      .row(view::Live::Is(true))
+      .gap(view::Live::Is(3.0))
+      .height(view::Live::Is(Some(18.0)))
+      .padding(view::Live::Is((5.0, 0.0, 4.0, 0.0)))
+      .radius(view::Live::Is(5.0))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .presses(view::Live::Is(true))
+      .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+      .laid_nowhere(view::Live::By(fn() { aspect_open.get() }))
+      .says(view::Live::By(fn() { Some(view::said(view::Role::Combobox, label=tr("画面比例"), value=aspect_label(aspect_idx.get()))) }))
+      .on_press(fn() { aspect_open.set(true) })
+      .ground(view::Live::By(fn() { if btn.pressed() { 0xFFFFFF2EL } else { mix_rgba(0L, 0xFFFFFF1EL, hov()) } }))
+      let _ = btn.box(fn(t) {
+        let _ = t
+        .words(view::Live::By(fn() { aspect_label(aspect_idx.get()) }), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false })
+        .ink(view::Live::By(fn() { if aspect_idx.get() > 0 { 0x8EC2FFFFL } else { mix_rgba(0xC8CDD8FFL, 0xFFFFFFFFL, hov()) } }))
+      })
+      let _ = btn.box(fn(c) {
+        let _ = c
+        .width(view::Live::Is(Some(9.0)))
+        .height(view::Live::Is(Some(9.0)))
+        .picture(view::Live::Is(Some(chev)))
+        .tint(view::Live::By(fn() { if aspect_idx.get() > 0 { 0x8EC2FFFFL } else { mix_rgba(0x9FA7B5FFL, 0xFFFFFFFFL, hov()) } }))
+      })
+    })
+    let _ = wrap.box(fn(row) {
+      let _ = row
+      .row(view::Live::Is(true))
+      .gap(view::Live::Is(1.5))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .laid_nowhere(view::Live::By(fn() { !aspect_open.get() }))
+      for i in 0..<aspect_presets.length() {
+        aspect_chip(row, i, 18.0)
+      }
+    })
+  })
+}

@@ -13,6 +13,7 @@ struct OcrWord {
   y : Double
   w : Double
   h : Double
+  angle : Double
   text : String
 }
 
@@ -218,7 +219,45 @@ fn ocr_parse_boxes(raw : String) -> Array[OcrWord] {
     let y = clamp(parse_double_or(parts[3], 0.0), 0.0, 1.0)
     let w = clamp(parse_double_or(parts[4], 0.0), 0.0, 1.0 - x)
     let h = clamp(parse_double_or(parts[5], 0.0), 0.0, 1.0 - y)
-    out.push(OcrWord::{ line, para: line, space, x, y, w, h, text })
+    out.push(OcrWord::{ line, para: line, space, x, y, w, h, angle: 0.0, text })
+  }
+  out
+}
+
+fn ocr_parse_boxes_v2(raw : String) -> Array[OcrWord] {
+  let out : Array[OcrWord] = []
+  for row in raw.split("\n") {
+    let line_str = trim_ws(row)
+    if line_str == "" {
+      continue
+    }
+    let parts : Array[String] = line_str.split("\t")
+    if parts.length() < 8 {
+      continue
+    }
+    let text = if parts.length() == 8 {
+      parts[7]
+    } else {
+      let sb = StringBuilder::new()
+      for i in 7..<parts.length() {
+        if i > 7 {
+          sb.write_char('\t')
+        }
+        sb.write_string(parts[i])
+      }
+      sb.to_string()
+    }
+    if text == "" {
+      continue
+    }
+    let line = parse_int_or(parts[0], 0)
+    let space = parts[1] != "0"
+    let x = clamp(parse_double_or(parts[2], 0.0), 0.0, 1.0)
+    let y = clamp(parse_double_or(parts[3], 0.0), 0.0, 1.0)
+    let w = clamp(parse_double_or(parts[4], 0.0), 0.0, 1.0 - x)
+    let h = clamp(parse_double_or(parts[5], 0.0), 0.0, 1.0 - y)
+    let angle = clamp(parse_double_or(parts[6], 0.0), -180.0, 180.0)
+    out.push(OcrWord::{ line, para: line, space, x, y, w, h, angle, text })
   }
   out
 }
@@ -256,20 +295,46 @@ fn ocr_hit_word(words : Array[OcrWord], u : Double, v : Double, px_w : Double, p
   if words.length() == 0 || u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0 {
     return -1
   }
-  let pad_x = dmin(0.025, 5.0 / dmax(px_w, 1.0))
-  let pad_y = dmin(0.025, 3.0 / dmax(px_h, 1.0))
+  let pw = dmax(px_w, 1.0)
+  let ph = dmax(px_h, 1.0)
+  let pad_x = dmin(0.025, 5.0 / pw)
+  let pad_y = dmin(0.025, 3.0 / ph)
+  let pad_px_x = pad_x * pw
+  let pad_px_y = pad_y * ph
+  let px = u * pw
+  let py = v * ph
   let mut best = -1
   let mut best_d = 1.0e9
   for i, w in words {
-    if u >= w.x - pad_x && u <= w.x + w.w + pad_x && v >= w.y - pad_y && v <= w.y + w.h + pad_y {
-      let cx = w.x + w.w * 0.5
-      let cy = w.y + w.h * 0.5
-      let on = u >= w.x && u <= w.x + w.w && v >= w.y && v <= w.y + w.h
-      // (a word under the press wins over one it only reaches in the padding, however near that one's centre)
-      let d = (u - cx) * (u - cx) + (v - cy) * (v - cy) + (if on { 0.0 } else { 4.0 })
-      if d < best_d {
-        best_d = d
-        best = i
+    if w.angle.abs() <= 0.25 {
+      if u >= w.x - pad_x && u <= w.x + w.w + pad_x && v >= w.y - pad_y && v <= w.y + w.h + pad_y {
+        let cx = w.x + w.w * 0.5
+        let cy = w.y + w.h * 0.5
+        let on = u >= w.x && u <= w.x + w.w && v >= w.y && v <= w.y + w.h
+        // (a word under the press wins over one it only reaches in the padding, however near that one's centre)
+        let d = (u - cx) * (u - cx) + (v - cy) * (v - cy) + (if on { 0.0 } else { 4.0 })
+        if d < best_d {
+          best_d = d
+          best = i
+        }
+      }
+    } else {
+      let cx = (w.x + w.w * 0.5) * pw
+      let cy = (w.y + w.h * 0.5) * ph
+      let (lx, ly) = rotate_pt(px, py, cx, cy, -w.angle)
+      let hw = w.w * pw * 0.5
+      let hh = w.h * ph * 0.5
+      let dx = (lx - cx).abs()
+      let dy = (ly - cy).abs()
+      if dx <= hw + pad_px_x && dy <= hh + pad_px_y {
+        let on = dx <= hw && dy <= hh
+        let nu = (lx - cx) / pw
+        let nv = (ly - cy) / ph
+        let d = nu * nu + nv * nv + (if on { 0.0 } else { 4.0 })
+        if d < best_d {
+          best_d = d
+          best = i
+        }
       }
     }
   }
@@ -282,16 +347,18 @@ fn ocr_hit_word(words : Array[OcrWord], u : Double, v : Double, px_w : Double, p
     if a.line != b.line {
       continue
     }
-    let y0 = dmin(a.y, b.y) - pad_y
-    let y1 = dmax(a.y + a.h, b.y + b.h) + pad_y
-    if v < y0 || v > y1 {
-      continue
-    }
-    let ax1 = a.x + a.w
-    let gap = b.x - ax1
-    let max_gap = dmax(dmax(a.h, b.h) * 1.6, pad_x * 3.0)
-    if gap > 0.0 && gap <= max_gap && u >= ax1 && u <= b.x {
-      return if (u - ax1) <= (b.x - u) { i } else { i + 1 }
+    if a.angle.abs() <= 0.25 && b.angle.abs() <= 0.25 {
+      let y0 = dmin(a.y, b.y) - pad_y
+      let y1 = dmax(a.y + a.h, b.y + b.h) + pad_y
+      if v < y0 || v > y1 {
+        continue
+      }
+      let ax1 = a.x + a.w
+      let gap = b.x - ax1
+      let max_gap = dmax(dmax(a.h, b.h) * 1.6, pad_x * 3.0)
+      if gap > 0.0 && gap <= max_gap && u >= ax1 && u <= b.x {
+        return if (u - ax1) <= (b.x - u) { i } else { i + 1 }
+      }
     }
   }
   -1
@@ -504,8 +571,8 @@ fn ocr_told(o : json::JsonObject, words : Option[Bytes]) -> Unit {
   let fmt = str("fmt")
   log("ocr \{id}: why '\{why}', \{lang}, fmt '\{fmt}', \{raw.length()} bytes")
   if id > 0 && id == hl_ocr_id.v {
-    if why == "" && fmt == "boxes" {
-      hl_ocr_words.set(ocr_parse_boxes(raw))
+    if why == "" && (fmt == "boxes" || fmt == "boxes2") {
+      hl_ocr_words.set(if fmt == "boxes2" { ocr_parse_boxes_v2(raw) } else { ocr_parse_boxes(raw) })
     }
     return
   }
@@ -523,8 +590,8 @@ fn ocr_told(o : json::JsonObject, words : Option[Bytes]) -> Unit {
     ocr_then_translate(p)
     return
   }
-  if fmt == "boxes" {
-    let ws = ocr_parse_boxes(raw)
+  if fmt == "boxes" || fmt == "boxes2" {
+    let ws = if fmt == "boxes2" { ocr_parse_boxes_v2(raw) } else { ocr_parse_boxes(raw) }
     if ws.length() == 0 {
       p.ocr.set(PinOcr::Failed("none"))
     } else {
@@ -549,6 +616,74 @@ fn ocr_then_translate(p : Pin) -> Unit {
   match p.ocr.untracked() {
     PinOcr::Ready(ws, _) if ws.length() > 0 => pin_translate(p)
     _ => pin_tr_failed(p, tr("没有可以翻译的文字"))
+  }
+}
+
+fn ocr_span_path(
+  words : Array[OcrWord],
+  lo : Int,
+  hi : Int,
+  vw : Double,
+  vh : Double,
+  px_k : Double,
+  py_k : Double,
+  r_k : Double,
+  clamp_bounds~ : Bool = true,
+) -> String {
+  let ang = words[lo].angle
+  if ang.abs() <= 0.25 {
+    let mut x0 = 1.0e9
+    let mut y0 = 1.0e9
+    let mut x1 = 0.0
+    let mut y1 = 0.0
+    for i in lo..=hi {
+      let w = words[i]
+      x0 = dmin(x0, w.x * vw)
+      y0 = dmin(y0, w.y * vh)
+      x1 = dmax(x1, (w.x + w.w) * vw)
+      y1 = dmax(y1, (w.y + w.h) * vh)
+    }
+    let lh = dmax(1.0, y1 - y0)
+    let px = clamp(lh * px_k, 1.5, 4.0)
+    let py = clamp(lh * py_k, 1.0, 3.0)
+    let rx0 = if clamp_bounds { clamp(x0 - px, 0.0, vw) } else { x0 - px }
+    let ry0 = if clamp_bounds { clamp(y0 - py, 0.0, vh) } else { y0 - py }
+    let rx1 = if clamp_bounds { clamp(x1 + px, rx0, vw) } else { x1 + px }
+    let ry1 = if clamp_bounds { clamp(y1 + py, ry0, vh) } else { y1 + py }
+    let r = clamp(lh * r_k, 2.0, 5.0)
+    if rx1 - rx0 > 1.0 && ry1 - ry0 > 1.0 {
+      superellipse_rect_path(rx0, ry0, rx1 - rx0, ry1 - ry0, r)
+    } else {
+      ""
+    }
+  } else {
+    let ox = vw * 0.5
+    let oy = vh * 0.5
+    let mut ux0 = 1.0e9
+    let mut uy0 = 1.0e9
+    let mut ux1 = -1.0e9
+    let mut uy1 = -1.0e9
+    for i in lo..=hi {
+      let w = words[i]
+      let ww = w.w * vw
+      let wh = w.h * vh
+      let (ux, uy) = rotate_pt((w.x + w.w * 0.5) * vw, (w.y + w.h * 0.5) * vh, ox, oy, -ang)
+      ux0 = dmin(ux0, ux - ww * 0.5)
+      uy0 = dmin(uy0, uy - wh * 0.5)
+      ux1 = dmax(ux1, ux + ww * 0.5)
+      uy1 = dmax(uy1, uy + wh * 0.5)
+    }
+    let lh = dmax(1.0, uy1 - uy0)
+    let px = clamp(lh * px_k, 1.5, 4.0)
+    let py = clamp(lh * py_k, 1.0, 3.0)
+    let rw = (ux1 - ux0) + px * 2.0
+    let rh = (uy1 - uy0) + py * 2.0
+    if rw > 1.0 && rh > 1.0 {
+      let (cx, cy) = rotate_pt((ux0 + ux1) * 0.5, (uy0 + uy1) * 0.5, ox, oy, ang)
+      rotated_rect_path(cx, cy, rw, rh, ang)
+    } else {
+      ""
+    }
   }
 }
 
@@ -583,36 +718,23 @@ fn ocr_overlay_picture(p : Pin, pointed : Bool) -> Option[pixels::Vector] {
     }
     if !in_sel {
       let (l0, l1) = ocr_line_range(words, hover)
-      let mut lx0 = 1.0e9
-      let mut ly0 = 1.0e9
-      let mut lx1 = 0.0
-      let mut ly1 = 0.0
-      for i in l0..=l1 {
-        let w = words[i]
-        lx0 = dmin(lx0, w.x * vw)
-        ly0 = dmin(ly0, w.y * vh)
-        lx1 = dmax(lx1, (w.x + w.w) * vw)
-        ly1 = dmax(ly1, (w.y + w.h) * vh)
-      }
-      let lh = dmax(1.0, ly1 - ly0)
-      let px = clamp(lh * 0.10, 1.5, 4.0)
-      let py = clamp(lh * 0.08, 1.0, 3.0)
-      let rx0 = clamp(lx0 - px, 0.0, vw)
-      let ry0 = clamp(ly0 - py, 0.0, vh)
-      let rx1 = clamp(lx1 + px, rx0, vw)
-      let ry1 = clamp(ly1 + py, ry0, vh)
-      let r = clamp(lh * 0.22, 2.0, 5.0)
-      if rx1 - rx0 > 1.0 && ry1 - ry0 > 1.0 {
-        layers.push(fill_layer(superellipse_rect_path(rx0, ry0, rx1 - rx0, ry1 - ry0, r), 0x2F9BFF18L))
+      let lp = ocr_span_path(words, l0, l1, vw, vh, 0.10, 0.08, 0.22)
+      if lp != "" {
+        layers.push(fill_layer(lp, 0x2F9BFF18L))
       }
       let hw = words[hover]
-      let wx0 = clamp(hw.x * vw - 1.5, 0.0, vw)
-      let wy0 = clamp(hw.y * vh - 1.0, 0.0, vh)
-      let wx1 = clamp((hw.x + hw.w) * vw + 1.5, wx0, vw)
-      let wy1 = clamp((hw.y + hw.h) * vh + 1.0, wy0, vh)
-      let wr = clamp((wy1 - wy0) * 0.22, 2.0, 5.0)
-      if wx1 - wx0 > 1.0 && wy1 - wy0 > 1.0 {
-        layers.push(fill_layer(superellipse_rect_path(wx0, wy0, wx1 - wx0, wy1 - wy0, wr), 0x2F9BFF2EL))
+      let wp = if hw.angle.abs() <= 0.25 {
+        let wx0 = clamp(hw.x * vw - 1.5, 0.0, vw)
+        let wy0 = clamp(hw.y * vh - 1.0, 0.0, vh)
+        let wx1 = clamp((hw.x + hw.w) * vw + 1.5, wx0, vw)
+        let wy1 = clamp((hw.y + hw.h) * vh + 1.0, wy0, vh)
+        let wr = clamp((wy1 - wy0) * 0.22, 2.0, 5.0)
+        if wx1 - wx0 > 1.0 && wy1 - wy0 > 1.0 { superellipse_rect_path(wx0, wy0, wx1 - wx0, wy1 - wy0, wr) } else { "" }
+      } else {
+        rotated_rect_path((hw.x + hw.w * 0.5) * vw, (hw.y + hw.h * 0.5) * vh, hw.w * vw + 3.0, hw.h * vh + 2.0, hw.angle)
+      }
+      if wp != "" {
+        layers.push(fill_layer(wp, 0x2F9BFF2EL))
       }
     }
   }
@@ -622,29 +744,11 @@ fn ocr_overlay_picture(p : Pin, pointed : Bool) -> Option[pixels::Vector] {
       let mut i = lo
       while i <= hi {
         let line = words[i].line
-        let mut x0 = 1.0e9
-        let mut y0 = 1.0e9
-        let mut x1 = 0.0
-        let mut y1 = 0.0
+        let s0 = i
         while i <= hi && words[i].line == line {
-          let w = words[i]
-          x0 = dmin(x0, w.x * vw)
-          y0 = dmin(y0, w.y * vh)
-          x1 = dmax(x1, (w.x + w.w) * vw)
-          y1 = dmax(y1, (w.y + w.h) * vh)
           i += 1
         }
-        let lh = dmax(1.0, y1 - y0)
-        let px = clamp(lh * 0.12, 1.5, 4.0)
-        let py = clamp(lh * 0.09, 1.0, 3.0)
-        let rx0 = clamp(x0 - px, 0.0, vw)
-        let ry0 = clamp(y0 - py, 0.0, vh)
-        let rx1 = clamp(x1 + px, rx0, vw)
-        let ry1 = clamp(y1 + py, ry0, vh)
-        let r = clamp(lh * 0.24, 2.0, 5.0)
-        if rx1 - rx0 > 1.0 && ry1 - ry0 > 1.0 {
-          sb.write_string(superellipse_rect_path(rx0, ry0, rx1 - rx0, ry1 - ry0, r))
-        }
+        sb.write_string(ocr_span_path(words, s0, i - 1, vw, vh, 0.12, 0.09, 0.24))
       }
       let d = sb.to_string()
       if d != "" {
@@ -1155,22 +1259,10 @@ fn tr_wave_paths(words : Array[OcrWord], vw : Double, vh : Double) -> Array[(Int
   let mut i = 0
   while i < words.length() {
     let (lo, hi) = ocr_line_range(words, i)
-    let mut x0 = 1.0e9
-    let mut y0 = 1.0e9
-    let mut x1 = 0.0
-    let mut y1 = 0.0
-    for k in lo..=hi {
-      let w = words[k]
-      x0 = dmin(x0, w.x * vw)
-      y0 = dmin(y0, w.y * vh)
-      x1 = dmax(x1, (w.x + w.w) * vw)
-      y1 = dmax(y1, (w.y + w.h) * vh)
+    let p = ocr_span_path(words, lo, hi, vw, vh, 0.12, 0.1, 0.24, clamp_bounds=false)
+    if p != "" {
+      out.push((words[lo].line, p))
     }
-    let lh = dmax(1.0, y1 - y0)
-    let px = clamp(lh * 0.12, 1.5, 4.0)
-    let py = clamp(lh * 0.1, 1.0, 3.0)
-    let r = clamp(lh * 0.24, 2.0, 5.0)
-    out.push((words[lo].line, superellipse_rect_path(x0 - px, y0 - py, x1 - x0 + px * 2.0, y1 - y0 + py * 2.0, r)))
     i = hi + 1
   }
   out

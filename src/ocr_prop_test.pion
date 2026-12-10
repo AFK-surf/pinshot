@@ -12,7 +12,7 @@ fn gen_ocr_words(r : Rng) -> Array[OcrWord] {
       let t = prop_tokens[r.int(0, prop_tokens.length() - 1)]
       let w = dmin(r.double(0.005, 0.12), dmax(0.0, 1.0 - x))
       let yy = dmin(y, 1.0)
-      out.push(OcrWord::{ line: li, para: li, space: wi > 0 && r.percent(60), x: dmin(x, 1.0), y: yy, w, h: dmin(lh, 1.0 - yy), text: t })
+      out.push(OcrWord::{ line: li, para: li, space: wi > 0 && r.percent(60), x: dmin(x, 1.0), y: yy, w, h: dmin(lh, 1.0 - yy), angle: 0.0, text: t })
       x = x + w + (if r.percent(50) { 0.0 } else { r.double(0.0, 0.03) })
     }
     y = y + lh + (if r.percent(70) { r.double(0.0, lh * 0.6) } else { r.double(0.0, 0.2) })

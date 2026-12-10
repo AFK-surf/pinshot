@@ -5,9 +5,11 @@
 extern void mb_post(const char *, const char *, size_t, const uint8_t *, size_t);
 
 typedef struct {
-  double x, y, w, h, lh;
+  double x, y, w, h, lh, angle;
   int draw;
 } TrBlockIn;
+
+static double trClamp01(double v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }
 
 static void trFailed(int32_t id, NSString *why) {
   NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"do" : @"tr-pic", @"id" : @(id), @"ok" : @0, @"why" : why}
@@ -83,10 +85,11 @@ static void trRun(int32_t id, NSData *pic, NSString *spec, int zh) {
   NSMutableArray<NSString *> *texts = [NSMutableArray array];
   for (NSString *row in [spec componentsSeparatedByString:@"\n"]) {
     NSArray<NSString *> *f = [row componentsSeparatedByString:@"\t"];
-    if (f.count < 7) continue;
-    TrBlockIn b = {f[0].doubleValue, f[1].doubleValue, f[2].doubleValue, f[3].doubleValue, f[4].doubleValue, f[5].intValue};
+    if (f.count < 8) continue;
+    TrBlockIn b = {f[0].doubleValue, f[1].doubleValue, f[2].doubleValue, f[3].doubleValue, f[4].doubleValue,
+                   f[5].doubleValue, f[6].intValue};
     [rows addObject:[NSValue valueWithBytes:&b objCType:@encode(TrBlockIn)]];
-    [texts addObject:[[f subarrayWithRange:NSMakeRange(6, f.count - 6)] componentsJoinedByString:@"\t"]];
+    [texts addObject:[[f subarrayWithRange:NSMakeRange(7, f.count - 7)] componentsJoinedByString:@"\t"]];
   }
   NSUInteger count = rows.count;
   TrBlockIn *blocks = calloc(count ? count : 1, sizeof(TrBlockIn));
@@ -100,9 +103,8 @@ static void trRun(int32_t id, NSData *pic, NSString *spec, int zh) {
     {
       NSMutableData *rs = [NSMutableData data], *gs = [NSMutableData data], *bs = [NSMutableData data];
       CGFloat rp = MAX(2.0, b.lh * H * 0.25);
-      long x0 = MAX(0, (long)(b.x * W - rp)), y0 = MAX(0, (long)(b.y * H - rp));
-      long x1 = MIN((long)W - 1, (long)((b.x + b.w) * W + rp)), y1 = MIN((long)H - 1, (long)((b.y + b.h) * H + rp));
       void (^take)(long, long) = ^(long xx, long yy) {
+        if (xx < 0 || yy < 0 || xx >= (long)W || yy >= (long)H) return;
         const uint8_t *p = px + (size_t)yy * stride + (size_t)xx * 4;
         if (p[3] < 128) return;
         int v[3] = {p[0] * 255 / p[3], p[1] * 255 / p[3], p[2] * 255 / p[3]};
@@ -110,8 +112,25 @@ static void trRun(int32_t id, NSData *pic, NSString *spec, int zh) {
         [gs appendBytes:&v[1] length:sizeof(int)];
         [bs appendBytes:&v[2] length:sizeof(int)];
       };
-      for (long xx = x0; xx <= x1; xx += 2) take(xx, y0), take(xx, y1);
-      for (long yy = y0; yy <= y1; yy += 2) take(x0, yy), take(x1, yy);
+      if (fabs(b.angle) <= 0.25) {
+        long x0 = MAX(0, (long)(b.x * W - rp)), y0 = MAX(0, (long)(b.y * H - rp));
+        long x1 = MIN((long)W - 1, (long)((b.x + b.w) * W + rp)), y1 = MIN((long)H - 1, (long)((b.y + b.h) * H + rp));
+        for (long xx = x0; xx <= x1; xx += 2) take(xx, y0), take(xx, y1);
+        for (long yy = y0; yy <= y1; yy += 2) take(x0, yy), take(x1, yy);
+      } else {
+        double cx = (b.x + b.w * 0.5) * W, cy = (b.y + b.h * 0.5) * H;
+        double hw = b.w * W * 0.5 + rp, hh = b.h * H * 0.5 + rp;
+        double rad = b.angle * M_PI / 180.0;
+        double ca = cos(rad), sa = sin(rad);
+        for (double lx = -hw; lx <= hw; lx += 2.0) {
+          take(llround(cx + lx * ca + hh * sa), llround(cy + lx * sa - hh * ca));
+          take(llround(cx + lx * ca - hh * sa), llround(cy + lx * sa + hh * ca));
+        }
+        for (double ly = -hh; ly <= hh; ly += 2.0) {
+          take(llround(cx - hw * ca - ly * sa), llround(cy - hw * sa + ly * ca));
+          take(llround(cx + hw * ca - ly * sa), llround(cy + hw * sa + ly * ca));
+        }
+      }
       if (rs.length) r = trMedian(rs), g = trMedian(gs), bl = trMedian(bs);
     }
     bgs[bi * 3] = r, bgs[bi * 3 + 1] = g, bgs[bi * 3 + 2] = bl;
@@ -124,24 +143,54 @@ static void trRun(int32_t id, NSData *pic, NSString *spec, int zh) {
     TrBlockIn b = blocks[bi];
     NSString *text = texts[bi];
     if (!text.length) continue;
+    BOOL rotated = fabs(b.angle) > 0.25;
+    double rad = rotated ? b.angle * M_PI / 180.0 : 0.0;
+    double ca = rotated ? cos(rad) : 1.0;
+    double sa = rotated ? sin(rad) : 0.0;
+    CGFloat pivX = (b.x + b.w * 0.5) * W, pivY = (b.y + b.h * 0.5) * H;
     CGFloat pad = MIN(MAX(b.lh * H * 0.12, 1.0), 6.0);
-    CGFloat x = MAX(0.0, b.x * W - pad), y = MAX(0.0, b.y * H - pad);
-    CGFloat w = MIN((CGFloat)W - x, b.w * W + pad * 2.0), h = b.h * H + pad * 2.0;
-    CGFloat mostW = (CGFloat)W - x - 1.0;
+    CGFloat x = rotated ? b.x * W - pad : MAX(0.0, b.x * W - pad);
+    CGFloat y = rotated ? b.y * H - pad : MAX(0.0, b.y * H - pad);
+    CGFloat w = rotated ? b.w * W + pad * 2.0 : MIN((CGFloat)W - x, b.w * W + pad * 2.0);
+    CGFloat h = b.h * H + pad * 2.0;
+    void (^localOther)(TrBlockIn, CGFloat *, CGFloat *, CGFloat *, CGFloat *) =
+        ^(TrBlockIn o, CGFloat *ox0, CGFloat *oy0, CGFloat *ox1, CGFloat *oy1) {
+          CGFloat op = MIN(MAX(o.lh * H * 0.12, 1.0), 6.0);
+          if (!rotated) {
+            *ox0 = o.x * W - op;
+            *oy0 = o.y * H - op;
+            *ox1 = (o.x + o.w) * W + op;
+            *oy1 = (o.y + o.h) * H + op;
+          } else {
+            double ocx = (o.x + o.w * 0.5) * W - pivX;
+            double ocy = (o.y + o.h * 0.5) * H - pivY;
+            double lcx = pivX + ocx * ca + ocy * sa;
+            double lcy = pivY - ocx * sa + ocy * ca;
+            double ohw = o.w * W * 0.5 + op;
+            double ohh = o.h * H * 0.5 + op;
+            *ox0 = lcx - ohw;
+            *oy0 = lcy - ohh;
+            *ox1 = lcx + ohw;
+            *oy1 = lcy + ohh;
+          }
+        };
+    CGFloat mostW = rotated ? MAX(w, w * 1.4) : (CGFloat)W - x - 1.0;
     for (NSUInteger j = 0; j < count; j++) {
       if (j == bi) continue;
-      CGFloat op = MIN(MAX(blocks[j].lh * H * 0.12, 1.0), 6.0);
-      CGFloat oy0 = blocks[j].y * H - op, oy1 = (blocks[j].y + blocks[j].h) * H + op, ox0 = blocks[j].x * W - op;
+      if (rotated && fabs(blocks[j].angle - b.angle) > 8.0) continue;
+      CGFloat ox0, oy0, ox1, oy1;
+      localOther(blocks[j], &ox0, &oy0, &ox1, &oy1);
       if (oy1 > y && oy0 < y + h && ox0 >= x + w * 0.5) mostW = MIN(mostW, ox0 - x - 2.0);
     }
     mostW = MAX(mostW, w);
     CGFloat (^roomFor)(CGFloat) = ^CGFloat(CGFloat width) {
-      CGFloat room = (CGFloat)H - y;
+      CGFloat room = rotated ? MAX(h, h * 1.6) : (CGFloat)H - y;
       for (NSUInteger j = 0; j < count; j++) {
         if (j == bi) continue;
-        CGFloat op = MIN(MAX(blocks[j].lh * H * 0.12, 1.0), 6.0);
-        CGFloat oy = blocks[j].y * H - op, ox0 = blocks[j].x * W, ox1 = (blocks[j].x + blocks[j].w) * W;
-        if (oy > y + 1.0 && ox1 > x && ox0 < x + width) room = MIN(room, oy - y - 1.0);
+        if (rotated && fabs(blocks[j].angle - b.angle) > 8.0) continue;
+        CGFloat ox0, oy0, ox1, oy1;
+        localOther(blocks[j], &ox0, &oy0, &ox1, &oy1);
+        if (oy0 > y + 1.0 && ox1 > x && ox0 < x + width) room = MIN(room, oy0 - y - 1.0);
       }
       return MAX(room, h);
     };
@@ -189,6 +238,11 @@ static void trRun(int32_t id, NSData *pic, NSString *spec, int zh) {
     CGFloat frameH = th + 2;
     if (b.draw) {
       CGContextSaveGState(ctx);
+      if (rotated) {
+        CGContextTranslateCTM(ctx, pivX, (CGFloat)H - pivY);
+        CGContextRotateCTM(ctx, -rad);
+        CGContextTranslateCTM(ctx, -pivX, -((CGFloat)H - pivY));
+      }
       CGRect box = CGRectMake(x, (CGFloat)H - y - h, w, h);
       CGFloat rad = MIN(4.0, size * 0.25);
       CGPathRef rr = CGPathCreateWithRoundedRect(box, rad, rad, NULL);
@@ -224,8 +278,27 @@ static void trRun(int32_t id, NSData *pic, NSString *spec, int zh) {
           while (j < end && !trBlank([text characterAtIndex:j]) && !trUnspaced([text characterAtIndex:j])) j++;
         CGFloat a = CTLineGetOffsetForStringIndex(line, (CFIndex)i, NULL);
         CGFloat e = CTLineGetOffsetForStringIndex(line, (CFIndex)j, NULL);
-        [words appendFormat:@"%d\t%lu\t%d\t%.5f\t%.5f\t%.5f\t%.5f\t%@\n", lineN, (unsigned long)bi, sp ? 1 : 0,
-                            (x + 1.0 + origins[k].x + a) / W, top / H, MAX(1.0, e - a) / W, lineH / H,
+        double ww = MAX(1.0, e - a);
+        double nx, ny, nw, nh;
+        if (!rotated) {
+          nx = trClamp01((x + 1.0 + origins[k].x + a) / W);
+          ny = trClamp01(top / H);
+          nw = trClamp01(ww / W);
+          nh = trClamp01(lineH / H);
+        } else {
+          double lx = (x + 1.0 + origins[k].x + a) + ww * 0.5 - pivX;
+          double ly = top + lineH * 0.5 - pivY;
+          double wx = pivX + lx * ca - ly * sa;
+          double wy = pivY + lx * sa + ly * ca;
+          nx = trClamp01((wx - ww * 0.5) / W);
+          ny = trClamp01((wy - lineH * 0.5) / H);
+          nw = trClamp01(ww / W);
+          nh = trClamp01(lineH / H);
+        }
+        if (nx + nw > 1.0) nw = 1.0 - nx;
+        if (ny + nh > 1.0) nh = 1.0 - ny;
+        [words appendFormat:@"%d\t%lu\t%d\t%.5f\t%.5f\t%.5f\t%.5f\t%.2f\t%@\n", lineN, (unsigned long)bi, sp ? 1 : 0,
+                            nx, ny, nw, nh, rotated ? b.angle : 0.0,
                             [text substringWithRange:NSMakeRange(i, j - i)]];
         sp = NO;
         i = j;
@@ -256,7 +329,7 @@ static void trRun(int32_t id, NSData *pic, NSString *spec, int zh) {
     return;
   }
   NSData *wd = [words dataUsingEncoding:NSUTF8StringEncoding];
-  NSData *wj = [NSJSONSerialization dataWithJSONObject:@{@"do" : @"tr-words", @"id" : @(id)} options:0 error:nil];
+  NSData *wj = [NSJSONSerialization dataWithJSONObject:@{@"do" : @"tr-words", @"id" : @(id), @"fmt" : @"v2"} options:0 error:nil];
   mb_post("ps", wj.bytes, wj.length, wd.bytes, wd.length);
   NSData *json = [NSJSONSerialization
       dataWithJSONObject:@{@"do" : @"tr-pic", @"id" : @(id), @"ok" : @1, @"w" : @(W), @"h" : @(H)}

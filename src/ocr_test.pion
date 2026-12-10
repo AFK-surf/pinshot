@@ -5,7 +5,7 @@ fn tiny_png() -> Bytes {
 }
 
 fn ow(line : Int, para : Int, space : Bool, x : Double, y : Double, w : Double, h : Double, text : String) -> OcrWord {
-  OcrWord::{ line, para, space, x, y, w, h, text }
+  OcrWord::{ line, para, space, x, y, w, h, angle: 0.0, text }
 }
 
 let ow_texts : Array[String] = ["alpha", "beta", "Gamma", "δέλτα", "你好", "世界", "x", "42", "naïve", "🙂ok"]

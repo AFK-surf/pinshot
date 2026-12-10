@@ -1,0 +1,88 @@
+fn ratio_close(w : Int, h : Int, rw : Int, rh : Int) -> Bool {
+  if w < 2 || h < 2 {
+    return false
+  }
+  let want = rw.to_double() / rh.to_double()
+  let got = w.to_double() / h.to_double()
+  let err_w = (w.to_double() - h.to_double() * want).abs()
+  let err_h = (h.to_double() - w.to_double() / want).abs()
+  err_w <= 1.5 || err_h <= 1.5 || (got - want).abs() <= 0.02
+}
+
+test "aspect: defaults to Free and resets to Free" {
+  assert_eq(aspect_dims(0).0, 0)
+  assert_eq(aspect_dims(0).1, 0)
+  assert_eq(aspect_dims(1).0, 16)
+  assert_eq(aspect_dims(1).1, 9)
+  aspect_idx.set(2)
+  aspect_open.set(true)
+  aspect_reset()
+  assert_eq(aspect_idx.untracked(), 0)
+  assert_true(!aspect_open.untracked())
+}
+
+test "prop: aspect_fit_rect stays in monitor bounds and matches requested ratio" {
+  let rng = rng(901)
+  for _ in 0..<800 {
+    let mw = rng.int(400, 3840)
+    let mh = rng.int(300, 2160)
+    let x = rng.int(0, mw - 20)
+    let y = rng.int(0, mh - 20)
+    let w = rng.int(10, mw - x)
+    let h = rng.int(10, mh - y)
+    let idx = rng.int(1, aspect_presets.length() - 1)
+    let (rw, rh) = aspect_dims(idx)
+    let out = aspect_fit_rect(Rect::{ x, y, w, h }, rw, rh, mw, mh)
+    assert_true(out.x >= 0 && out.y >= 0 && out.right() <= mw && out.bottom() <= mh)
+    assert_true(out.w >= 2 && out.h >= 2)
+    assert_true(ratio_close(out.w, out.h, rw, rh))
+  }
+}
+
+test "prop: aspect_draw_rect anchors start point, stays in bounds, and keeps ratio across all quadrants" {
+  let rng = rng(902)
+  for _ in 0..<800 {
+    let mw = rng.int(600, 3840)
+    let mh = rng.int(400, 2160)
+    let x0 = rng.int(40, mw - 40)
+    let y0 = rng.int(40, mh - 40)
+    let x = rng.int(0, mw)
+    let y = rng.int(0, mh)
+    if (x - x0).abs() < 12 && (y - y0).abs() < 12 {
+      continue
+    }
+    let idx = rng.int(1, aspect_presets.length() - 1)
+    let (rw, rh) = aspect_dims(idx)
+    let out = aspect_draw_rect(x0, y0, x, y, rw, rh, mw, mh)
+    assert_true(out.x >= 0 && out.y >= 0 && out.right() <= mw && out.bottom() <= mh)
+    assert_true(out.x == x0 || out.right() == x0)
+    assert_true(out.y == y0 || out.bottom() == y0)
+    if out.w >= 4 && out.h >= 4 {
+      assert_true(ratio_close(out.w, out.h, rw, rh))
+    }
+  }
+}
+
+test "prop: aspect_size_rect stays in bounds and keeps ratio for all 8 handles" {
+  let rng = rng(903)
+  let handles : Array[(Int, Int)] = [(-1, -1), (1, -1), (-1, 1), (1, 1), (-1, 0), (1, 0), (0, -1), (0, 1)]
+  for _ in 0..<800 {
+    let mw = rng.int(600, 3840)
+    let mh = rng.int(400, 2160)
+    let idx = rng.int(1, aspect_presets.length() - 1)
+    let (rw, rh) = aspect_dims(idx)
+    let base = aspect_fit_rect(Rect::{ x: rng.int(50, mw - 250), y: rng.int(50, mh - 250), w: 200, h: 200 }, rw, rh, mw, mh)
+    let (hx, hy) = handles[rng.int(0, handles.length() - 1)]
+    let x = rng.int(0, mw)
+    let y = rng.int(0, mh)
+    match aspect_size_rect(base, hx, hy, x, y, rw, rh, mw, mh) {
+      Some(out) => {
+        assert_true(out.x >= 0 && out.y >= 0 && out.right() <= mw && out.bottom() <= mh)
+        if out.w >= 4 && out.h >= 4 {
+          assert_true(ratio_close(out.w, out.h, rw, rh))
+        }
+      }
+      None => ()
+    }
+  }
+}
