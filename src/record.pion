@@ -1,6 +1,7 @@
 import "hostapi"
 import "kit"
 import "motion"
+import "pixels"
 import "signals"
 import "ui"
 import "view"
@@ -162,12 +163,12 @@ let rec_size_pad_b : Double = rec_size_halo.3
 fn rec_size_pill_width(p : Rect, open : Bool) -> Double {
   let dim_w = ui::measure_text_width("\{p.w} × \{p.h}", 12.0, weight=500).ceil()
   let ctrl_w = if open { aspect_expanded_width() } else { aspect_collapsed_width(aspect_idx.untracked()) }
-  dim_w + ctrl_w + 23.0
+  dim_w + ctrl_w + 34.0
 }
 
 fn rec_size_max_width() -> Double {
   let dim_w = ui::measure_text_width("9999 × 9999", 12.0, weight=500).ceil()
-  dim_w + aspect_expanded_width() + 29.0
+  dim_w + aspect_expanded_width() + 40.0
 }
 
 fn rec_size_place() -> Unit {
@@ -4121,7 +4122,7 @@ fn rec_size_window(root : view::View) -> Unit {
       .row(view::Live::Is(true))
       .gap(view::Live::Is(5.0))
       .height(view::Live::Is(Some(24.0)))
-      .padding(view::Live::Is((8.0, 0.0, 5.0, 0.0)))
+      .padding(view::Live::Is((7.0, 0.0, 5.0, 0.0)))
       .radius(view::Live::Is(7.5))
       .ground(view::Live::Is(0x18191DF2L))
       .edge(view::Live::Is((1.0, 0xFFFFFF2AL)))
@@ -4129,13 +4130,90 @@ fn rec_size_window(root : view::View) -> Unit {
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .presses(view::Live::Is(true))
       .cursor(view::Live::Is(Some(view::Cursor::Arrow)))
-      let _ = l.box(fn(t) {
-        let _ = t
-        .words(view::Live::By(fn() {
-          let r = rec_part_sig.get()
-          if r.w > 0 && r.h > 0 { "\{r.w} × \{r.h}" } else { "" }
-        }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
-        .ink(view::Live::Is(0xF5F6F8FFL))
+      let dragging : signals::Signal[Bool] = signals::signal(false)
+      let drag_px : signals::Ref[Double] = signals::ref_new(0.0)
+      let drag_py : signals::Ref[Double] = signals::ref_new(0.0)
+      let drag_rect : signals::Ref[Rect] = signals::ref_new(Rect::{ x: 0, y: 0, w: 0, h: 0 })
+      let grip : pixels::Vector = {
+        w: 6.0,
+        h: 10.0,
+        layers: [
+          fill_layer(circle_path(1.5, 2.0, 0.9), 0xFFFFFFFFL),
+          fill_layer(circle_path(4.5, 2.0, 0.9), 0xFFFFFFFFL),
+          fill_layer(circle_path(1.5, 5.0, 0.9), 0xFFFFFFFFL),
+          fill_layer(circle_path(4.5, 5.0, 0.9), 0xFFFFFFFFL),
+          fill_layer(circle_path(1.5, 8.0, 0.9), 0xFFFFFFFFL),
+          fill_layer(circle_path(4.5, 8.0, 0.9), 0xFFFFFFFFL),
+        ],
+      }
+      let _ = l.box(fn(mv) {
+        let hov = smooth_hover(mv, ms=100.0)
+        let _ = mv
+        .row(view::Live::Is(true))
+        .gap(view::Live::Is(5.0))
+        .height(view::Live::Is(Some(20.0)))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .presses(view::Live::Is(true))
+        .cursor(view::Live::By(fn() { Some(if dragging.get() { view::Cursor::Grabbing } else { view::Cursor::Grab }) }))
+        .on_drag(fn(d) {
+          if rec_wid.v == 0 || rec_phase.untracked() != 0 {
+            return
+          }
+          match d.kind {
+            view::DragIs::Down => {
+              let q = numbers_of(text_of(ps_pointer()))
+              if q.length() >= 2 {
+                drag_px.v = q[0]
+                drag_py.v = q[1]
+                drag_rect.v = rec_part.v
+                dragging.set(true)
+                if rec_aspect_open.untracked() {
+                  rec_aspect_open.set(false)
+                }
+              }
+            }
+            view::DragIs::Moved => {
+              if !dragging.untracked() {
+                return
+              }
+              let q = numbers_of(text_of(ps_pointer()))
+              if q.length() < 2 {
+                return
+              }
+              let m = rec_mon.v
+              let base = drag_rect.v
+              let dx = (q[0] - drag_px.v).round().to_int()
+              let dy = (q[1] - drag_py.v).round().to_int()
+              let nx = clampi(base.x + dx, m.x, m.right() - base.w)
+              let ny = clampi(base.y + dy, m.y, m.bottom() - base.h)
+              let cur = rec_part.v
+              if nx != cur.x || ny != cur.y {
+                let next = Rect::{ x: nx, y: ny, w: base.w, h: base.h }
+                ps_rec_set_rect(next.x, next.y, next.w, next.h)
+                rec_part.v = next
+                rec_part_sig.set(next)
+                rec_size_sync()
+              }
+            }
+            view::DragIs::Up | view::DragIs::Off => dragging.set(false)
+          }
+        }, whole=true)
+        let _ = mv.box(fn(g) {
+          let _ = g
+          .width(view::Live::Is(Some(6.0)))
+          .height(view::Live::Is(Some(10.0)))
+          .shrink(view::Live::Is(0.0))
+          .picture(view::Live::Is(Some(grip)))
+          .tint(view::Live::By(fn() { if dragging.get() { 0xFFFFFFFFL } else { mix_rgba(0xFFFFFF55L, 0xFFFFFFAAL, hov()) } }))
+        })
+        let _ = mv.box(fn(t) {
+          let _ = t
+          .words(view::Live::By(fn() {
+            let r = rec_part_sig.get()
+            if r.w > 0 && r.h > 0 { "\{r.w} × \{r.h}" } else { "" }
+          }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
+          .ink(view::Live::Is(0xF5F6F8FFL))
+        })
       })
       aspect_badge_controls(
         l,

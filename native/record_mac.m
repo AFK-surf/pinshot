@@ -293,6 +293,7 @@ static NSBezierPath *ps_superellipse_path(NSRect r, CGFloat rad) {
 }
 
 @implementation PSRecFrameView {
+  int dragMode;
   int dragX, dragY;
   NSPoint dragFrom;
   int fromX, fromY, fromW, fromH;
@@ -321,8 +322,10 @@ static NSBezierPath *ps_superellipse_path(NSRect r, CGFloat rad) {
   CGContextRef c = NSGraphicsContext.currentContext.CGContext;
   NSColor *col = [self.color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
   if (self.handles) {
+    [[NSColor colorWithWhite:0 alpha:0.004] setFill];
+    [NSBezierPath fillRect:r];
     NSBezierPath *grip = [self roundRect:r];
-    grip.lineWidth = 16;
+    grip.lineWidth = 20;
     [[NSColor colorWithWhite:0 alpha:0.01] setStroke];
     [grip stroke];
   }
@@ -387,12 +390,14 @@ static NSBezierPath *ps_superellipse_path(NSRect r, CGFloat rad) {
   [light setStroke];
   [marks stroke];
 }
-- (BOOL)grip:(NSPoint)p x:(int *)hx y:(int *)hy {
+- (int)hitKind:(NSPoint)p x:(int *)hx y:(int *)hy {
   NSRect r = [self borderRect];
-  CGFloat reach = 9, corner = 18;
+  CGFloat reach = 11, corner = 20;
   *hx = *hy = 0;
-  if (!NSPointInRect(p, NSInsetRect(r, -reach, -reach)) || NSPointInRect(p, NSInsetRect(r, reach, reach)))
-    return NO;
+  if (!NSPointInRect(p, NSInsetRect(r, -reach, -reach)))
+    return 0;
+  if (NSPointInRect(p, NSInsetRect(r, reach, reach)))
+    return 2;
   if (fabs(p.x - NSMinX(r)) <= reach)
     *hx = -1;
   else if (fabs(p.x - NSMaxX(r)) <= reach)
@@ -405,15 +410,17 @@ static NSBezierPath *ps_superellipse_path(NSRect r, CGFloat rad) {
     *hy = p.y <= NSMinY(r) + corner ? -1 : p.y >= NSMaxY(r) - corner ? 1 : 0;
   else if (*hy && !*hx)
     *hx = p.x <= NSMinX(r) + corner ? -1 : p.x >= NSMaxX(r) - corner ? 1 : 0;
-  return *hx || *hy;
+  return (*hx || *hy) ? 1 : 0;
 }
 - (NSView *)hitTest:(NSPoint)p {
   if (!self.handles)
     return nil;
   int hx, hy;
-  return [self grip:[self convertPoint:p fromView:self.superview] x:&hx y:&hy] ? self : nil;
+  return [self hitKind:[self convertPoint:p fromView:self.superview] x:&hx y:&hy] ? self : nil;
 }
-static NSCursor *cursorFor(int hx, int hy) {
+static NSCursor *cursorFor(int mode, int hx, int hy, BOOL dragging) {
+  if (mode == 2)
+    return dragging ? NSCursor.closedHandCursor : NSCursor.openHandCursor;
   if (@available(macOS 15.0, *)) {
     NSCursorFrameResizePosition pos = hx < 0   ? (hy < 0 ? NSCursorFrameResizePositionTopLeft
                                                          : hy > 0 ? NSCursorFrameResizePositionBottomLeft
@@ -444,24 +451,27 @@ static NSCursor *cursorFor(int hx, int hy) {
 }
 - (void)mouseMoved:(NSEvent *)e {
   int hx, hy;
-  if (self.handles && [self grip:[self convertPoint:e.locationInWindow fromView:nil] x:&hx y:&hy])
-    [cursorFor(hx, hy) set];
+  int mode = self.handles ? [self hitKind:[self convertPoint:e.locationInWindow fromView:nil] x:&hx y:&hy] : 0;
+  if (mode)
+    [cursorFor(mode, hx, hy, NO) set];
   else
     [NSCursor.arrowCursor set];
 }
 - (void)mouseExited:(NSEvent *)e {
-  if (!dragX && !dragY)
+  if (!dragMode)
     [NSCursor.arrowCursor set];
 }
 - (void)mouseDown:(NSEvent *)e {
   int hx, hy;
-  if (!self.handles || ![self grip:[self convertPoint:e.locationInWindow fromView:nil] x:&hx y:&hy])
+  int mode = self.handles ? [self hitKind:[self convertPoint:e.locationInWindow fromView:nil] x:&hx y:&hy] : 0;
+  if (!mode)
     return;
+  dragMode = mode;
   dragX = hx;
   dragY = hy;
   dragFrom = [self.window convertPointToScreen:e.locationInWindow];
   fromX = R.x, fromY = R.y, fromW = R.w, fromH = R.h;
-  [cursorFor(hx, hy) set];
+  [cursorFor(mode, hx, hy, YES) set];
 }
 static int recSnapEven(double v, int minSz, int hi) {
   int raw = (int)llround(v);
@@ -543,13 +553,23 @@ static BOOL recResizeAspect(int hx, int hy, int rx, int ry, int rw, int rh, int 
 }
 
 - (void)mouseDragged:(NSEvent *)e {
-  if (!dragX && !dragY)
+  if (!dragMode)
     return;
   CGFloat k = recScreen.backingScaleFactor;
   NSPoint p = [self.window convertPointToScreen:e.locationInWindow];
   int dx = (int)lround((p.x - dragFrom.x) * k), dy = (int)lround((dragFrom.y - p.y) * k);
   int minSz = (int)(64 * k / 2) * 2;
   int ml = R.mx, mt = R.my, mr = R.mx + R.mw, mb = R.my + R.mh;
+  if (dragMode == 2) {
+    int nx = MAX(ml, MIN(mr - fromW, fromX + dx));
+    int ny = MAX(mt, MIN(mb - fromH, fromY + dy));
+    if (nx != R.x || ny != R.y) {
+      R.x = nx, R.y = ny;
+      framePlace();
+      postRect();
+    }
+    return;
+  }
   int arw = R.aspectW, arh = R.aspectH;
   if ((arw <= 0 || arh <= 0) && (e.modifierFlags & NSEventModifierFlagShift) != 0 && fromW > 0 && fromH > 0) {
     arw = fromW;
@@ -585,8 +605,9 @@ static BOOL recResizeAspect(int hx, int hy, int rx, int ry, int rw, int rh, int 
   }
 }
 - (void)mouseUp:(NSEvent *)e {
-  if (!dragX && !dragY)
+  if (!dragMode)
     return;
+  dragMode = 0;
   dragX = dragY = 0;
   recDrawRegion();
   postRect();
