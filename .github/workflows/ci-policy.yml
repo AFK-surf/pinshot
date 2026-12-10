@@ -1,0 +1,22 @@
+name: CI policy
+# AFK-surf's org CI policy (AFK-surf/pion scripts/check-ci-policy.sh, pinned) on every pull request and master push:
+# 3-minute job timeouts (macos.yml:package may wait up to 15 on Apple's notarytool, for a tag or a run by hand alone),
+# per-ref concurrency, the 60s timing steps, and no heavy cache saved from a pull request.
+on:
+  pull_request:
+  push:
+    branches: [master]
+permissions:
+  contents: read
+concurrency:
+  group: ci-policy-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+jobs:
+  ci-policy:
+    uses: AFK-surf/pion/.github/workflows/reusable-ci-policy.yml@38caa7f2d9f37575ba2c9fc0bd6abe768ee045cd
+    with:
+      policy-ref: 38caa7f2d9f37575ba2c9fc0bd6abe768ee045cd
+      default-branch: master
+      max-timeout: 3
+      forbid-pr-cache-save: true
+      allow-notarize-timeouts: macos.yml:package
