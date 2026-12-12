@@ -567,6 +567,17 @@ static inline void ls_dump(LongCore *c, const char *what, int a, int b, int x, i
   if (c->dump_fn) c->dump_fn(c->cb_ctx, what, a, b, x, d);
 }
 
+// Keep a provisional edge for fades and sticky elements. Move the seam inward
+// only as far as the midpoint of the overlap, away from either frame's edge.
+static inline void ls_refresh_edge(LongCore *c, int dst, int src, int band, int shift, int up) {
+  int rows = (band - shift) / 2;
+  if (rows > band / 5) rows = band / 5;
+  if (rows <= 0) return;
+  if (!up) dst -= rows, src -= rows;
+  size_t row = (size_t)c->w * 4;
+  memcpy(c->out + (size_t)dst * row, c->now + (size_t)src * row, (size_t)rows * row);
+}
+
 static inline int ls_step(LongCore *c) {
   if (c->full) return 0;
   if (c->pictures > 0 && memcmp(c->now, c->ref, (size_t)c->w * (size_t)c->h * 4) == 0) {
@@ -654,6 +665,7 @@ static inline int ls_step(LongCore *c) {
         }
         int added = ls_out_put_at(c, c->head_h, c->head_h - c->at - n, c->head_h - c->at);
         if (added > 0) {
+          ls_refresh_edge(c, c->head_h + added, c->head_h - c->at, band, d, 1);
           c->grew_top = 1;
           c->last_dir = -1;
           c->pending_top += added;
@@ -681,7 +693,10 @@ static inline int ls_step(LongCore *c) {
           c->out_h -= c->foot_h;
           ls_out_add_exact(c, from, from + past);
           if (c->foot_h > 0) ls_out_add_exact(c, c->h - c->foot_h, c->h);
-          if (c->out_h > before) c->last_dir = 1;
+          if (c->out_h > before) {
+            ls_refresh_edge(c, before - c->foot_h, from, band, d, 0);
+            c->last_dir = 1;
+          }
         }
         c->at = c->out_h - c->head_h - c->foot_h - band;
       }
