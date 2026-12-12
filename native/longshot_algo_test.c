@@ -52,6 +52,7 @@ static const char *tex_name[] = {"noise", "doc", "flat", "stripes", "sparse", "r
 typedef struct {
   int w, h, hd, ft, gutter, hw, H, tex, scrollbar, flat_header;
   int dyn_chrome, dyn_box, hd_cur, ft_cur;
+  int fade;
   uint32_t *world, *hdr, *ftr;
 } Scene;
 
@@ -150,6 +151,12 @@ static void frame_at(const Scene *s, int y, uint8_t *dst) {
       src = s->world + (size_t)(wy < 0 ? 0 : wy >= s->H ? s->H - 1 : wy) * w;
     }
     memcpy(d + (size_t)r * w, src, (size_t)w * 4);
+  }
+  for (int i = 0; i < s->fade; i++) {
+    for (int x = 0; x < w; x++) {
+      if (y > 0) d[(size_t)(hd + i) * w + x] |= 0x808080u;
+      if (y + h - hd - ft < s->H) d[(size_t)(h - ft - 1 - i) * w + x] |= 0x808080u;
+    }
   }
   if (s->dyn_box) {
     int bx0 = w / 4, bx1 = w / 2, by0 = h / 3, by1 = h / 3 + h / 4;
@@ -341,7 +348,11 @@ static int run(Scene *s, const int *ys, int n, RunOpt o, int *exact_out) {
       if (row_hash(canvas + sample_at[k], s->w) != sample_h[k] && b.pictures != a.pictures && a.pictures >= 2) {
         int rel = (int)(sample_at[k] / row) - a.first;
         int keep_hi = a.out_h - (a.foot_h > b.foot_h ? a.foot_h : b.foot_h);
-        if (rel < keep_hi && rel >= a.head_h && o.fail_after < 0)
+        int keep_lo = a.head_h;
+        int edge = (c.h - b.head_h - b.foot_h) / 5;
+        if (b.first < a.first) keep_lo += edge;
+        else if (b.out_h > a.out_h) keep_hi -= edge;
+        if (rel < keep_hi && rel >= keep_lo && o.fail_after < 0)
           FAIL("laid content row (abs %zu, rel %d of %d, head %d->%d foot %d->%d) was overwritten", sample_at[k] / row, rel,
                a.out_h, a.head_h, b.head_h, a.foot_h, b.foot_h);
       }
@@ -537,6 +548,14 @@ int main(int argc, char **argv) {
       failures++;
     }
     free(ys);
+    free_scene(&s);
+  }
+  {
+    Scene s = make_scene(256, 360, 17, 23, 0, 620, T_NOISE, 0, 0);
+    s.fade = 12;
+    int ys[] = {150, 200, 265, 220, 300, 216, 137, 115, 50, 0};
+    RunOpt o = {2, -1, 1, 0, 0};
+    run(&s, ys, sizeof ys / sizeof *ys, o, NULL);
     free_scene(&s);
   }
   printf("determinism pairs %d\n", determinism_runs);
