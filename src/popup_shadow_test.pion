@@ -62,8 +62,9 @@ test "floating popups: rec_window (ready, recording + discard pill, export card)
     None => (960.0, 720.0)
   }
   let (vp_w, vp_h) = rec_trim_viewport_size()
-  let want_w = dmax(660.0, vp_w) + 20.0 + rec_pad_l + rec_pad_r
-  let want_h = vp_h + 197.0 + rec_pad_t + rec_pad_b
+  let (card_w, card_h) = rec_card_dims(vp_w, vp_h)
+  let want_w = card_w + rec_pad_l + rec_pad_r
+  let want_h = card_h + rec_pad_t + rec_pad_b
   if (cw - want_w).abs() > 1.5 || (ch - want_h).abs() > 1.5 {
     panic("Unified export/trim window size mismatch: laid=\{cw}x\{ch} expected=\{want_w}x\{want_h}")
   }
@@ -92,7 +93,7 @@ test "floating popups: rec_window (ready, recording + discard pill, export card)
   rec_trim_at.set(2400)
   rec_trim_drag.set(2)
   t.frame(ms=16.0)
-  if t.query(view::Role::Button, label=tr("还原")).is_none() {
+  if t.query(view::Role::Button, label=tr("还原裁剪")).is_none() {
     panic("Reset button should be visible when trimmed")
   }
   t.assert_shadow_clip(sigma=3.0, label="rec_window-unified-trim-drag")
@@ -101,6 +102,10 @@ test "floating popups: rec_window (ready, recording + discard pill, export card)
   t.assert_shadow_clip(sigma=3.0, label="rec_window-unified-range-drag")
 
   rec_trim_drag.set(0)
+  rec_opts_open.set(true)
+  t.frame(ms=300.0)
+  t.assert_shadow_clip(sigma=3.0, label="rec_window-unified-options")
+  rec_opts_open.set(false)
   rec_trim_start.set(0)
   rec_trim_end.set(0)
   rec_trim_at.set(0)
