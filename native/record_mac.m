@@ -213,6 +213,18 @@ static struct {
 } R;
 static NSScreen *recScreen;
 static NSMutableSet<NSNumber *> *excluded;
+static NSMutableSet<NSNumber *> *recUiWids;
+
+static BOOL recPointOverUi(NSPoint screenPt) {
+  BOOL hit = NO;
+  for (NSNumber *wid in [recUiWids.allObjects copy]) {
+    if (ps_window_hit_solid(wid.intValue, screenPt))
+      hit = YES;
+  }
+  if (hit)
+    ps_hit_inset_sync_now();
+  return hit;
+}
 
 static NSRect regionPoints(void) {
   return ps_screen_points(recScreen, NSMakeRect(R.x, R.y, R.w, R.h));
@@ -415,6 +427,9 @@ static NSBezierPath *ps_superellipse_path(NSRect r, CGFloat rad) {
 - (NSView *)hitTest:(NSPoint)p {
   if (!self.handles)
     return nil;
+  NSPoint inWin = self.superview ? [self.superview convertPoint:p toView:nil] : p;
+  if (recPointOverUi([self.window convertPointToScreen:inWin]))
+    return nil;
   int hx, hy;
   return [self hitKind:[self convertPoint:p fromView:self.superview] x:&hx y:&hy] ? self : nil;
 }
@@ -450,6 +465,10 @@ static NSCursor *cursorFor(int mode, int hx, int hy, BOOL dragging) {
                                 userInfo:nil]];
 }
 - (void)mouseMoved:(NSEvent *)e {
+  if (self.handles && recPointOverUi([self.window convertPointToScreen:e.locationInWindow])) {
+    [NSCursor.arrowCursor set];
+    return;
+  }
   int hx, hy;
   int mode = self.handles ? [self hitKind:[self convertPoint:e.locationInWindow fromView:nil] x:&hx y:&hy] : 0;
   if (mode)
@@ -462,6 +481,8 @@ static NSCursor *cursorFor(int mode, int hx, int hy, BOOL dragging) {
     [NSCursor.arrowCursor set];
 }
 - (void)mouseDown:(NSEvent *)e {
+  if (self.handles && recPointOverUi([self.window convertPointToScreen:e.locationInWindow]))
+    return;
   int hx, hy;
   int mode = self.handles ? [self hitKind:[self convertPoint:e.locationInWindow fromView:nil] x:&hx y:&hy] : 0;
   if (!mode)
@@ -1347,6 +1368,7 @@ int32_t ps_rec_prepare(int32_t x, int32_t y, int32_t w, int32_t h) {
                                                 }];
   }
   frameHide();
+  [recUiWids removeAllObjects];
   if (w < 16 || h < 16)
     return 0;
   NSScreen *screen = nil;
@@ -2747,6 +2769,7 @@ void ps_rec_end(void) {
   masterPreview = nil;
   recScreen = nil;
   [excluded removeAllObjects];
+  [recUiWids removeAllObjects];
   if (p) {
     if (expGroup && atomic_load(&expRunning)) {
       dispatch_group_notify(expGroup, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
@@ -2763,9 +2786,13 @@ void ps_rec_exclude(int32_t wid) {
   if (!w)
     return;
   mb_app_window_clear(wid);
+  w.level = NSFloatingWindowLevel + 1;
   if (!excluded)
     excluded = [NSMutableSet set];
   [excluded addObject:@(w.windowNumber)];
+  if (!recUiWids)
+    recUiWids = [NSMutableSet set];
+  [recUiWids addObject:@(wid)];
   if (!getenv("PINSHOT_REC_SHOW"))
     w.sharingType = NSWindowSharingNone;
 }

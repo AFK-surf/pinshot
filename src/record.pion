@@ -258,6 +258,9 @@ fn rec_aspect_pick(idx : Int) -> Unit {
   signals::start_batch()
   aspect_idx.set(idx)
   rec_aspect_open.set(false)
+  if rec_fps_open.untracked() {
+    rec_fps_open.set(false)
+  }
   if idx > 0 {
     let m = rec_mon.v
     let p = rec_part.v
@@ -274,6 +277,7 @@ fn rec_aspect_pick(idx : Int) -> Unit {
     rec_part_sig.set(next)
   }
   signals::end_batch()
+  rec_bar_place()
   rec_size_sync()
 }
 
@@ -1047,6 +1051,31 @@ fn rec_clamp_y(y : Int, h : Int) -> Int {
   clampi(y, wk.y - (rec_pad_t * k).round().to_int(), wk.bottom() - h + (rec_pad_b * k).round().to_int())
 }
 
+fn rec_bar_anchor_pos(win_w : Int, win_h : Int, content_w~ : Int = 0, content_h~ : Int = 0) -> (Int, Int) {
+  let wk = rec_work.v
+  let p = rec_part.v
+  let k = if rec_scale.v > 0.0 { rec_scale.v } else { 1.0 }
+  let gap = (8.0 * k).round().to_int()
+  let pad_l = (rec_pad_l * k).round().to_int()
+  let pad_t = (rec_pad_t * k).round().to_int()
+  let pad_r = (rec_pad_r * k).round().to_int()
+  let pad_b = (rec_pad_b * k).round().to_int()
+  let slack_l = if content_w > 0 && content_w < win_w { win_w - content_w } else { 0 }
+  let min_x = wk.x - slack_l - pad_l
+  let max_x = wk.right() - win_w + pad_r
+  let xx = clampi(p.right() - win_w + pad_r, min_x, max_x)
+  let eff_h = if content_h > 0 && content_h < win_h { content_h } else { win_h }
+  let card_h = eff_h - pad_t - pad_b
+  let yy = if p.bottom() + gap + card_h <= wk.bottom() {
+    p.bottom() + gap - pad_t
+  } else if p.y - gap - card_h >= wk.y {
+    p.y - gap - card_h - pad_t
+  } else {
+    clampi(p.bottom() - gap - card_h, wk.y, wk.bottom() - card_h) - pad_t
+  }
+  (xx, yy)
+}
+
 fn rec_initial_rect(pt_w : Double, pt_h : Double) -> (Int, Int, Int, Int) {
   let m = rec_mon.v
   let k = rec_scale.v
@@ -1059,23 +1088,50 @@ fn rec_initial_rect(pt_w : Double, pt_h : Double) -> (Int, Int, Int, Int) {
       (xx, yy, ww, hh)
     }
     None => {
-      let wk = rec_work.v
-      let p = rec_part.v
       let ww = (pt_w * k).round().to_int()
       let hh = (pt_h * k).round().to_int()
-      let gap = (8.0 * k).round().to_int()
-      let pad_t = (rec_pad_t * k).round().to_int()
-      let pad_b = (rec_pad_b * k).round().to_int()
-      let xx = rec_clamp_x(p.x + p.w - ww + (rec_pad_r * k).round().to_int(), ww)
-      let yy = if p.bottom() + gap - pad_t + hh - pad_b <= wk.bottom() {
-        p.bottom() + gap - pad_t
-      } else if p.y - gap + pad_b - hh + pad_t >= wk.y {
-        p.y - gap + pad_b - hh
-      } else {
-        rec_clamp_y(p.y + (p.h - hh) / 2, hh)
-      }
+      let (xx, yy) = rec_bar_anchor_pos(ww, hh)
       (xx, yy, ww, hh)
     }
+  }
+}
+
+fn rec_bar_place() -> Unit {
+  if rec_wid.v == 0 || rec_phase.untracked() != 0 || rec_closing_overlay.v {
+    return
+  }
+  let p = rec_part.v
+  if p.w <= 0 || p.h <= 0 {
+    return
+  }
+  let k = if rec_scale.v > 0.0 { rec_scale.v } else { 1.0 }
+  let r = numbers_of(text_of(ps_window_rect(rec_wid.v)))
+  let (pw, ph) = rec_placed_size.v
+  let win_w = if pw > 0 { pw } else if r.length() >= 4 { r[2].round().to_int() } else { 0 }
+  let win_h = if ph > 0 { ph } else if r.length() >= 4 { r[3].round().to_int() } else { 0 }
+  if win_w <= 0 || win_h <= 0 {
+    return
+  }
+  let (cw, ch) = match rec_content.v {
+    Some(c) => {
+      let (lw, lh) = c.laid_size()
+      if lw >= 20.0 && lh >= 20.0 {
+        ((lw * k).ceil().to_int(), (lh * k).ceil().to_int())
+      } else {
+        (0, 0)
+      }
+    }
+    None => (0, 0)
+  }
+  let (nx, ny) = rec_bar_anchor_pos(win_w, win_h, content_w=cw, content_h=ch)
+  let same = r.length() >= 4 &&
+    r[0].round().to_int() == nx &&
+    r[1].round().to_int() == ny &&
+    r[2].round().to_int() == win_w &&
+    r[3].round().to_int() == win_h
+  if !same {
+    rec_placed_size.v = (win_w, win_h)
+    ps_place(rec_wid.v, nx, ny, win_w, win_h, 1, 0)
   }
 }
 
@@ -1379,7 +1435,11 @@ fn rec_rect_told(x : Int, y : Int, w : Int, h : Int) -> Unit {
   if rec_aspect_open.untracked() {
     rec_aspect_open.set(false)
   }
+  if rec_fps_open.untracked() {
+    rec_fps_open.set(false)
+  }
   signals::end_batch()
+  rec_bar_place()
   rec_size_sync()
 }
 
@@ -4170,6 +4230,9 @@ fn rec_size_window(root : view::View) -> Unit {
                 if rec_aspect_open.untracked() {
                   rec_aspect_open.set(false)
                 }
+                if rec_fps_open.untracked() {
+                  rec_fps_open.set(false)
+                }
               }
             }
             view::DragIs::Moved => {
@@ -4192,6 +4255,7 @@ fn rec_size_window(root : view::View) -> Unit {
                 ps_rec_set_rect(next.x, next.y, next.w, next.h)
                 rec_part.v = next
                 rec_part_sig.set(next)
+                rec_bar_place()
                 rec_size_sync()
               }
             }

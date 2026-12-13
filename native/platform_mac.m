@@ -554,6 +554,29 @@ static void psHitInsetSync(void) {
   }
 }
 
+BOOL ps_window_hit_solid(int wid, NSPoint screenPt) {
+  NSWindow *w = mb_app_window_of(wid);
+  if (!w || !w.visible) return NO;
+  NSNumber *key = @(wid);
+  if ([cloakedWids containsObject:key]) return NO;
+  NSRect f = w.frame;
+  NSValue *insVal = hitInsets[key];
+  if (insVal) {
+    NSEdgeInsets ins = [insVal edgeInsetsValue];
+    CGFloat s = w.backingScaleFactor > 0 ? w.backingScaleFactor : 1.0;
+    CGFloat x0 = NSMinX(f) + ins.left / s;
+    CGFloat y0 = NSMinY(f) + ins.bottom / s;
+    CGFloat rw = MAX(0.0, NSWidth(f) - (ins.left + ins.right) / s);
+    CGFloat rh = MAX(0.0, NSHeight(f) - (ins.top + ins.bottom) / s);
+    f = NSMakeRect(x0, y0, rw, rh);
+  }
+  return NSPointInRect(screenPt, f);
+}
+
+void ps_hit_inset_sync_now(void) {
+  psHitInsetSync();
+}
+
 void ps_cloak(int wid, int on) {
   NSWindow *w = mb_app_window_of(wid);
   if (!cloakedWids) cloakedWids = [NSMutableSet set];

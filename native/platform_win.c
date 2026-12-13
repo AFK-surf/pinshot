@@ -1666,6 +1666,26 @@ static void ps_hit_inset_sync(HWND h) {
   }
 }
 
+int ps_hwnd_hit_solid(HWND h, int sx, int sy) {
+  if (!h || !IsWindow(h) || !IsWindowVisible(h)) return 0;
+  if (GetPropW(h, L"PinShot.Closing")) return 0;
+  RECT wr;
+  if (!GetWindowRect(h, &wr)) return 0;
+  int il = 0, it = 0, ir = 0, ib = 0;
+  UINT_PTR packed = (UINT_PTR)GetPropW(h, L"PinShot.HitInset");
+  if (packed) {
+    il = (int)(packed & 0xFFFF);
+    it = (int)((packed >> 16) & 0xFFFF);
+    ir = (int)((packed >> 32) & 0xFFFF);
+    ib = (int)((packed >> 48) & 0xFFFF);
+  }
+  return (sx >= wr.left + il && sy >= wr.top + it && sx < wr.right - ir && sy < wr.bottom - ib) ? 1 : 0;
+}
+
+void ps_hwnd_hit_sync(HWND h) {
+  ps_hit_inset_sync(h);
+}
+
 static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR wid) {
   (void)id;
   switch (msg) {
