@@ -883,3 +883,96 @@ test "record: export options open from the summary chip, pick without closing, a
   rec_exp_fmt.set(saved.2)
   rec_exp_scale.set(saved.3)
 }
+
+test "record: an earlier export shows as copied again only while the clipboard still holds it" {
+  let saved = (rec_part.v, rec_exp_fmt.untracked(), rec_exp_qual.untracked(), rec_exp_scale.untracked(), rec_exp_gif_fps.untracked(), rec_exp_gif_scale.untracked())
+  rec_test_reset_editor()
+  rec_part.v = Rect::{ x: 0, y: 0, w: 1920, h: 1080 }
+  rec_ms.set(8000)
+  rec_trim_start.set(0)
+  rec_trim_end.set(8000)
+  rec_exp_fmt.set(1)
+  rec_exp_qual.set(0)
+  rec_exp_scale.set(0)
+  rec_exp_gif_fps.set(15)
+  rec_exp_gif_scale.set(1080)
+  let mp4 = rec_current_key()
+  rec_exports[mp4] = ("C:/x/a.mp4", 1048576.0)
+  rec_last_copied_key.v = mp4
+  rec_phase.set(6)
+  rec_exp_fmt.set(2)
+  rec_sync_combo_state()
+  if rec_phase.untracked() != 4 {
+    panic("a GIF never exported shows phase \{rec_phase.untracked()}, want 4")
+  }
+  rec_exp_fmt.set(1)
+  rec_sync_combo_state()
+  if rec_phase.untracked() != 6 {
+    panic("back on the MP4 still on the clipboard: phase \{rec_phase.untracked()}, want 6")
+  }
+  rec_exp_fmt.set(2)
+  rec_sync_combo_state()
+  let gif = rec_current_key()
+  rec_exports[gif] = ("C:/x/a.gif", 524288.0)
+  rec_last_copied_key.v = gif
+  rec_phase.set(6)
+  rec_exp_fmt.set(1)
+  rec_sync_combo_state()
+  if rec_phase.untracked() != 4 {
+    panic("back on the MP4 after the GIF took the clipboard: phase \{rec_phase.untracked()}, want 4 (Copy)")
+  }
+  rec_exp_fmt.set(2)
+  rec_sync_combo_state()
+  if rec_phase.untracked() != 6 || rec_path.untracked() != "C:/x/a.gif" {
+    panic("back on the GIF still on the clipboard: phase \{rec_phase.untracked()} path \{rec_path.untracked()}")
+  }
+  rec_clear_exports()
+  if rec_last_copied_key.v != "" {
+    panic("clearing the exports kept the copied key")
+  }
+  rec_phase.set(0)
+  rec_ms.set(0)
+  rec_trim_end.set(0)
+  rec_path.set("")
+  rec_part.v = saved.0
+  rec_exp_fmt.set(saved.1)
+  rec_exp_qual.set(saved.2)
+  rec_exp_scale.set(saved.3)
+  rec_exp_gif_fps.set(saved.4)
+  rec_exp_gif_scale.set(saved.5)
+}
+
+test "record: a recording that fails to start shows only its error and Close in the bar's shape" {
+  rec_test_reset_editor()
+  rec_ms.set(0)
+  rec_phase.set(0)
+  let t = ui::Tester::tree(rec_window, w=1000.0, h=800.0)
+  t.frames_unjudged(true)
+  t.frame(ms=16.0)
+  rec_fail_capture("启动录屏失败")
+  t.frame(ms=400.0)
+  if rec_phase.untracked() != 7 || !rec_capture_failed.untracked() || rec_enter_does(7) != "close" {
+    panic("start failure: phase \{rec_phase.untracked()} failed=\{rec_capture_failed.untracked()} enter=\{rec_enter_does(7)}")
+  }
+  if t.find("重试").is_some() || t.find("关闭").is_none() || t.find("启动录屏失败").is_none() {
+    panic("a recording that failed to start opened the export editor instead of its error and Close")
+  }
+  for b in t.boxes_held() {
+    if (b.radius - 18.0).abs() < 0.01 {
+      panic("the failed recording's pill took the editor's 18pt corners")
+    }
+  }
+  t.key(ui::key_escape)
+  t.frame(ms=16.0)
+  if rec_confirm_discard.untracked() {
+    panic("Esc after a recording that failed to start asked to discard nothing")
+  }
+  rec_capture_failed.set(false)
+  rec_err.set("")
+  rec_phase.set(0)
+  t.frame(ms=16.0)
+  rec_root.v = None
+  rec_content.v = None
+  t.frames_unjudged(false)
+  t.dispose()
+}

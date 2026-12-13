@@ -96,6 +96,9 @@ let rec_exports_ver : signals::Signal[Int] = signals::signal(0)
 
 let rec_exporting_key : signals::Ref[String] = signals::ref_new("")
 
+/// The export last put on the clipboard: an earlier export is shown as copied only while it still is.
+let rec_last_copied_key : signals::Ref[String] = signals::ref_new("")
+
 let rec_copied_note : signals::Signal[Bool] = signals::signal(false)
 
 let rec_copied_cancel : signals::Ref[() -> Unit] = signals::ref_new(fn() {  })
@@ -823,6 +826,7 @@ fn rec_load_preview() -> Unit {
 fn rec_clear_exports() -> Unit {
   rec_exports.clear()
   rec_exporting_key.v = ""
+  rec_last_copied_key.v = ""
   rec_copied_note.set(false)
   rec_exports_ver.set(rec_exports_ver.untracked() + 1)
 }
@@ -833,7 +837,7 @@ fn rec_sync_combo_state() -> Unit {
   }
   let key = rec_current_key()
   match rec_exports.get(key) {
-    Some((p, b)) => {
+    Some((p, b)) if key == rec_last_copied_key.v => {
       signals::start_batch()
       rec_path.set(p)
       rec_exp_bytes.set(b)
@@ -841,7 +845,7 @@ fn rec_sync_combo_state() -> Unit {
       rec_phase.set(6)
       signals::end_batch()
     }
-    None => {
+    _ => {
       signals::start_batch()
       rec_copied_note.set(false)
       if rec_phase.untracked() == 6 || rec_phase.untracked() == 7 {
@@ -1385,12 +1389,20 @@ fn rec_start_now() -> Unit {
   rec_size_sync()
   ps_rec_input_show(if rec_input.untracked() { 1 } else { 0 })
   if ps_rec_start(fps, cur, aud) == 0 {
-    rec_err.set(tr("启动录屏失败"))
-    rec_phase.set(7)
+    rec_fail_capture(tr("启动录屏失败"))
     log("rec: failed to start")
     return
   }
   log("rec: started fps=\{fps} cursor=\{cur} audio=\{aud}")
+}
+
+/// The recording itself failed: no master to export, so only its error and Close are shown.
+fn rec_fail_capture(err : String) -> Unit {
+  signals::start_batch()
+  rec_err.set(err)
+  rec_capture_failed.set(true)
+  rec_phase.set(7)
+  signals::end_batch()
 }
 
 fn rec_toggle_pause() -> Unit {
@@ -1451,6 +1463,7 @@ fn rec_run_export(ask_dialog : Bool) -> Unit {
         let r = ps_rec_reuse(cstr(cached_path), cstr(test_out))
         if r == 1 {
           let final_path = if test_out != "" { test_out } else { cached_path }
+          rec_last_copied_key.v = key
           shutter()
           signals::start_batch()
           rec_path.set(final_path)
@@ -1476,6 +1489,7 @@ fn rec_run_export(ask_dialog : Bool) -> Unit {
         let r = ps_rec_reuse(cstr(cached_path), cstr(chosen_dest))
         if r == 1 {
           shutter()
+          rec_last_copied_key.v = key
           rec_exports[key] = (chosen_dest, cached_bytes)
           signals::start_batch()
           rec_exports_ver.set(rec_exports_ver.untracked() + 1)
@@ -1772,6 +1786,7 @@ fn rec_told(
       signals::start_batch()
       if k != "" && final_path != "" {
         rec_exports[k] = (final_path, bytes)
+        rec_last_copied_key.v = k
         rec_exports_ver.set(rec_exports_ver.untracked() + 1)
       }
       rec_exp_bytes.set(bytes)
@@ -1799,11 +1814,15 @@ fn rec_told(
     "error" => {
       ps_rec_stop(1)
       ps_capture_open(0)
-      signals::start_batch()
-      rec_err.set(if err != "" { tr(err) } else { tr("录屏失败") })
-      rec_capture_failed.set(rec_phase.untracked() < 4)
-      rec_phase.set(7)
-      signals::end_batch()
+      let msg = if err != "" { tr(err) } else { tr("录屏失败") }
+      if rec_phase.untracked() < 4 {
+        rec_fail_capture(msg)
+      } else {
+        signals::start_batch()
+        rec_err.set(msg)
+        rec_phase.set(7)
+        signals::end_batch()
+      }
       rec_schedule_fit(false)
       log("rec: error \{err}")
     }
@@ -2404,7 +2423,7 @@ fn rec_window(root : view::View) -> Unit {
 
       let _ = content.box(fn(shell) {
         rec_shell.v = Some(shell)
-        let is_exp = fn() { rec_phase.get() >= 4 }
+        let is_exp = fn() { rec_phase.get() >= 4 && !rec_capture_failed.get() }
         let exp_p = motion::eased_on(shell, is_exp, motion_tween(185.0))
         let rec_moves_ref : signals::Ref[Option[motion::Moves]] = signals::ref_new(None)
         let rec_parts : Array[view::View] = []
