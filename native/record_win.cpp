@@ -217,6 +217,8 @@ static int copy_file_to_clipboard(const std::wstring &path) {
 }
 
 extern "C" void ps_update_region_frame(HWND hwnd, int rx, int ry, int rw, int rh, COLORREF color, int dashed, int handles);
+extern "C" int ps_hwnd_hit_solid(HWND h, int sx, int sy);
+extern "C" void ps_hwnd_hit_sync(HWND h);
 
 static struct {
   int prepared;
@@ -224,6 +226,7 @@ static struct {
   HMONITOR mon;
   int mx, my, mw, mh;
   HWND frame;
+  std::vector<HWND> ui_hwnds;
   COLORREF frame_color;
   int frame_dashed;
   int frame_interactive;
@@ -478,10 +481,81 @@ static bool rec_resize_aspect(int hx, int hy, int rx, int ry, int rw, int rh, in
   return false;
 }
 
+static bool rec_is_ui_hwnd(HWND h) {
+  for (HWND u : R.ui_hwnds) {
+    if (u == h) return true;
+  }
+  return false;
+}
+
+static HWND rec_lowest_ui_hwnd(bool *frame_above) {
+  if (frame_above) *frame_above = false;
+  if (R.ui_hwnds.empty()) return NULL;
+  R.ui_hwnds.erase(
+      std::remove_if(R.ui_hwnds.begin(), R.ui_hwnds.end(), [](HWND u) { return !u || !IsWindow(u); }),
+      R.ui_hwnds.end());
+  if (R.ui_hwnds.empty()) return NULL;
+  HWND lowest = NULL;
+  bool seen_frame = false;
+  for (HWND w = GetTopWindow(NULL); w; w = GetWindow(w, GW_HWNDNEXT)) {
+    LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+    if (!(ex & WS_EX_TOPMOST)) break;
+    if (w == R.frame) {
+      seen_frame = true;
+      continue;
+    }
+    if (rec_is_ui_hwnd(w) && IsWindowVisible(w)) {
+      lowest = w;
+      if (seen_frame && frame_above) *frame_above = true;
+    }
+  }
+  return lowest;
+}
+
+static void rec_frame_keep_below(void) {
+  if (!R.frame || !IsWindow(R.frame)) return;
+  bool above = false;
+  HWND below = rec_lowest_ui_hwnd(&above);
+  if (below && above) {
+    SetWindowPos(R.frame, below, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  }
+}
+
+static bool rec_point_over_ui(int sx, int sy) {
+  bool hit = false;
+  for (size_t i = 0; i < R.ui_hwnds.size(); ) {
+    HWND u = R.ui_hwnds[i];
+    if (!u || !IsWindow(u)) {
+      R.ui_hwnds.erase(R.ui_hwnds.begin() + (ptrdiff_t)i);
+      continue;
+    }
+    if (ps_hwnd_hit_solid(u, sx, sy)) {
+      ps_hwnd_hit_sync(u);
+      hit = true;
+    }
+    i++;
+  }
+  return hit;
+}
+
 static LRESULT CALLBACK rec_frame_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_MOUSEACTIVATE) {
+    return MA_NOACTIVATE;
+  }
+  if (msg == WM_WINDOWPOSCHANGING) {
+    WINDOWPOS *pos = (WINDOWPOS *)lp;
+    if (pos && !(pos->flags & (SWP_NOZORDER | SWP_HIDEWINDOW))) {
+      HWND below = rec_lowest_ui_hwnd(NULL);
+      if (below && pos->hwndInsertAfter != HWND_BOTTOM && pos->hwndInsertAfter != HWND_NOTOPMOST) {
+        pos->hwndInsertAfter = below;
+      }
+    }
+    return 0;
+  }
   if (msg == WM_NCHITTEST) {
     if (!R.frame_interactive) return HTTRANSPARENT;
     int sx = (int)(short)LOWORD(lp), sy = (int)(short)HIWORD(lp);
+    if (rec_point_over_ui(sx, sy)) return HTTRANSPARENT;
     int hx = 0, hy = 0;
     return rec_frame_hit(h, sx, sy, &hx, &hy) ? HTCLIENT : HTTRANSPARENT;
   }
@@ -489,7 +563,10 @@ static LRESULT CALLBACK rec_frame_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     int mode = R.drag_mode, hx = R.drag_hx, hy = R.drag_hy;
     if (mode == 0) {
       POINT pt;
-      if (GetCursorPos(&pt)) mode = rec_frame_hit(h, pt.x, pt.y, &hx, &hy);
+      if (GetCursorPos(&pt)) {
+        if (rec_point_over_ui(pt.x, pt.y)) return FALSE;
+        mode = rec_frame_hit(h, pt.x, pt.y, &hx, &hy);
+      }
     }
     if (mode != 0) {
       SetCursor(LoadCursor(NULL, rec_frame_cursor_for(mode, hx, hy)));
@@ -499,9 +576,11 @@ static LRESULT CALLBACK rec_frame_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == WM_LBUTTONDOWN && R.frame_interactive) {
     POINT pt;
     if (GetCursorPos(&pt)) {
+      if (rec_point_over_ui(pt.x, pt.y)) return 0;
       int hx = 0, hy = 0;
       int mode = rec_frame_hit(h, pt.x, pt.y, &hx, &hy);
       if (mode != 0) {
+        rec_frame_keep_below();
         R.drag_mode = mode;
         R.drag_hx = hx;
         R.drag_hy = hy;
@@ -631,6 +710,7 @@ static void rec_frame_show(COLORREF color, int dashed, int interactive) {
   }
   ps_update_region_frame(R.frame, R.x, R.y, R.w, R.h, color, dashed, interactive);
   ShowWindow(R.frame, SW_SHOWNOACTIVATE);
+  rec_frame_keep_below();
 }
 
 static void rec_frame_hide(void) {
@@ -3834,6 +3914,7 @@ int32_t ps_rec_prepare(int32_t x, int32_t y, int32_t w, int32_t h) {
   if (InterlockedCompareExchange(&R.running, 0, 0) != 0 || InterlockedCompareExchange(&R.exporting, 0, 0) != 0) return 0;
   rec_frame_hide();
   rec_draw_close();
+  R.ui_hwnds.clear();
   if (w < 16 || h < 16) return 0;
   POINT c = {x + w / 2, y + h / 2};
   HMONITOR mon = MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST);
@@ -4217,6 +4298,7 @@ void ps_rec_end(void) {
   rec_master_rd_close();
   rec_frame_hide();
   rec_draw_close();
+  R.ui_hwnds.clear();
   InterlockedIncrement(&T.session);
   HANDLE tth = NULL;
   AcquireSRWLockExclusive(&T.lock);
@@ -4324,6 +4406,9 @@ extern void mb_render_set_clear(int wid, int on);
 void ps_rec_exclude(int32_t wid) {
   HWND h = (HWND)mb_app_hwnd_of(wid);
   if (!h) return;
+  if (std::find(R.ui_hwnds.begin(), R.ui_hwnds.end(), h) == R.ui_hwnds.end()) {
+    R.ui_hwnds.push_back(h);
+  }
   mb_render_set_clear(wid, 1);
   DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_DONOTROUND;
   DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof corner);
@@ -4331,6 +4416,7 @@ void ps_rec_exclude(int32_t wid) {
   DwmSetWindowAttribute(h, 34 /* DWMWA_BORDER_COLOR */, &no_border, sizeof no_border);
   const char *cl = getenv("PINSHOT_TEST_CLOAKED");
   if (!cl || !cl[0]) rec_exclude_hwnd(h);
+  rec_frame_keep_below();
 }
 
 }

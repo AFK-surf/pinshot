@@ -476,3 +476,101 @@ test "record: capture-to-record flag opens on recent request and hides annotatio
   capture_translate_asked.v = -1.0e9
   capture_record_asked.v = -1.0e9
 }
+
+test "record: rec_bar_anchor_pos tracks selection moves, flips above near bottom, and respects left slack" {
+  let saved = (rec_mon.v, rec_work.v, rec_part.v, rec_scale.v)
+  let r = rng(43)
+  for _ in 0..<2000 {
+    let k = r.pick([100, 125, 150, 200]).to_double() / 100.0
+    let wk = Rect::{ x: r.int(-2560, 2560), y: r.int(-1080, 1080), w: r.int(1280, 3840), h: r.int(720, 2160) }
+    rec_mon.v = wk
+    rec_work.v = wk
+    rec_scale.v = k
+    let pl = (rec_pad_l * k).round().to_int()
+    let pr = (rec_pad_r * k).round().to_int()
+    let pt = (rec_pad_t * k).round().to_int()
+    let pb = (rec_pad_b * k).round().to_int()
+    let gap = (8.0 * k).round().to_int()
+    let card_w = (r.double(240.0, 340.0) * k).round().to_int()
+    let card_h = (bar_height * k).round().to_int()
+    let content_w = card_w + pl + pr
+    let content_h = card_h + pt + pb
+    let slack = if r.chance(2) { r.int(0, (320.0 * k).round().to_int()) } else { 0 }
+    let win_w = content_w + slack
+    let win_h = content_h
+    let pw = r.int(80, wk.w)
+    let ph = r.int(80, wk.h)
+    let px = wk.x + r.int(0, wk.w - pw)
+    let py = wk.y + r.int(0, wk.h - ph)
+    rec_part.v = Rect::{ x: px, y: py, w: pw, h: ph }
+    let (wx, wy) = rec_bar_anchor_pos(win_w, win_h, content_w=content_w, content_h=content_h)
+    let card_l = wx + slack + pl
+    let card_r = wx + win_w - pr
+    let card_t = wy + pt
+    let card_b = card_t + card_h
+    if card_l < wk.x || card_r > wk.right() || card_t < wk.y || card_b > wk.bottom() {
+      panic("anchored card (\{card_l},\{card_t}..\{card_r},\{card_b}) escaped work (\{wk.x},\{wk.y} \{wk.w}x\{wk.h})")
+    }
+    if px + pw - card_w >= wk.x && px + pw <= wk.right() && card_r != px + pw {
+      panic("anchored card right \{card_r} != selection right \{px + pw}")
+    }
+    if py + ph + gap + card_h <= wk.bottom() {
+      if card_t != py + ph + gap {
+        panic("anchored card top \{card_t} != below selection \{py + ph + gap}")
+      }
+    } else if py - gap - card_h >= wk.y {
+      if card_b != py - gap {
+        panic("anchored card bottom \{card_b} != above selection \{py - gap}")
+      }
+    }
+  }
+  rec_mon.v = Rect::{ x: 0, y: 0, w: 1920, h: 1080 }
+  rec_work.v = Rect::{ x: 0, y: 0, w: 1920, h: 1040 }
+  rec_scale.v = 1.0
+  let pl = rec_pad_l.round().to_int()
+  let pr = rec_pad_r.round().to_int()
+  let pt = rec_pad_t.round().to_int()
+  let pb = rec_pad_b.round().to_int()
+  let win_w = 300 + pl + pr
+  let win_h = bar_height.round().to_int() + pt + pb
+  rec_part.v = Rect::{ x: 200, y: 200, w: 600, h: 400 }
+  let (x0, y0) = rec_bar_anchor_pos(win_w, win_h)
+  rec_part.v = Rect::{ x: 320, y: 270, w: 600, h: 400 }
+  let (x1, y1) = rec_bar_anchor_pos(win_w, win_h)
+  if x1 - x0 != 120 || y1 - y0 != 70 {
+    panic("bar did not translate 1:1 with selection move: (\{x0},\{y0}) -> (\{x1},\{y1})")
+  }
+  rec_part.v = Rect::{ x: 320, y: 630, w: 600, h: 400 }
+  let (_, y_flip) = rec_bar_anchor_pos(win_w, win_h)
+  if y_flip + pt + bar_height.round().to_int() != 630 - 8 {
+    panic("bar did not flip above selection near bottom edge: y=\{y_flip}")
+  }
+  let (m0, w0, p0, k0) = saved
+  rec_mon.v = m0
+  rec_work.v = w0
+  rec_part.v = p0
+  rec_scale.v = k0
+}
+
+test "record: rec_rect_told updates selection and dismisses open aspect and fps menus" {
+  let saved = (rec_wid.v, rec_phase.untracked(), rec_part.v, rec_part_sig.untracked(), rec_aspect_open.untracked(), rec_fps_open.untracked(), rec_closing_overlay.v)
+  rec_wid.v = 99
+  rec_closing_overlay.v = true
+  rec_phase.set(0)
+  rec_aspect_open.set(true)
+  rec_fps_open.set(true)
+  rec_rect_told(140, 180, 640, 360)
+  if rec_part.v != (Rect::{ x: 140, y: 180, w: 640, h: 360 }) || rec_part_sig.untracked() != rec_part.v {
+    panic("rec_rect_told did not update rec_part")
+  }
+  if rec_aspect_open.untracked() || rec_fps_open.untracked() {
+    panic("rec_rect_told left aspect/fps popup open")
+  }
+  rec_wid.v = saved.0
+  rec_phase.set(saved.1)
+  rec_part.v = saved.2
+  rec_part_sig.set(saved.3)
+  rec_aspect_open.set(saved.4)
+  rec_fps_open.set(saved.5)
+  rec_closing_overlay.v = saved.6
+}
