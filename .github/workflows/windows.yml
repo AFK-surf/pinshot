@@ -60,6 +60,7 @@ jobs:
           persist-credentials: false
 
       - name: Check UI and release metadata
+        timeout-minutes: 1
         shell: bash
         run: |
           python pinshot/scripts/check-ui-contracts.py
