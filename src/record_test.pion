@@ -1130,8 +1130,9 @@ test "record: failed capture ignores seek and trim keys" {
   let t = ui::Tester::tree(rec_window, w=1000.0, h=800.0)
   t.frames_unjudged(true)
   t.frame()
-  for key in [ui::key_code_right, ui::key_of_char('i'), ui::key_of_char('o')] {
+  for key in [ui::key_space, ui::key_code_right, ui::key_of_char('i'), ui::key_of_char('o')] {
     t.key(key)
+    assert_true(!rec_trim_playing.untracked())
     assert_eq(rec_trim_at.untracked(), 1200)
     assert_eq(rec_trim_start.untracked(), 0)
     assert_eq(rec_trim_end.untracked(), 8000)

@@ -164,8 +164,10 @@ fn save_out() -> Unit {
   }
   exporting.v = "save"
   ps_cloak(0, 1)
+  let generation = frozen_n.v
+  let active = fn() { capturing.untracked() && frozen_n.v == generation && exporting.v == "save" }
   let save = fn(png : Option[Bytes]) {
-    if !capturing.untracked() || exporting.v != "save" { return }
+    if !active() { return }
     match png {
       Some(png) => {
         let s = settings.untracked()
@@ -173,10 +175,10 @@ fn save_out() -> Unit {
           // Run the modal save dialog after view_frame clears frame_running so its nested
           // Win32 message loop can drain mb_post (WM_MB_POSTED) instead of wedging the queue.
           ui::after_frame(fn() {
-            if !capturing.untracked() || exporting.v != "save" { return }
+            if !active() { return }
             ps_hide(0)
             let path = text_of(ps_save_dialog(-1, cstr(s.save_dir), cstr(file_name())))
-            if !capturing.untracked() || exporting.v != "save" { return }
+            if !active() { return }
             exporting.v = ""
             if path != "" {
               write_picture_file(path, png)

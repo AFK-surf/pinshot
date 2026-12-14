@@ -134,8 +134,12 @@ fn long_src_per_pt() -> Double {
   long_scale.v / long_preview_k()
 }
 
+fn long_can_open() -> Bool {
+  long_shot_here() && exporting.v == "" && long_wid.v == 0 && rec_wid.v == 0
+}
+
 fn long_out() -> Unit {
-  if !long_shot_here() || exporting.v != "" || long_wid.v != 0 || rec_wid.v != 0 {
+  if !long_can_open() {
     return
   }
   let r = match sel.untracked() {

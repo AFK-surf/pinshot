@@ -274,3 +274,26 @@ test "overlay: toolbar close protects marks" {
   overlay_request_close()
   assert_true(!capturing.untracked())
 }
+
+test "capture OCR: Save exports the displayed translation" {
+  let saved = settings.untracked()
+  if ui::env("PINSHOT_TEST") != "1" || ui::env("PINSHOT_TEST_ID") == "" { return }
+  settings.set(Settings::{ ..saved, ask_where: false, sound: false, save_dir: text_of(ps_data_dir()), save_format: 0 })
+  let p = new_pin(tiny_png(), 32, 32)
+  capturing.set(true)
+  sel.set(Some(Rect::{ x: 0, y: 0, w: 32, h: 32 }))
+  cap_text.set(Some(p))
+  p.tr.set(TrReady(TrShown::{ key: "tr:save", pic: utf8_encode("translated"), words: [], full: "" }))
+  p.tr_on.set(true)
+  assert_eq(pin_out_picture(p).length(), 10)
+  cap_text_action("save", p)
+  settings.set(saved)
+  assert_true(!capturing.untracked() && exporting.v == "")
+}
+
+test "longshot: cannot start over a recording window" {
+  rec_wid.v = 987010
+  let blocked = !long_can_open()
+  rec_wid.v = 0
+  assert_true(blocked)
+}

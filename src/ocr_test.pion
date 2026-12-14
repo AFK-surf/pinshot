@@ -695,3 +695,16 @@ test "pin: Ctrl wheel lands on every opacity preset in both directions" {
   pins.remove(what)
   pin_roots.remove(987004)
 }
+
+test "ocr: reading leaves room for the close button without Translate" {
+  let p = new_pin(tiny_png(), 400, 200)
+  p.ocr_on.set(true)
+  p.ocr.set(PinOcr::Reading)
+  let width = ocr_bar_width(p) + 12.0
+  let t = ui::Tester::tree(fn(root) { ocr_floating_bar(root, p) }, w=width, h=60.0)
+  t.frame()
+  assert_true(t.query(view::Role::Button, label=tr("翻译")).is_none())
+  let close = t.get(view::Role::Button, label=tr("退出选字"))
+  assert_true(close.rect.0 >= 0.0 && close.rect.0 + close.rect.2 <= width && close.rect.2 >= 27.0)
+  t.dispose()
+}
