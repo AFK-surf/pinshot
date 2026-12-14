@@ -1763,7 +1763,6 @@ static void exportMp4(int gen, NSString *src, NSString *dst, int fmt, int qual, 
     recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"压缩编码失败");
     return;
   }
-  copyFile(dst);
   recPost(@"exported", totalMs, 0, bytes, orig, 100, ain != nil, cname, dst, nil);
 }
 
@@ -2435,7 +2434,6 @@ static void exportGif(int gen, NSString *src, NSString *dst, int ow, int oh, int
     recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"GIF", dst, @"生成 GIF 失败");
     return;
   }
-  copyFile(dst);
   recPost(@"exported", totalMs, 0, bytes, orig, 100, 0, @"GIF", dst, nil);
 }
 
@@ -2482,7 +2480,6 @@ int32_t ps_rec_export(const uint8_t *dest_path, int64_t dest_path_len, int32_t f
                                                  attributes:nil
                                                       error:nil];
         if ([NSFileManager.defaultManager copyItemAtPath:src toPath:dst error:nil]) {
-          copyFile(dst);
           recPost(@"exported", totalMs, 0, fileSize(dst), orig, 100, audio, mcodec, dst, nil);
         } else
           recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"保存文件失败");
@@ -2730,7 +2727,6 @@ int32_t ps_rec_reuse(const uint8_t *src_path, int64_t src_path_len, const uint8_
   if (!src.length || fileSize(src) == 0)
     return 0;
   if (!dst.length || [src isEqual:dst]) {
-    copyFile(src);
     return 1;
   }
   [NSFileManager.defaultManager createDirectoryAtPath:dst.stringByDeletingLastPathComponent
@@ -2740,7 +2736,14 @@ int32_t ps_rec_reuse(const uint8_t *src_path, int64_t src_path_len, const uint8_
   [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
   if (![NSFileManager.defaultManager copyItemAtPath:src toPath:dst error:nil])
     return -1;
-  copyFile(dst);
+  return 1;
+}
+
+int32_t ps_rec_copy_file(const uint8_t *path, int64_t path_len) {
+  NSString *p = ps_nsstr(path, path_len);
+  if (!p.length || fileSize(p) == 0)
+    return 0;
+  copyFile(p);
   return 1;
 }
 

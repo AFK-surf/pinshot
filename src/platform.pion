@@ -286,6 +286,7 @@ extern "C" fn c_ps_ocr(id : Int, png : Ptr, pl : Int64) -> Int = "ps_ocr"
 extern "C" fn c_ps_ocr_now(png : Ptr, pl : Int64) -> Ptr = "ps_ocr_now"
 extern "C" fn c_ps_rec_export(dest : Ptr, dl : Int64, fmt : Int, quality : Int, max_side : Int, gif_fps : Int, start_ms : Int, end_ms : Int) -> Int = "ps_rec_export"
 extern "C" fn c_ps_rec_reuse(src : Ptr, sl : Int64, dst : Ptr, dl : Int64) -> Int = "ps_rec_reuse"
+extern "C" fn c_ps_rec_copy_file(p : Ptr, pl : Int64) -> Int = "ps_rec_copy_file"
 extern "C" fn c_ps_update_path(name : Ptr, nl : Int64) -> Ptr = "ps_update_path"
 extern "C" fn c_ps_fetch(u : Ptr, ul : Int64, p : Ptr, pl : Int64, s : Ptr, sl : Int64, a : Ptr, al : Int64) -> Int = "ps_fetch"
 extern "C" fn c_ps_release_signed(v : Ptr, vl : Int64, ss : Ptr, ssl : Int64, es : Ptr, esl : Int64, sg : Ptr, sgl : Int64) -> Int = "ps_release_signed"
@@ -415,6 +416,9 @@ fn ps_rec_export(dest_path : Bytes, fmt : Int, quality : Int, max_side : Int, gi
 }
 fn ps_rec_reuse(src_path : Bytes, dst_path : Bytes) -> Int {
   c_ps_rec_reuse(bytes_data_ptr(src_path), src_path.length().to_int64(), bytes_data_ptr(dst_path), dst_path.length().to_int64())
+}
+fn ps_rec_copy_file(path : Bytes) -> Int {
+  c_ps_rec_copy_file(bytes_data_ptr(path), path.length().to_int64())
 }
 fn ps_update_path(name : Bytes) -> Bytes {
   take_ps_buf(c_ps_update_path(bytes_data_ptr(name), name.length().to_int64()))

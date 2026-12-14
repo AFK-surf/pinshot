@@ -3009,7 +3009,6 @@ static DWORD export_work(const ExportJob &job) {
   if (direct_copy) {
     if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
       uint64_t sz = file_size_of(dst);
-      copy_file_to_clipboard(dst);
       InterlockedExchange(&R.exporting, 0);
       if (SUCCEEDED(co)) CoUninitialize();
       rec_post("exported", total_ms, 0, sz, orig_bytes, 100, src_audio ? 1 : 0, job.master_codec.c_str(), dst, "");
@@ -3366,7 +3365,6 @@ static DWORD export_work(const ExportJob &job) {
       return 0;
     }
     if (out_bytes > 0) {
-      copy_file_to_clipboard(dst);
       rec_post("exported", total_ms, 0, out_bytes, orig_bytes, 100, enc_has_audio ? 1 : 0, enc_codec.c_str(), dst, "");
     } else {
       rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "压缩编码失败");
@@ -3566,7 +3564,6 @@ static DWORD export_work(const ExportJob &job) {
     return 0;
   }
   if (out_bytes > 0) {
-    copy_file_to_clipboard(dst);
     rec_post("exported", total_ms, 0, out_bytes, orig_bytes, 100, 0, "GIF", dst, "");
   } else {
     DeleteFileW(dst.c_str());
@@ -4215,13 +4212,21 @@ int32_t ps_rec_reuse(const uint8_t *src_path, int64_t src_path_len, const uint8_
     return 0;
   std::wstring dst = dlen > 0 ? utf8_to_wide((const char *)dst_path, dlen) : std::wstring();
   if (dst.empty() || _wcsicmp(src.c_str(), dst.c_str()) == 0) {
-    copy_file_to_clipboard(src);
     return 1;
   }
   rec_make_dirs(dst);
   if (!CopyFileW(src.c_str(), dst.c_str(), FALSE)) return -1;
-  copy_file_to_clipboard(dst);
   return 1;
+}
+
+int32_t ps_rec_copy_file(const uint8_t *path, int64_t path_len) {
+  int len = (path && path_len > 0 && path_len <= 0x7FFFFFFF) ? (int)path_len : 0;
+  std::wstring p = utf8_to_wide((const char *)path, len);
+  if (p.empty()) return 0;
+  DWORD attr = GetFileAttributesW(p.c_str());
+  if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) || file_size_of(p) == 0)
+    return 0;
+  return copy_file_to_clipboard(p) ? 1 : -1;
 }
 
 static volatile LONG g_av1 = -1;

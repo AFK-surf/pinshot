@@ -96,7 +96,8 @@ let rec_exports_ver : signals::Signal[Int] = signals::signal(0)
 
 let rec_exporting_key : signals::Ref[String] = signals::ref_new("")
 
-/// The export last put on the clipboard: an earlier export is shown as copied only while it still is.
+let rec_copy_after_export : signals::Ref[Bool] = signals::ref_new(false)
+
 let rec_last_copied_key : signals::Ref[String] = signals::ref_new("")
 
 let rec_copied_note : signals::Signal[Bool] = signals::signal(false)
@@ -147,7 +148,7 @@ let rec_compact : signals::Signal[Bool] = signals::signal(false)
 
 let rec_compact_after_ms : Double = 600.0
 
-let rec_compact_w : Double = 360.0
+let rec_compact_w : Double = 416.0
 
 let rec_compact_h : Double = 60.0
 
@@ -861,6 +862,7 @@ fn rec_load_preview() -> Unit {
 fn rec_clear_exports() -> Unit {
   rec_exports.clear()
   rec_exporting_key.v = ""
+  rec_copy_after_export.v = false
   rec_last_copied_key.v = ""
   rec_copied_note.set(false)
   rec_exports_ver.set(rec_exports_ver.untracked() + 1)
@@ -872,7 +874,7 @@ fn rec_sync_combo_state() -> Unit {
   }
   let key = rec_current_key()
   match rec_exports.get(key) {
-    Some((p, b)) if key == rec_last_copied_key.v => {
+    Some((p, b)) => {
       signals::start_batch()
       rec_path.set(p)
       rec_exp_bytes.set(b)
@@ -880,7 +882,7 @@ fn rec_sync_combo_state() -> Unit {
       rec_phase.set(6)
       signals::end_batch()
     }
-    _ => {
+    None => {
       signals::start_batch()
       rec_copied_note.set(false)
       if rec_phase.untracked() == 6 || rec_phase.untracked() == 7 {
@@ -1511,11 +1513,16 @@ fn rec_fit_line(s : String, size : Double, weight : Int, max_w : Double) -> Stri
   chars_to_string(cs, 0, n) + "…"
 }
 
-/// The words' room on the done bar: what its thumbnail, gaps and its Show and Done buttons leave.
 fn rec_compact_done_words_w() -> Double {
-  let done_w = ui::measure_text_width(tr("完成"), 12.0, weight=600).ceil() + 24.0
-  let show_w = if rec_path.get() != "" { ui::measure_text_width(tr("显示"), 12.0, weight=500).ceil() + 20.0 + 6.0 } else { 0.0 }
-  rec_compact_w - 8.0 - 16.0 - 78.0 - 12.0 - 12.0 - done_w - show_w - 1.0
+  let done_w = ui::measure_text_width(tr("完成"), 12.0, weight=600).ceil() + 22.0
+  let file_acts_w = if rec_path.get() != "" {
+    let copy_w = ui::measure_text_width(tr("复制"), 12.0, weight=500).ceil() + 18.0 + 5.0
+    let show_w = ui::measure_text_width(tr("显示"), 12.0, weight=500).ceil() + 18.0 + 5.0
+    copy_w + show_w
+  } else {
+    0.0
+  }
+  rec_compact_w - 8.0 - 12.0 - 78.0 - 10.0 - 10.0 - done_w - file_acts_w - 1.0
 }
 
 fn rec_compact_shown() -> Bool {
@@ -1753,7 +1760,32 @@ fn rec_export_dest(ask_dialog : Bool) -> String {
   }
 }
 
-fn rec_run_export(ask_dialog : Bool) -> Unit {
+fn rec_copy_current_file() -> Unit {
+  if rec_phase.untracked() != 6 {
+    return
+  }
+  let p = rec_path.untracked()
+  if p == "" {
+    return
+  }
+  let r = ps_rec_copy_file(cstr(p))
+  if r == 1 {
+    rec_last_copied_key.v = rec_current_key()
+    shutter()
+    rec_flash_copied()
+    log("rec: copied -> \{p}")
+  } else if r == 0 {
+    let key = rec_current_key()
+    rec_exports.remove(key)
+    signals::start_batch()
+    rec_exports_ver.set(rec_exports_ver.untracked() + 1)
+    rec_copied_note.set(false)
+    rec_phase.set(4)
+    signals::end_batch()
+  }
+}
+
+fn rec_run_export(ask_dialog : Bool, copy_after~ : Bool = false) -> Unit {
   rec_disarm_discard()
   rec_trim_set_playing(false)
   let ph = rec_phase.untracked()
@@ -1774,14 +1806,17 @@ fn rec_run_export(ask_dialog : Bool) -> Unit {
         let r = ps_rec_reuse(cstr(cached_path), cstr(test_out))
         if r == 1 {
           let final_path = if test_out != "" { test_out } else { cached_path }
-          rec_last_copied_key.v = key
           shutter()
           signals::start_batch()
           rec_path.set(final_path)
           rec_exp_bytes.set(cached_bytes)
+          rec_copied_note.set(false)
           rec_phase.set(6)
           signals::end_batch()
-          rec_flash_copied()
+          if copy_after && ps_rec_copy_file(cstr(final_path)) == 1 {
+            rec_last_copied_key.v = key
+            rec_flash_copied()
+          }
           log("rec: reused exported \{key} -> \{final_path}")
           return
         } else if r == -1 {
@@ -1800,7 +1835,6 @@ fn rec_run_export(ask_dialog : Bool) -> Unit {
         let r = ps_rec_reuse(cstr(cached_path), cstr(chosen_dest))
         if r == 1 {
           shutter()
-          rec_last_copied_key.v = key
           rec_exports[key] = (chosen_dest, cached_bytes)
           signals::start_batch()
           rec_exports_ver.set(rec_exports_ver.untracked() + 1)
@@ -1809,6 +1843,10 @@ fn rec_run_export(ask_dialog : Bool) -> Unit {
           rec_copied_note.set(false)
           rec_phase.set(6)
           signals::end_batch()
+          if copy_after && ps_rec_copy_file(cstr(chosen_dest)) == 1 {
+            rec_last_copied_key.v = key
+            rec_flash_copied()
+          }
           log("rec: saved-as from cached \{key} -> \{chosen_dest}")
           return
         } else if r == -1 {
@@ -1827,6 +1865,7 @@ fn rec_run_export(ask_dialog : Bool) -> Unit {
     return
   }
   rec_exporting_key.v = key
+  rec_copy_after_export.v = copy_after
   signals::start_batch()
   rec_path.set(dest)
   rec_exp_pct.set(0)
@@ -1836,6 +1875,7 @@ fn rec_run_export(ask_dialog : Bool) -> Unit {
   signals::end_batch()
   let (ts_ms, te_ms) = rec_trim_bounds_now()
   if ps_rec_export(cstr(dest), fmt, qual, max_side, gif_fps, ts_ms, te_ms) == 0 {
+    rec_copy_after_export.v = false
     rec_err.set(tr("启动导出失败"))
     rec_phase.set(7)
   } else {
@@ -2078,6 +2118,7 @@ fn rec_told(
       log("rec: master ready \{codec} audio=\{audio} \{frames}f \{ms}ms \{bytes}B")
     }
     "export-cancelled" => {
+      rec_copy_after_export.v = false
       signals::start_batch()
       rec_exp_pct.set(0)
       rec_phase.set(4)
@@ -2095,10 +2136,11 @@ fn rec_told(
       shutter()
       let final_path = if path != "" { path } else { rec_path.untracked() }
       let k = rec_exporting_key.v
+      let copy_now = rec_copy_after_export.v
+      rec_copy_after_export.v = false
       signals::start_batch()
       if k != "" && final_path != "" {
         rec_exports[k] = (final_path, bytes)
-        rec_last_copied_key.v = k
         rec_exports_ver.set(rec_exports_ver.untracked() + 1)
       }
       rec_exp_bytes.set(bytes)
@@ -2112,10 +2154,15 @@ fn rec_told(
       rec_copied_note.set(false)
       rec_phase.set(6)
       signals::end_batch()
+      if copy_now && final_path != "" && ps_rec_copy_file(cstr(final_path)) == 1 {
+        rec_last_copied_key.v = k
+        rec_flash_copied()
+      }
       rec_schedule_fit(false)
       log("rec: exported \{codec} \{bytes}B (orig \{orig}B) -> \{final_path}")
     }
     "export-error" => {
+      rec_copy_after_export.v = false
       signals::start_batch()
       rec_err.set(if err != "" { tr(err) } else { tr("导出失败") })
       rec_phase.set(7)
@@ -2631,8 +2678,12 @@ fn rec_window(root : view::View) -> Unit {
   })
   let _ = root.on_action("copy", fn(_) {
     match rec_phase.untracked() {
-      4 | 6 | 7 => {
-        rec_run_export(false)
+      6 => {
+        rec_copy_current_file()
+        true
+      }
+      4 | 7 => {
+        rec_run_export(false, copy_after=true)
         true
       }
       _ => false
@@ -3102,14 +3153,14 @@ fn rec_window(root : view::View) -> Unit {
 
         shell.show(fn() { rec_compact_shown() && !rec_capture_failed.get() }, fn(cp) {
           enter_reveal(cp, ms=150.0, dy=0.0, from_scale=0.98)
-          let col_w = rec_compact_w - 8.0 - 16.0 - 78.0 - 12.0 - 12.0 - 28.0
+          let col_w = rec_compact_w - 8.0 - 12.0 - 78.0 - 10.0 - 10.0 - 28.0
           let _ = cp
           .row(view::Live::Is(true))
           .width(view::Live::Is(Some(rec_compact_w)))
           .height(view::Live::Is(Some(rec_compact_h)))
           .shrink(view::Live::Is(0.0))
-          .padding(view::Live::Is((8.0, 8.0, 16.0, 8.0)))
-          .gap(view::Live::Is(12.0))
+          .padding(view::Live::Is((8.0, 8.0, 12.0, 8.0)))
+          .gap(view::Live::Is(10.0))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .presses(view::Live::Is(true))
           .cursor(view::Live::By(fn() { if rec_moving.get() { Some(view::Cursor::Grabbing) } else { None } }))
@@ -3299,7 +3350,8 @@ fn rec_window(root : view::View) -> Unit {
               let _ = l1
               .shrink(view::Live::Is(0.0))
               .words(view::Live::By(fn() {
-                rec_fit_line(tr("已复制") + " · " + rec_fmt_size(rec_exp_bytes.get()), 12.5, 600, rec_compact_done_words_w())
+                let status = if rec_copied_note.get() { tr("已复制") } else { tr("已导出") }
+                rec_fit_line(status + " · " + rec_fmt_size(rec_exp_bytes.get()), 12.5, 600, rec_compact_done_words_w())
               }), look=view::WordsLook::{ ..view::words_plain,
                 size: 12.5,
                 weight: 600,
@@ -3326,9 +3378,51 @@ fn rec_window(root : view::View) -> Unit {
           cp.show(fn() { rec_phase.get() == 6 }, fn(acts) {
             let _ = acts
             .row(view::Live::Is(true))
-            .gap(view::Live::Is(6.0))
+            .gap(view::Live::Is(5.0))
             .shrink(view::Live::Is(0.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            acts.show(fn() { rec_path.get() != "" }, fn(cpb) {
+              let hov = smooth_hover(cpb)
+              tactile_press(cpb)
+              hig_focus(cpb)
+              rec_tip_follow(
+                cpb,
+                fn() { "复制文件" },
+                keys=fn() { if hostapi::platform() == 0 { "⌘C" } else { "Ctrl+C" } },
+              )
+              let _ = cpb
+              .row(view::Live::Is(true))
+              .height(view::Live::Is(Some(28.0)))
+              .padding(view::Live::Is((9.0, 0.0, 9.0, 0.0)))
+              .shrink(view::Live::Is(0.0))
+              .radius(view::Live::Is(8.0))
+              .lines_up(view::Live::Is(Some(view::Along::Middle)))
+              .presses(view::Live::Is(true))
+              .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+              .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("复制"))) }))
+              .on_press(rec_copy_current_file)
+              .ground(view::Live::By(fn() {
+                if rec_copied_note.get() {
+                  0x22C55E2AL
+                } else if cpb.pressed() {
+                  0xFFFFFF2CL
+                } else {
+                  mix_rgba(0xFFFFFF16L, 0xFFFFFF26L, hov())
+                }
+              }))
+              let _ = cpb.box(fn(tx) {
+                let _ = tx
+                .shrink(view::Live::Is(0.0))
+                .words(view::Live::By(fn() { tr("复制") }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 15.0, wrap: false })
+                .ink(view::Live::By(fn() {
+                  if rec_copied_note.get() {
+                    0x86EFACFFL
+                  } else {
+                    mix_rgba(0xE2E6F0FFL, 0xFFFFFFFFL, hov())
+                  }
+                }))
+              })
+            }, at_once=true)
             acts.show(fn() { rec_path.get() != "" }, fn(sh) {
               let hov = smooth_hover(sh)
               tactile_press(sh)
@@ -3341,7 +3435,7 @@ fn rec_window(root : view::View) -> Unit {
               let _ = sh
               .row(view::Live::Is(true))
               .height(view::Live::Is(Some(28.0)))
-              .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+              .padding(view::Live::Is((9.0, 0.0, 9.0, 0.0)))
               .shrink(view::Live::Is(0.0))
               .radius(view::Live::Is(8.0))
               .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -3370,7 +3464,7 @@ fn rec_window(root : view::View) -> Unit {
               let _ = done
               .row(view::Live::Is(true))
               .height(view::Live::Is(Some(28.0)))
-              .padding(view::Live::Is((12.0, 0.0, 12.0, 0.0)))
+              .padding(view::Live::Is((11.0, 0.0, 11.0, 0.0)))
               .shrink(view::Live::Is(0.0))
               .radius(view::Live::Is(8.0))
               .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -4065,7 +4159,7 @@ fn rec_window(root : view::View) -> Unit {
             .row(view::Live::Is(true))
             .width(view::Live::By(fn() { Some(stage_w()) }))
             .height(view::Live::Is(Some(36.0)))
-            .gap(view::Live::Is(8.0))
+            .gap(view::Live::Is(6.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .shrink(view::Live::Is(0.0))
 
@@ -4176,7 +4270,10 @@ fn rec_window(root : view::View) -> Unit {
                   let _ = l1.box(fn(t) {
                     let _ = t
                     .shrink(view::Live::Is(0.0))
-                    .words(view::Live::By(fn() { tr("已复制") + " · " + rec_fmt_size(rec_exp_bytes.get()) }), look=view::WordsLook::{ ..view::words_plain,
+                    .words(view::Live::By(fn() {
+                      let status = if rec_copied_note.get() { tr("已复制") } else { tr("已导出") }
+                      status + " · " + rec_fmt_size(rec_exp_bytes.get())
+                    }), look=view::WordsLook::{ ..view::words_plain,
                       size: 11.5,
                       weight: 600,
                       line: 15.0,
@@ -4188,7 +4285,10 @@ fn rec_window(root : view::View) -> Unit {
                 let _ = done_v.box(fn(l2) {
                   let _ = l2
                   .shrink(view::Live::Is(0.0))
-                  .words(view::Live::By(fn() { tr("已存到 ") + rec_folder_label(rec_path.get()) }), look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 400, line: 13.0, wrap: false })
+                  .words(view::Live::By(fn() {
+                    let max_w = dmax(90.0, stage_w() - 445.0)
+                    rec_fit_line(tr("已存到 ") + rec_folder_label(rec_path.get()), 10.5, 400, max_w)
+                  }), look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 400, line: 13.0, wrap: false })
                   .ink(view::Live::Is(0x9FA6B5FFL))
                 })
               }, at_once=true)
@@ -4203,38 +4303,88 @@ fn rec_window(root : view::View) -> Unit {
               }, at_once=true)
             })
 
-            bar.show(fn() { rec_phase.get() == 6 && rec_path.get() != "" }, fn(sh) {
-              let hov = smooth_hover(sh)
-              tactile_press(sh)
-              hig_focus(sh)
-              rec_tip_follow(
-                sh,
-                fn() { if hostapi::platform() == 0 { "在访达中显示" } else { "在资源管理器中显示" } },
-                keys=fn() { if hostapi::platform() == 0 { "⌘R" } else { "Ctrl+R" } },
-              )
-              let _ = sh
+            bar.show(fn() { rec_phase.get() == 6 && rec_path.get() != "" }, fn(done_acts) {
+              let _ = done_acts
               .row(view::Live::Is(true))
-              .height(view::Live::Is(Some(32.0)))
-              .padding(view::Live::Is((11.0, 0.0, 11.0, 0.0)))
+              .gap(view::Live::Is(6.0))
               .shrink(view::Live::Is(0.0))
-              .radius(view::Live::Is(9.0))
               .lines_up(view::Live::Is(Some(view::Along::Middle)))
-              .lies_along(view::Live::Is(view::Lies::Middle))
-              .presses(view::Live::Is(true))
-              .cursor(view::Live::Is(Some(view::Cursor::Hand)))
-              .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("显示"))) }))
-              .on_press(fn() {
-                let p = rec_path.untracked()
-                if p != "" {
-                  ps_reveal(cstr(p))
-                }
-              })
-              .ground(view::Live::By(fn() { if sh.pressed() { 0xFFFFFF2CL } else { mix_rgba(0xFFFFFF14L, 0xFFFFFF24L, hov()) } }))
-              let _ = sh.box(fn(tx) {
-                let _ = tx
+              let _ = done_acts.box(fn(cpb) {
+                let hov = smooth_hover(cpb)
+                tactile_press(cpb)
+                hig_focus(cpb)
+                rec_tip_follow(
+                  cpb,
+                  fn() { "复制文件" },
+                  keys=fn() { if hostapi::platform() == 0 { "⌘C" } else { "Ctrl+C" } },
+                )
+                let _ = cpb
+                .row(view::Live::Is(true))
+                .height(view::Live::Is(Some(32.0)))
+                .padding(view::Live::Is((9.0, 0.0, 9.0, 0.0)))
                 .shrink(view::Live::Is(0.0))
-                .words(view::Live::By(fn() { tr("显示") }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 15.0, wrap: false })
-                .ink(view::Live::By(fn() { mix_rgba(0xE2E6F0FFL, 0xFFFFFFFFL, hov()) }))
+                .radius(view::Live::Is(9.0))
+                .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                .lies_along(view::Live::Is(view::Lies::Middle))
+                .presses(view::Live::Is(true))
+                .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+                .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("复制"))) }))
+                .on_press(rec_copy_current_file)
+                .ground(view::Live::By(fn() {
+                  if rec_copied_note.get() {
+                    0x22C55E2AL
+                  } else if cpb.pressed() {
+                    0xFFFFFF2CL
+                  } else {
+                    mix_rgba(0xFFFFFF14L, 0xFFFFFF24L, hov())
+                  }
+                }))
+                let _ = cpb.box(fn(tx) {
+                  let _ = tx
+                  .shrink(view::Live::Is(0.0))
+                  .words(view::Live::By(fn() { tr("复制") }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 15.0, wrap: false })
+                  .ink(view::Live::By(fn() {
+                    if rec_copied_note.get() {
+                      0x86EFACFFL
+                    } else {
+                      mix_rgba(0xE2E6F0FFL, 0xFFFFFFFFL, hov())
+                    }
+                  }))
+                })
+              })
+              let _ = done_acts.box(fn(sh) {
+                let hov = smooth_hover(sh)
+                tactile_press(sh)
+                hig_focus(sh)
+                rec_tip_follow(
+                  sh,
+                  fn() { if hostapi::platform() == 0 { "在访达中显示" } else { "在资源管理器中显示" } },
+                  keys=fn() { if hostapi::platform() == 0 { "⌘R" } else { "Ctrl+R" } },
+                )
+                let _ = sh
+                .row(view::Live::Is(true))
+                .height(view::Live::Is(Some(32.0)))
+                .padding(view::Live::Is((9.0, 0.0, 9.0, 0.0)))
+                .shrink(view::Live::Is(0.0))
+                .radius(view::Live::Is(9.0))
+                .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                .lies_along(view::Live::Is(view::Lies::Middle))
+                .presses(view::Live::Is(true))
+                .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+                .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("显示"))) }))
+                .on_press(fn() {
+                  let p = rec_path.untracked()
+                  if p != "" {
+                    ps_reveal(cstr(p))
+                  }
+                })
+                .ground(view::Live::By(fn() { if sh.pressed() { 0xFFFFFF2CL } else { mix_rgba(0xFFFFFF14L, 0xFFFFFF24L, hov()) } }))
+                let _ = sh.box(fn(tx) {
+                  let _ = tx
+                  .shrink(view::Live::Is(0.0))
+                  .words(view::Live::By(fn() { tr("显示") }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 15.0, wrap: false })
+                  .ink(view::Live::By(fn() { mix_rgba(0xE2E6F0FFL, 0xFFFFFFFFL, hov()) }))
+                })
               })
             }, at_once=true)
 
@@ -4250,7 +4400,7 @@ fn rec_window(root : view::View) -> Unit {
                     5 => "取消编码"
                     6 => "完成"
                     7 => "重试"
-                    _ => "复制（同时存到文件夹）"
+                    _ => "导出到文件夹"
                   }
                 },
                 keys=fn() { if rec_phase.get() == 5 { "Esc" } else { "Enter" } },
@@ -4264,7 +4414,7 @@ fn rec_window(root : view::View) -> Unit {
                   5 => if hov() > 0.5 { tr("取消") } else { rec_exp_pct.get().to_string() + "%" }
                   6 => tr("完成")
                   7 => tr("重试")
-                  _ => tr("复制")
+                  _ => tr("导出")
                 }
               }
               let _ = pri
@@ -4316,7 +4466,7 @@ fn rec_window(root : view::View) -> Unit {
                   Some(glyph(match rec_phase.get() {
                     6 => "check"
                     7 => "reset"
-                    _ => "copy"
+                    _ => "save"
                   }))
                 }))
                 .tint(view::Live::By(fn() { mix_rgba(0xFFFFFFFFL, 0x121317FFL, ok_p.shown(ic)) }))
