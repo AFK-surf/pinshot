@@ -486,6 +486,29 @@ test "record: capture-to-record flag opens on recent request and hides annotatio
   if capturing.untracked() || capture_recording.untracked() {
     panic("capture_to_record while capture_recording is active must close capture")
   }
+  // Pressing the record hotkey while in normal or translate capture (without selection) switches into capture-to-record
+  capturing.set(true)
+  capture_recording.set(false)
+  capture_translating.set(true)
+  sel.set(None)
+  capture_to_record()
+  if !capturing.untracked() || !capture_recording.untracked() || capture_translating.untracked() {
+    panic("capture_to_record during open capture without selection must switch into capture-to-record")
+  }
+  close_capture()
+  // Pressing the record hotkey with an existing selection drops cap_text and hands off to rec_out cleanly
+  let rp = new_pin(tiny_png(), 200, 120)
+  capturing.set(true)
+  capture_recording.set(false)
+  capture_translating.set(false)
+  sel.set(Some(Rect::{ x: 10, y: 10, w: 200, h: 120 }))
+  hand.set(Sizing(1, 1, Rect::{ x: 10, y: 10, w: 200, h: 120 }))
+  cap_text.set(Some(rp))
+  capture_to_record()
+  if cap_text.untracked().is_some() || capture_translating.untracked() || capture_recording.untracked() {
+    panic("capture_to_record with selection must drop cap_text and clean up flags when rec_out does not open")
+  }
+  close_capture()
   // When capture_record_picked runs while rec_out cannot open (e.g. exporting busy), it resets capture_recording cleanly
   capture_recording.set(true)
   sel.set(Some(Rect::{ x: 10, y: 10, w: 200, h: 120 }))

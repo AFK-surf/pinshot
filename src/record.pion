@@ -966,7 +966,9 @@ fn capture_record_opening() -> Unit {
 }
 
 /// The capture-to-record key or menu item: when idle, opens capture to pick an area and enters recording once picked;
-/// pressed while the record bar is ready, starts recording; while recording/paused, stops it.
+/// while another capture is already open, switches it to record (or starts recording the picked area right away);
+/// pressed again while capture-to-record is open, closes it; while the record bar is ready, starts recording;
+/// while recording/paused, stops it.
 fn capture_to_record() -> Unit {
   if !rec_here() || exporting.v != "" || long_wid.v != 0 {
     return
@@ -982,9 +984,34 @@ fn capture_to_record() -> Unit {
     }
     return
   }
-  if capturing.untracked() {
+  if capturing.untracked() && !warming.v {
     if capture_recording.untracked() {
       close_capture()
+      return
+    }
+    let bar_was_on = signals::untracked(bar_shown)
+    overlay_disarm_discard()
+    aspect_open.set(false)
+    match sel.untracked() {
+      Some(r) if r.w >= 2 && r.h >= 2 => {
+        cap_text_drop()
+        capture_translating.set(false)
+        words_open.set(None)
+        if !bar_was_on {
+          capture_recording.set(true)
+        }
+        drop_held()
+        rec_out()
+        if rec_wid.v == 0 {
+          capture_recording.set(false)
+        }
+      }
+      _ => {
+        signals::start_batch()
+        capture_translating.set(false)
+        capture_recording.set(true)
+        signals::end_batch()
+      }
     }
     return
   }

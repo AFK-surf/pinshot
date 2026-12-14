@@ -11,6 +11,9 @@ let cap_text : signals::Signal[Option[Pin]] = signals::signal_ref(None)
 /// A picture of the part asked for, to be read: the text shows once it comes.
 let cap_text_asked : signals::Ref[Bool] = signals::ref_new(false)
 
+/// Whether the in-flight `cap_text_asked` request should also start translation once ready.
+let cap_text_tr_asked : signals::Ref[Bool] = signals::ref_new(false)
+
 fn cap_text_on() -> Bool {
   cap_text.get().is_some()
 }
@@ -24,6 +27,8 @@ fn cap_text_back() -> Unit {
 /// The capture's text let go of: what is being read or translated for it no longer wanted.
 fn cap_text_drop() -> Unit {
   cap_text_asked.v = false
+  cap_text_tr_asked.v = false
+  cap_bar_snap.v = false
   cap_bar_w.set(0.0)
   guard cap_text.untracked() is Some(p) else { return }
   cap_text.set(None)
@@ -38,7 +43,13 @@ fn ocr_out(translate~ : Bool = false) -> Unit {
     cap_text_back()
     return
   }
-  if exporting.v != "" || cap_text_asked.v {
+  if exporting.v != "" {
+    return
+  }
+  if cap_text_asked.v {
+    if translate {
+      cap_text_tr_asked.v = true
+    }
     return
   }
   let r = match sel.untracked() {
@@ -51,18 +62,31 @@ fn ocr_out(translate~ : Bool = false) -> Unit {
   tool.set(Move)
   signals::end_batch()
   cap_text_asked.v = true
+  cap_text_tr_asked.v = translate
   let m = mon.v
   let source = ps_window_label(m.x + r.x + r.w / 2, m.y + r.y + r.h / 2)
   picture_of_part(framed=false, fn(png) {
-    if !cap_text_asked.v || !capturing.untracked() {
+    if !cap_text_asked.v || !capturing.untracked() || sel.untracked().is_none() {
+      cap_text_asked.v = false
+      cap_text_tr_asked.v = false
+      cap_bar_snap.v = false
       return
     }
+    let want_tr = cap_text_tr_asked.v
     cap_text_asked.v = false
-    guard png is Some(png) else { return }
+    cap_text_tr_asked.v = false
+    guard png is Some(png) else {
+      cap_bar_snap.v = false
+      capture_translating.set(false)
+      return
+    }
     let p = new_pin(png, r.w, r.h, start_ocr=true, source=source)
     cap_text.set(Some(p))
     pin_start_ocr(p, from_capture=true)
-    if translate || (ui::env("PINSHOT_TEST") != "" && ui::env("PINSHOT_TEST_TRANSLATE") != "") {
+    if want_tr {
+      capture_translating.set(true)
+    }
+    if want_tr || (ui::env("PINSHOT_TEST") != "" && ui::env("PINSHOT_TEST_TRANSLATE") != "") {
       pin_translate(p)
     }
   })
@@ -500,12 +524,51 @@ fn capture_translate_opening() -> Unit {
   capture_translating.set(ps_now_ms() - asked < 3000.0)
 }
 
-/// The capture-to-translate key or menu item: a capture as any other, its part translated once picked; pressed again
-/// while it is open, it closes.
+/// The capture-to-translate key or menu item: opens a capture whose picked part is translated at once;
+/// while another capture is already open, switches it to translate (starting OCR + translation right away
+/// if a region is already picked); pressed again once already in capture-to-translate, closes it.
 fn capture_to_translate() -> Unit {
-  if capturing.untracked() {
+  if capturing.untracked() && !warming.v {
+    if exporting.v != "" {
+      return
+    }
     if capture_translating.untracked() {
       close_capture()
+      return
+    }
+    let bar_was_on = signals::untracked(bar_shown)
+    overlay_disarm_discard()
+    aspect_open.set(false)
+    capture_recording.set(false)
+    match cap_text.untracked() {
+      Some(p) => {
+        if p.tr.untracked() is TrWorking || p.tr_wanted.untracked() || tr_shown_now(p) {
+          close_capture()
+        } else {
+          capture_translating.set(true)
+          pin_translate(p)
+        }
+        return
+      }
+      None => ()
+    }
+    if cap_text_asked.v {
+      if cap_text_tr_asked.v {
+        close_capture()
+      } else {
+        cap_text_tr_asked.v = true
+      }
+      return
+    }
+    match sel.untracked() {
+      Some(r) if r.w >= 2 && r.h >= 2 => {
+        if !bar_was_on {
+          capture_translating.set(true)
+          cap_bar_snap.v = true
+        }
+        ocr_out(translate=true)
+      }
+      _ => capture_translating.set(true)
     }
     return
   }
