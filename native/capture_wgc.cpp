@@ -1,7 +1,8 @@
+#include "wgc_shm.h"
 #include <windows.h>
 #include <mutex>
 #include <shellapi.h>
-#include <d3d11.h>
+#include "hdr_win.h"
 #include <dxgi1_6.h>
 #include <roapi.h>
 #include <wrl.h>
@@ -929,28 +930,51 @@ extern "C" int ps_wgc_cursor_in_mon(HMONITOR mon) {
   return cursor_showing_in_rect(mon, 0, 0, mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top);
 }
 
-static int hdr_convert_gpu(ID3D11DeviceContext *c, ID3D11ComputeShader *srgb_cs, ID3D11Buffer *srgb_k,
-                           ID3D11ShaderResourceView *src_srv, ID3D11UnorderedAccessView *dst_uav,
-                           float white, uint32_t ox, uint32_t oy, int rw, int rh) {
-  D3D11_MAPPED_SUBRESOURCE kp;
-  if (FAILED(c->Map(srgb_k, 0, D3D11_MAP_WRITE_DISCARD, 0, &kp))) return 0;
-  struct { float inv_white; uint32_t ox; uint32_t oy; uint32_t has_hdr; } k = {1.0f / white, ox, oy, 0};
-  memcpy(kp.pData, &k, sizeof k);
-  c->Unmap(srgb_k, 0);
-  ID3D11ShaderResourceView *srvs[3] = {src_srv, NULL, NULL};
-  ID3D11UnorderedAccessView *uavs[1] = {dst_uav};
-  ID3D11Buffer *ks[1] = {srgb_k};
-  c->CSSetShader(srgb_cs, NULL, 0);
-  c->CSSetShaderResources(0, 3, srvs);
-  c->CSSetUnorderedAccessViews(0, 1, uavs, NULL);
-  c->CSSetConstantBuffers(0, 1, ks);
-  c->Dispatch((UINT)((rw + 15) / 16), (UINT)((rh + 15) / 16), 1);
-  ID3D11ShaderResourceView *no_srv[3] = {NULL, NULL, NULL};
-  ID3D11UnorderedAccessView *no_uav[1] = {NULL};
-  c->CSSetShaderResources(0, 3, no_srv);
-  c->CSSetUnorderedAccessViews(0, 1, no_uav, NULL);
-  c->CSSetShader(NULL, NULL, 0);
-  return 1;
+static bool hdr_texture(ID3D11Device *device, ID3D11DeviceContext *context, ID3D11ComputeShader *shader,
+                        ID3D11Buffer *params, ID3D11Texture2D *tex, D3D11_TEXTURE2D_DESC &desc, float white,
+                        int rx, int ry, int rw, int rh, int whole, ComPtr<ID3D11Texture2D> &result) {
+  if (!shader || !params) return false;
+  ComPtr<ID3D11ShaderResourceView> srv;
+  ComPtr<ID3D11Texture2D> half;
+  uint32_t ox = (uint32_t)rx, oy = (uint32_t)ry;
+  D3D11_TEXTURE2D_DESC od = desc;
+  od.Width = (UINT)rw;
+  od.Height = (UINT)rh;
+  od.Usage = D3D11_USAGE_DEFAULT;
+  od.CPUAccessFlags = 0;
+  od.MiscFlags = 0;
+  od.MipLevels = od.ArraySize = 1;
+  if (FAILED(device->CreateShaderResourceView(tex, NULL, &srv))) {
+    od.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    said_half = 1;
+    if (FAILED(device->CreateTexture2D(&od, NULL, &half))) return false;
+    if (whole) context->CopyResource(half.Get(), tex);
+    else {
+      D3D11_BOX box = {(UINT)rx, (UINT)ry, 0, (UINT)(rx + rw), (UINT)(ry + rh), 1};
+      context->CopySubresourceRegion(half.Get(), 0, 0, 0, 0, tex, 0, &box);
+    }
+    ox = oy = 0;
+    if (FAILED(device->CreateShaderResourceView(half.Get(), NULL, &srv))) return false;
+  }
+  od.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  od.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+  ComPtr<ID3D11Texture2D> out;
+  ComPtr<ID3D11UnorderedAccessView> uav;
+  if (long_holds && kept_out) {
+    D3D11_TEXTURE2D_DESC kd;
+    kept_out->GetDesc(&kd);
+    ComPtr<ID3D11Device> kdev;
+    kept_out->GetDevice(&kdev);
+    if (kdev.Get() == device && kd.Width == od.Width && kd.Height == od.Height && kd.Format == od.Format)
+      out = kept_out, uav = kept_uav;
+  }
+  if (!out && (FAILED(device->CreateTexture2D(&od, NULL, &out)) ||
+               FAILED(device->CreateUnorderedAccessView(out.Get(), NULL, &uav)))) return false;
+  if (!hdr_convert_gpu(context, shader, params, srv.Get(), uav.Get(), white, ox, oy, rw, rh, 3)) return false;
+  if (long_holds) kept_out = out, kept_uav = uav;
+  result = out;
+  desc = od;
+  return true;
 }
 
 static int dd_all_black(const uint8_t *bits, int pitch, int w, int h) {
@@ -1055,69 +1079,11 @@ static void *dd_take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh,
   ComPtr<ID3D11Texture2D> src_for_copy = tex;
   D3D11_TEXTURE2D_DESC copy_desc = td;
   if (is_fp16) {
-    if (!dd_srgb || !dd_srgb_k) {
+    if (!hdr_texture(dd_dev.Get(), dd_ctx.Get(), dd_srgb.Get(), dd_srgb_k.Get(), tex.Get(), copy_desc,
+                     white, rx, ry, rw, rh, whole, src_for_copy)) {
       tex.Reset(); res.Reset(); dupl->ReleaseFrame(); dupl.Reset();
       return NULL;
     }
-    ComPtr<ID3D11ShaderResourceView> srv;
-    ComPtr<ID3D11Texture2D> half;
-    uint32_t ox = (uint32_t)rx, oy = (uint32_t)ry;
-    if (FAILED(dd_dev->CreateShaderResourceView(tex.Get(), NULL, &srv))) {
-      D3D11_TEXTURE2D_DESC hd = td;
-      hd.Width = (UINT)rw;
-      hd.Height = (UINT)rh;
-      hd.Usage = D3D11_USAGE_DEFAULT;
-      hd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-      hd.CPUAccessFlags = 0;
-      hd.MiscFlags = 0;
-      hd.MipLevels = hd.ArraySize = 1;
-      said_half = 1;
-      if (FAILED(dd_dev->CreateTexture2D(&hd, NULL, &half))) {
-        tex.Reset(); res.Reset(); dupl->ReleaseFrame(); dupl.Reset();
-        return NULL;
-      }
-      if (whole) dd_ctx->CopyResource(half.Get(), tex.Get());
-      else {
-        D3D11_BOX box = {(UINT)rx, (UINT)ry, 0, (UINT)(rx + rw), (UINT)(ry + rh), 1};
-        dd_ctx->CopySubresourceRegion(half.Get(), 0, 0, 0, 0, tex.Get(), 0, &box);
-      }
-      ox = oy = 0;
-      if (FAILED(dd_dev->CreateShaderResourceView(half.Get(), NULL, &srv))) {
-        tex.Reset(); res.Reset(); dupl->ReleaseFrame(); dupl.Reset();
-        return NULL;
-      }
-    }
-    D3D11_TEXTURE2D_DESC od = td;
-    od.Width = (UINT)rw;
-    od.Height = (UINT)rh;
-    od.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    od.Usage = D3D11_USAGE_DEFAULT;
-    od.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-    od.CPUAccessFlags = 0;
-    od.MiscFlags = 0;
-    od.MipLevels = od.ArraySize = 1;
-    ComPtr<ID3D11Texture2D> uav_tex;
-    ComPtr<ID3D11UnorderedAccessView> uav;
-    if (long_holds && kept_out) {
-      D3D11_TEXTURE2D_DESC kd;
-      kept_out->GetDesc(&kd);
-      ComPtr<ID3D11Device> kdev;
-      kept_out->GetDevice(&kdev);
-      if (kdev.Get() == dd_dev.Get() && kd.Width == od.Width && kd.Height == od.Height && kd.Format == od.Format)
-        uav_tex = kept_out, uav = kept_uav;
-    }
-    if (!uav_tex && (FAILED(dd_dev->CreateTexture2D(&od, NULL, &uav_tex)) ||
-                     FAILED(dd_dev->CreateUnorderedAccessView(uav_tex.Get(), NULL, &uav)))) {
-      tex.Reset(); res.Reset(); dupl->ReleaseFrame(); dupl.Reset();
-      return NULL;
-    }
-    if (!hdr_convert_gpu(dd_ctx.Get(), dd_srgb.Get(), dd_srgb_k.Get(), srv.Get(), uav.Get(), white, ox, oy, rw, rh)) {
-      tex.Reset(); res.Reset(); dupl->ReleaseFrame(); dupl.Reset();
-      return NULL;
-    }
-    if (long_holds) kept_out = uav_tex, kept_uav = uav;
-    src_for_copy = uav_tex;
-    copy_desc = od;
     whole = 1;
   }
   copy_desc.Usage = D3D11_USAGE_STAGING;
@@ -1312,79 +1278,13 @@ static int dd_long_take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int 
   ComPtr<ID3D11Texture2D> src_for_copy = tex;
   D3D11_TEXTURE2D_DESC copy_desc = td;
   if (is_fp16) {
-    if (!dd_srgb || !dd_srgb_k) {
+    if (!hdr_texture(dd_dev.Get(), dd_ctx.Get(), dd_srgb.Get(), dd_srgb_k.Get(), tex.Get(), copy_desc,
+                     white, rx, ry, rw, rh, whole, src_for_copy)) {
       tex.Reset();
       res.Reset();
       dd_long_dupl->ReleaseFrame();
       return -1;
     }
-    ComPtr<ID3D11ShaderResourceView> srv;
-    ComPtr<ID3D11Texture2D> half;
-    uint32_t ox = (uint32_t)rx, oy = (uint32_t)ry;
-    if (FAILED(dd_dev->CreateShaderResourceView(tex.Get(), NULL, &srv))) {
-      D3D11_TEXTURE2D_DESC hd = td;
-      hd.Width = (UINT)rw;
-      hd.Height = (UINT)rh;
-      hd.Usage = D3D11_USAGE_DEFAULT;
-      hd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-      hd.CPUAccessFlags = 0;
-      hd.MiscFlags = 0;
-      hd.MipLevels = hd.ArraySize = 1;
-      said_half = 1;
-      if (FAILED(dd_dev->CreateTexture2D(&hd, NULL, &half))) {
-        tex.Reset();
-        res.Reset();
-        dd_long_dupl->ReleaseFrame();
-        return -1;
-      }
-      if (whole) dd_ctx->CopyResource(half.Get(), tex.Get());
-      else {
-        D3D11_BOX box = {(UINT)rx, (UINT)ry, 0, (UINT)(rx + rw), (UINT)(ry + rh), 1};
-        dd_ctx->CopySubresourceRegion(half.Get(), 0, 0, 0, 0, tex.Get(), 0, &box);
-      }
-      ox = oy = 0;
-      if (FAILED(dd_dev->CreateShaderResourceView(half.Get(), NULL, &srv))) {
-        tex.Reset();
-        res.Reset();
-        dd_long_dupl->ReleaseFrame();
-        return -1;
-      }
-    }
-    D3D11_TEXTURE2D_DESC od = td;
-    od.Width = (UINT)rw;
-    od.Height = (UINT)rh;
-    od.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    od.Usage = D3D11_USAGE_DEFAULT;
-    od.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-    od.CPUAccessFlags = 0;
-    od.MiscFlags = 0;
-    od.MipLevels = od.ArraySize = 1;
-    ComPtr<ID3D11Texture2D> uav_tex;
-    ComPtr<ID3D11UnorderedAccessView> uav;
-    if (long_holds && kept_out) {
-      D3D11_TEXTURE2D_DESC kd;
-      kept_out->GetDesc(&kd);
-      ComPtr<ID3D11Device> kdev;
-      kept_out->GetDevice(&kdev);
-      if (kdev.Get() == dd_dev.Get() && kd.Width == od.Width && kd.Height == od.Height && kd.Format == od.Format)
-        uav_tex = kept_out, uav = kept_uav;
-    }
-    if (!uav_tex && (FAILED(dd_dev->CreateTexture2D(&od, NULL, &uav_tex)) ||
-                     FAILED(dd_dev->CreateUnorderedAccessView(uav_tex.Get(), NULL, &uav)))) {
-      tex.Reset();
-      res.Reset();
-      dd_long_dupl->ReleaseFrame();
-      return -1;
-    }
-    if (!hdr_convert_gpu(dd_ctx.Get(), dd_srgb.Get(), dd_srgb_k.Get(), srv.Get(), uav.Get(), white, ox, oy, rw, rh)) {
-      tex.Reset();
-      res.Reset();
-      dd_long_dupl->ReleaseFrame();
-      return -1;
-    }
-    if (long_holds) kept_out = uav_tex, kept_uav = uav;
-    src_for_copy = uav_tex;
-    copy_desc = od;
     whole = 1;
   }
   copy_desc.Usage = D3D11_USAGE_STAGING;
@@ -1520,57 +1420,10 @@ static int wgc_long_take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int
   int whole = rx == 0 && ry == 0 && rw == w && rh == h;
   said_half = 0;
   if (m->hdr) {
-    ComPtr<ID3D11ShaderResourceView> srv;
-    ComPtr<ID3D11Texture2D> half;
-    uint32_t ox = (uint32_t)rx, oy = (uint32_t)ry;
-    if (FAILED(dev->CreateShaderResourceView(tex.Get(), NULL, &srv))) {
-      D3D11_TEXTURE2D_DESC hd = td;
-      hd.Width = (UINT)rw;
-      hd.Height = (UINT)rh;
-      hd.Usage = D3D11_USAGE_DEFAULT;
-      hd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-      hd.CPUAccessFlags = 0;
-      hd.MiscFlags = 0;
-      hd.MipLevels = hd.ArraySize = 1;
-      said_half = 1;
-      if (FAILED(dev->CreateTexture2D(&hd, NULL, &half))) return -1;
-      if (whole) ctx->CopyResource(half.Get(), tex.Get());
-      else {
-        D3D11_BOX box = {(UINT)rx, (UINT)ry, 0, (UINT)(rx + rw), (UINT)(ry + rh), 1};
-        ctx->CopySubresourceRegion(half.Get(), 0, 0, 0, 0, tex.Get(), 0, &box);
-      }
-      ox = oy = 0;
-      if (FAILED(dev->CreateShaderResourceView(half.Get(), NULL, &srv))) return -1;
-    }
-    D3D11_TEXTURE2D_DESC od = td;
-    od.Width = (UINT)rw;
-    od.Height = (UINT)rh;
-    od.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    od.Usage = D3D11_USAGE_DEFAULT;
-    od.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-    od.CPUAccessFlags = 0;
-    od.MiscFlags = 0;
-    od.MipLevels = od.ArraySize = 1;
-    ComPtr<ID3D11Texture2D> out;
-    ComPtr<ID3D11UnorderedAccessView> uav;
-    if (long_holds && kept_out) {
-      D3D11_TEXTURE2D_DESC kd;
-      kept_out->GetDesc(&kd);
-      ComPtr<ID3D11Device> kdev;
-      kept_out->GetDevice(&kdev);
-      if (kdev.Get() == dev.Get() && kd.Width == od.Width && kd.Height == od.Height && kd.Format == od.Format)
-        out = kept_out, uav = kept_uav;
-    }
-    if (!out && (FAILED(dev->CreateTexture2D(&od, NULL, &out)) ||
-                 FAILED(dev->CreateUnorderedAccessView(out.Get(), NULL, &uav)))) {
+    if (!hdr_texture(dev.Get(), ctx.Get(), to_srgb.Get(), to_srgb_k.Get(), tex.Get(), td,
+                     white, rx, ry, rw, rh, whole, tex)) {
       return -1;
     }
-    if (!hdr_convert_gpu(ctx.Get(), to_srgb.Get(), to_srgb_k.Get(), srv.Get(), uav.Get(), white, ox, oy, rw, rh)) {
-      return -1;
-    }
-    if (long_holds) kept_out = out, kept_uav = uav;
-    tex = out;
-    td = od;
     whole = 1;
   }
   td.Usage = D3D11_USAGE_STAGING;
@@ -1730,69 +1583,12 @@ static void *take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh, in
   int whole = rx == 0 && ry == 0 && rw == w && rh == h;
   said_half = 0;
   if (m->hdr) {
-    ComPtr<ID3D11ShaderResourceView> srv;
-    ComPtr<ID3D11Texture2D> half;
-    uint32_t ox = (uint32_t)rx, oy = (uint32_t)ry;
-    if (FAILED(dev->CreateShaderResourceView(tex.Get(), NULL, &srv))) {
-      D3D11_TEXTURE2D_DESC hd = td;
-      hd.Width = (UINT)rw;
-      hd.Height = (UINT)rh;
-      hd.Usage = D3D11_USAGE_DEFAULT;
-      hd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-      hd.CPUAccessFlags = 0;
-      hd.MiscFlags = 0;
-      hd.MipLevels = hd.ArraySize = 1;
-      said_half = 1;
-      if (FAILED(dev->CreateTexture2D(&hd, NULL, &half))) {
-        tex.Reset(); surface.Reset(); access.Reset(); fr.Reset();
-        drop_on_demand();
-        return NULL;
-      }
-      if (whole) {
-        ctx->CopyResource(half.Get(), tex.Get());
-      } else {
-        D3D11_BOX box = {(UINT)rx, (UINT)ry, 0, (UINT)(rx + rw), (UINT)(ry + rh), 1};
-        ctx->CopySubresourceRegion(half.Get(), 0, 0, 0, 0, tex.Get(), 0, &box);
-      }
-      ox = oy = 0;
-      if (FAILED(dev->CreateShaderResourceView(half.Get(), NULL, &srv))) {
-        tex.Reset(); surface.Reset(); access.Reset(); fr.Reset();
-        drop_on_demand();
-        return NULL;
-      }
-    }
-    D3D11_TEXTURE2D_DESC od = td;
-    od.Width = (UINT)rw;
-    od.Height = (UINT)rh;
-    od.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    od.Usage = D3D11_USAGE_DEFAULT;
-    od.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-    od.CPUAccessFlags = 0;
-    od.MiscFlags = 0;
-    od.MipLevels = od.ArraySize = 1;
-    ComPtr<ID3D11Texture2D> out;
-    ComPtr<ID3D11UnorderedAccessView> uav;
-    if (long_holds && kept_out) {
-      D3D11_TEXTURE2D_DESC kd;
-      kept_out->GetDesc(&kd);
-      ComPtr<ID3D11Device> kdev;
-      kept_out->GetDevice(&kdev);
-      if (kdev.Get() == dev.Get() && kd.Width == od.Width && kd.Height == od.Height && kd.Format == od.Format)
-        out = kept_out, uav = kept_uav;
-    }
-    if (!out && (FAILED(dev->CreateTexture2D(&od, NULL, &out)) || FAILED(dev->CreateUnorderedAccessView(out.Get(), NULL, &uav)))) {
+    if (!hdr_texture(dev.Get(), ctx.Get(), to_srgb.Get(), to_srgb_k.Get(), tex.Get(), td,
+                     white, rx, ry, rw, rh, whole, tex)) {
       tex.Reset(); surface.Reset(); access.Reset(); fr.Reset();
       drop_on_demand();
       return NULL;
     }
-    if (!hdr_convert_gpu(ctx.Get(), to_srgb.Get(), to_srgb_k.Get(), srv.Get(), uav.Get(), white, ox, oy, rw, rh)) {
-      tex.Reset(); surface.Reset(); access.Reset(); fr.Reset();
-      drop_on_demand();
-      return NULL;
-    }
-    if (long_holds) kept_out = out, kept_uav = uav;
-    tex = out;
-    td = od;
     whole = 1;
   }
   td.Usage = D3D11_USAGE_STAGING;
@@ -1915,32 +1711,11 @@ extern "C" void ps_wgc_state(char *out, int n) {
 // process even after IClosable::Close() and full D3D11 device destruction. Running on-demand captures in a short-lived
 // helper process that copies the 16-bit-HDR-to-sRGB pixels into shared memory, signals the event, and exits immediately
 // lets the OS reclaim 100% of WGC VRAM on exit (0 MB leaked across unlimited captures).
-typedef struct {
-  int32_t ok;
-  int32_t w, h, pitch;
-  double take_ms;
-  double white;
-  int32_t said_half;
-  int32_t need_first;
-} WgcShmHeader;
 
 // Persistent warm out-of-process WGC capture worker (`pinshot.exe --wgc-warm ...`):
 // keeps D3D11Device + compute shader + WGC session warm across captures so HDR cursor-free shots avoid ~300-400 ms
 // cold D3D11CreateDevice/process-spawn latency, while keeping 0 MB WGC VRAM inside the main process and recycling
 // cleanly after a bounded number of WGC session recreations so Win11's per-session GPU counter never grows unbounded.
-typedef struct {
-  int32_t cmd;  // 1 = capture, 2 = trim
-  int32_t ok;
-  int32_t x, y, w, h;
-  int32_t pitch;
-  double take_ms;
-  double white;
-  int32_t said_half;
-  int32_t fresh;
-  int32_t need_recycle;
-  double age_s;
-  uint8_t bmp_pad[64];
-} WgcWarmHeader;
 
 static int wgc_warm_cli(LPWSTR *argv, int argc) {
   int idx = -1;

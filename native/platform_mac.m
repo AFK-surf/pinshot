@@ -1,3 +1,4 @@
+#include "test_mode.h"
 #import "mac_platform.h"
 #import <Carbon/Carbon.h>
 #import <ServiceManagement/ServiceManagement.h>
@@ -12,12 +13,8 @@ static NSMutableDictionary<NSNumber *, NSValue *> *hitInsets;
 static NSMutableSet<NSNumber *> *hitHeldWids;
 static NSMutableSet<NSNumber *> *cloakedWids;
 static NSTimer *hitInsetTimer;
-static BOOL testing(void) {
-  const char *t = getenv("PINSHOT_TEST");
-  return t && *t && strcmp(t, "0") != 0;
-}
 static NSString *commandName(void) {
-  return testing() ? @"org.motion-space.pinshot.test.command" : @"org.motion-space.pinshot.command";
+  return ps_test_run() ? @"org.motion-space.pinshot.test.command" : @"org.motion-space.pinshot.command";
 }
 
 int64_t ps_buf_len(const void *p) {
@@ -47,7 +44,7 @@ static NSURL *directory(NSSearchPathDirectory kind) {
 }
 static NSURL *appData(void) {
   NSURL *dir = directory(NSApplicationSupportDirectory);
-  if (testing()) {
+  if (ps_test_run()) {
     NSString *suffix = NSProcessInfo.processInfo.environment[@"PINSHOT_TEST_ID"] ?: @"";
     dir = [dir.URLByDeletingLastPathComponent URLByAppendingPathComponent:
         [@"PinShot-test" stringByAppendingString:[suffix stringByReplacingOccurrencesOfString:@"/" withString:@"_"]]];
@@ -122,7 +119,7 @@ static void ps_reopen(void) {
 }
 
 static void ensureStatusItem(void) {
-  if (testing() || statusItem != nil)
+  if (ps_test_run() || statusItem != nil)
     return;
   statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
   statusItem.button.image = [NSImage imageWithSystemSymbolName:@"camera.viewfinder"
@@ -169,7 +166,7 @@ int ps_start(int again) {
 }
 void ps_set_tray(int on) {
   trayVisible = on != 0;
-  if (testing())
+  if (ps_test_run())
     return;
   if (trayVisible) {
     ensureStatusItem();
@@ -284,7 +281,7 @@ static OSStatus hitKey(EventHandlerCallRef next, EventRef event, void *user) {
   return noErr;
 }
 int ps_hotkey(int which, int mods, int vk) {
-  if (testing())
+  if (ps_test_run())
     return 1;
   static EventHotKeyRef keys[7];
   static EventHandlerRef handler;
@@ -787,7 +784,7 @@ void ps_log(const uint8_t *line, int64_t line_len) {
 }
 int ps_autostart(void) { return SMAppService.mainAppService.status == SMAppServiceStatusEnabled; }
 int ps_set_autostart(int on) {
-  if (testing()) return 0;
+  if (ps_test_run()) return 0;
   SMAppService *service = SMAppService.mainAppService;
   BOOL changed = on ? [service registerAndReturnError:nil] : [service unregisterAndReturnError:nil];
   if (on && service.status == SMAppServiceStatusRequiresApproval)
@@ -832,7 +829,7 @@ void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b) {
   }
   if (!hitInsets) hitInsets = [NSMutableDictionary dictionary];
   hitInsets[key] = [NSValue valueWithEdgeInsets:NSEdgeInsetsMake(t, l, b, r)];
-  if (!testing()) {
+  if (!ps_test_run()) {
     psHitInsetSync();
     if (!hitInsetTimer) {
       hitInsetTimer = [NSTimer timerWithTimeInterval:1.0 / 60.0

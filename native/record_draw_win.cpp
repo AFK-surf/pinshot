@@ -44,7 +44,6 @@ struct DrawState {
   bool gdip_ok = false;
   Gdiplus::FontFamily *family = NULL;
   Gdiplus::Font *font = NULL;
-  float font_cap_h = 0.0f;
   Gdiplus::StringFormat *centred = NULL;
   HHOOK mouse_hook = NULL;
   HHOOK key_hook = NULL;

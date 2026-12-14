@@ -111,20 +111,8 @@ uint8_t *ps_picture_oriented(const uint8_t *pic, int64_t pic_len, int32_t turns,
     free(src);
     uint8_t *out;
     if (head) {
-      uint32_t size = (uint32_t)(54 + ow * oh * 4), off = 54, hs = 40, imgsz = (uint32_t)(ow * oh * 4);
-      int32_t bw = (int32_t)ow, bh = -(int32_t)oh;
-      uint16_t planes = 1, bpp = 32;
-      memset(buf, 0, 54);
-      buf[0] = 'B', buf[1] = 'M';
-      memcpy(buf + 2, &size, 4);
-      memcpy(buf + 10, &off, 4);
-      memcpy(buf + 14, &hs, 4);
-      memcpy(buf + 18, &bw, 4);
-      memcpy(buf + 22, &bh, 4);
-      memcpy(buf + 26, &planes, 2);
-      memcpy(buf + 28, &bpp, 2);
-      memcpy(buf + 34, &imgsz, 4);
-      out = ps_buf_from_bytes(buf, size);
+      ps_bmp_header(buf, (int32_t)ow, (int32_t)oh);
+      out = ps_buf_from_bytes(buf, (uint32_t)(54 + ow * oh * 4));
     } else {
       CGContextRef oc = CGBitmapContextCreate(dst, ow, oh, 8, ow * 4, space,
                                               opaque ? kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst

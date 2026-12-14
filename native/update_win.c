@@ -1,4 +1,5 @@
 #define WIN32_LEAN_AND_MEAN
+#include "test_mode.h"
 #include <windows.h>
 #include <winhttp.h>
 #include <bcrypt.h>
@@ -199,8 +200,7 @@ static HANDLE open_sealed(const wchar_t *path) {
 
 static int url_allowed(const URL_COMPONENTS *u) {
   if (u->nScheme == INTERNET_SCHEME_HTTPS) return 1;
-  const char *t = getenv("PINSHOT_TEST");
-  return t && t[0] && strcmp(t, "0") != 0 && u->nScheme == INTERNET_SCHEME_HTTP && wcscmp(u->lpszHostName, L"127.0.0.1") == 0;
+  return ps_test_run() && u->nScheme == INTERNET_SCHEME_HTTP && wcscmp(u->lpszHostName, L"127.0.0.1") == 0;
 }
 
 typedef struct {
