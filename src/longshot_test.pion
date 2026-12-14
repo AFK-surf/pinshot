@@ -18,7 +18,7 @@ test "longshot: long_pin_placement fits monitor height and respects min zoom 0.1
 test "longshot: a long pin is placed inside its monitor, as large as fits, at the part's height when it fits" {
   let r = rng(31)
   for i in 0..<5000 {
-    let scale = r.pick([1, 1, 2, 3]).to_double() * r.pick([2, 2, 3, 4]).to_double() / 2.0
+    let scale = [1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0][r.int(0, 6)]
     let mon_y = r.pick([0, 0, 25, 50, -1080, 2160, r.int(-5000, 5000)])
     let mon_h = r.pick([720, 1032, 1080, 1610, 2160, r.int(200, 4000)])
     let gap = (24.0 * scale).round().to_int()
@@ -94,4 +94,130 @@ test "longshot: a picture answered for an earlier export request is dropped, the
   long_exporting.set(false)
   long_wid.v = saved_wid
   settings.set(saved_settings)
+}
+
+test "longshot: viewport height is bounded and counts source rows at display scale" {
+  let overhead = 56.0 + long_halo_t + long_halo_b + long_chrome_h()
+  assert_eq(long_box_height(overhead + 1.0), 220.0)
+  assert_eq(long_box_height(overhead + 350.0), 350.0)
+  assert_eq(long_box_height(overhead + 900.0), 560.0)
+  let (part, scale, height) = (long_part.v, long_scale.v, long_box_h.v)
+  long_scale.v = 2.0
+  long_box_h.v = 300.0
+  long_part.v = Rect::{ x: 0, y: 0, w: 100, h: 200 }
+  assert_eq(long_vis_rows(), 600)
+  assert_eq(long_max_scroll(599), 0)
+  long_part.v = Rect::{ ..long_part.v, w: (long_box_w() * 4.0).to_int() }
+  assert_eq(long_vis_rows(), 1200)
+  assert_eq(long_src_per_pt(), 4.0)
+  assert_eq(long_max_scroll(1201), 1)
+  long_box_h.v = 0.0
+  assert_eq(long_vis_rows(), 1)
+  long_part.v = part
+  long_scale.v = scale
+  long_box_h.v = height
+}
+
+test "longshot: follow the growing edge, preserve a detached viewport and jump back" {
+  let (part, scale, height) = (long_part.v, long_scale.v, long_box_h.v)
+  let (wid, at, due) = (long_wid.v, long_preview_at.v, long_preview_due.v)
+  let (h, row, dir, follow) = (long_h.untracked(), long_scroll.untracked(), long_dir.untracked(), long_follow.untracked())
+  let (lost, full, paused) = (long_lost.untracked(), long_full.untracked(), long_paused.untracked())
+  let (pics, live) = (long_pics.untracked(), long_live_at.untracked())
+  long_part.v = Rect::{ x: 0, y: 0, w: 200, h: 200 }
+  long_scale.v = 1.0
+  long_box_h.v = 300.0
+  long_wid.v = 424242
+  long_follow.set(true)
+  long_told(700, false, false, false, 3, 1, 500, 0)
+  assert_eq(long_scroll.get(), 400)
+  assert_eq(long_scroll_pct(), 100)
+  long_scroll_by(-200)
+  assert_false(long_follow.get())
+  assert_eq(long_scroll_pct(), 50)
+  assert_true(long_meta_label().contains("3.5") && long_meta_label().contains("50%"))
+  long_told(800, false, false, false, 4, -1, 0, 100)
+  assert_eq(long_scroll.get(), 300)
+  assert_eq(long_scroll_pct(), 60)
+  long_scroll_to(17)
+  assert_false(long_follow.get())
+  long_scroll_to(16)
+  assert_true(long_follow.get())
+  long_jump_live()
+  assert_eq(long_scroll.get(), 0)
+  long_told(900, false, false, false, 5, 1, 700, 0)
+  assert_eq(long_scroll.get(), 600)
+  long_scroll_to(1000, reengage=false)
+  assert_false(long_follow.get())
+  assert_eq(long_scroll.get(), 600)
+  long_scroll_to(-1)
+  assert_eq(long_scroll.get(), 0)
+  long_scroll_to(583)
+  assert_false(long_follow.get())
+  long_scroll_to(584)
+  assert_true(long_follow.get())
+  long_jump_live()
+  assert_eq(long_scroll.get(), 600)
+  long_scroll_to(450)
+  long_told(500, false, false, false, 2, 1, 300, 0)
+  assert_eq(long_scroll.get(), 200)
+  long_told(200, false, false, false, 1, 1, 0, 0)
+  assert_eq(long_scroll.get(), 0)
+  assert_eq(long_scroll_pct(), 0)
+  assert_true(long_follow.get())
+  assert_eq(long_meta_label(), "")
+  long_wid.v = wid
+  long_part.v = part
+  long_scale.v = scale
+  long_box_h.v = height
+  long_preview_at.v = at
+  long_preview_due.v = due
+  long_h.set(h)
+  long_scroll.set(row)
+  long_dir.set(dir)
+  long_follow.set(follow)
+  long_pics.set(pics)
+  long_live_at.set(live)
+  long_lost.set(lost)
+  long_full.set(full)
+  long_paused.set(paused)
+}
+
+test "longshot: discard and export take priority over capture warnings and progress" {
+  let (h, pics, confirm) = (long_h.get(), long_pics.get(), long_confirm.get())
+  let (lost, full, paused) = (long_lost.get(), long_full.get(), long_paused.get())
+  let (stopped, exporting) = (long_stopped.get(), long_exporting.get())
+  long_h.set(long_part.v.h + 100)
+  long_pics.set(3)
+  long_lost.set(true)
+  long_paused.set(true)
+  long_full.set(true)
+  long_stopped.set(true)
+  long_exporting.set(true)
+  long_confirm.set("close")
+  assert_eq(long_state().0, tr("再按一次丢弃"))
+  long_confirm.set("")
+  assert_eq(long_state().0, tr("正在生成图片…"))
+  long_exporting.set(false)
+  assert_eq(long_state().0, tr("已停止截取"))
+  long_stopped.set(false)
+  assert_eq(long_state().0, tr("已到最大高度，可复制或保存"))
+  assert_true(long_state().2)
+  long_full.set(false)
+  assert_eq(long_state().0, tr("已暂停拼接"))
+  long_paused.set(false)
+  assert_eq(long_state().0, tr("没接上，往回滚一点即可续接"))
+  long_lost.set(false)
+  assert_eq(long_state().0, tr("已拼接 ") + "3" + tr(" 帧"))
+  assert_true(long_state().3)
+  long_pics.set(1)
+  assert_eq(long_state().0, tr("在蓝框内上下滚动滚轮，自动拼接"))
+  long_h.set(h)
+  long_pics.set(pics)
+  long_confirm.set(confirm)
+  long_lost.set(lost)
+  long_full.set(full)
+  long_paused.set(paused)
+  long_stopped.set(stopped)
+  long_exporting.set(exporting)
 }

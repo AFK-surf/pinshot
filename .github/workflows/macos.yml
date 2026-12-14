@@ -14,7 +14,11 @@ on:
       - 'packaging/macos/**'
       - 'pion.toml'
       - 'scripts/build-mac.sh'
+      - 'README*.md'
       - 'scripts/check-no-moonbit-bridge.sh'
+      - 'scripts/check-ui-contracts.py'
+      - 'scripts/check-release.py'
+      - 'packaging/pack-msix.ps1'
       - '.github/workflows/macos.yml'
   # (and once merged: a pull request reads only its own caches and master's, so master keeps the toolchain and the
   # pionc cache warm for the next pull request and tag)
@@ -27,7 +31,11 @@ on:
       - 'packaging/macos/**'
       - 'pion.toml'
       - 'scripts/build-mac.sh'
+      - 'README*.md'
       - 'scripts/check-no-moonbit-bridge.sh'
+      - 'scripts/check-ui-contracts.py'
+      - 'scripts/check-release.py'
+      - 'packaging/pack-msix.ps1'
       - '.github/workflows/macos.yml'
 permissions:
   contents: read
@@ -57,6 +65,13 @@ jobs:
         with:
           path: pinshot
           persist-credentials: false
+
+      - name: Check UI and release metadata
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          python3 pinshot/scripts/check-ui-contracts.py
+          python3 pinshot/scripts/check-release.py
 
       - name: Checkout invar
         uses: actions/checkout@v4
@@ -155,7 +170,9 @@ jobs:
           PIONC: ${{ github.workspace }}/pion/out/pionc2
           PION_QBE: ${{ github.workspace }}/pion/out/qbe
           PION_RT_LIB: ${{ github.workspace }}/pion/out/libpionrt.a
-        run: bash pinshot/scripts/build-mac.sh
+        run: |
+          bash pinshot/scripts/build-mac.sh
+          python3 pinshot/scripts/check-release.py pinshot/out/build/PinShot.app/Contents/Info.plist
 
       # (src/*_test.pion: the app's tests, on the objects the build just put into pionc's cache)
       - name: Test

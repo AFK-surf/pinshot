@@ -181,3 +181,19 @@ test "overlay: in a whole-screen capture with a background, the toolbar and size
   }
   beauty_on.set(saved_beauty)
 }
+
+test "toolbar: anchor above selections in the Dock or taskbar, even past the work area" {
+  let work = (0.0, 25.0, 1200.0, 960.0)
+  for y in [961.0, 1010.0, 1078.0] {
+    let (_, my, up) = bar_anchor_at(900.0, y, 1080.0, bar_width(), 0.0, work)
+    assert_eq(my + bar_height, y - 8.0)
+    assert_true(up)
+  }
+}
+
+test "toolbar: a selection inside the menu bar gets its toolbar below the menu bar" {
+  let (_, my, _) = bar_anchor_at(1300.0, 4.0, 14.0, bar_width(), 0.0, (0.0, 37.0, 1512.0, 950.0))
+  assert_true(my >= 37.0 && my <= 45.0)
+  let (_, my2, _) = bar_anchor_at(1300.0, 300.0, 400.0, bar_width(), 0.0, (0.0, 37.0, 1512.0, 950.0))
+  assert_true(my2 == 408.0)
+}

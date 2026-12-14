@@ -1,3 +1,15 @@
+import "hostapi"
+
+fn for_platforms(check : (Int) -> Unit) -> Unit {
+  let h = hostapi::host()
+  let original = h.platform
+  for platform in [0, 3] {
+    h.platform = fn() -> Int { platform }
+    check(platform)
+  }
+  h.platform = original
+}
+
 fn assert_eq[T](a : T, b : T) -> Unit {
   debug_assert(a == b, "assert_eq failed")
 }

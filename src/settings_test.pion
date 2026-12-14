@@ -89,7 +89,7 @@ test "settings: every page shows all its words, notes wrapping, in either langua
       english.set(en)
       for tab in 0..<settings_tabs.length() {
         settings_tab.set(tab)
-        let t = ui::Tester::tree(settings_window, w=680.0, h=1600.0, platform=platform, unnamed_press_held=false)
+        let t = ui::Tester::tree(settings_window, w=680.0, h=1600.0, platform=platform, begun=init_key_choices, unnamed_press_held=false)
         t.frame(ms=600.0)
         let mut chars = 0
         for w in t.words() {
@@ -117,6 +117,7 @@ test "settings: every page shows all its words, notes wrapping, in either langua
       }
     }
   }
+  init_key_choices()
   english.set(false)
   settings_tab.set(0)
   settings.set(saved)
@@ -168,11 +169,13 @@ test "settings: keys page includes recording shortcut in Chinese and English" {
   let saved = settings.untracked()
   settings.set(Settings::{ ..default_settings(), record_key: Hotkey::{ mods: 3, vk: 0x52 } })
   settings_tab.set(1)
-  let want = if is_mac() { "⌃⌥R" } else { "Ctrl+Alt+R" }
   for platform in [0, 3] {
+    let want = if platform == 0 { "⌃⌥R" } else { "Ctrl+Alt+R" }
     for en in [false, true] {
       english.set(en)
-      let t = ui::Tester::tree(settings_window, w=680.0, h=450.0, platform=platform, unnamed_press_held=false)
+      let t = ui::Tester::tree(settings_window, w=680.0, h=450.0, platform=platform, begun=init_key_choices, unnamed_press_held=false)
+      assert_eq(is_win(), platform == 3)
+      assert_eq(is_mac(), platform == 0)
       t.frame(ms=500.0)
       if t.find(tr("录屏")).is_none() {
         panic("platform \{platform} english \{en}: missing record hotkey row")
@@ -183,6 +186,7 @@ test "settings: keys page includes recording shortcut in Chinese and English" {
       t.dispose()
     }
   }
+  init_key_choices()
   english.set(false)
   settings_tab.set(0)
   settings.set(saved)

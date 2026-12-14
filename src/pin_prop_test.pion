@@ -43,7 +43,6 @@ test "prop: pin orientations compose like the turn and flip menu items say" {
 
 test "prop: the native picture orientation agrees with the Pion fallback" {
   let r = rng(82)
-  let mut checked = 0
   for i in 0..<60 {
     let (w, h) = (r.int(1, 13), r.int(1, 11))
     let px = gen_rgba_px(r, w, h, true)
@@ -53,12 +52,6 @@ test "prop: the native picture orientation agrees with the Pion fallback" {
     let want = oriented(w, h, px, t, f)
     for shown in [0, 1] {
       let native = ps_picture_oriented(png, t, if f { 1 } else { 0 }, shown)
-      if native.length() == 0 {
-        if is_mac() {
-          fail("macOS could not orient a PNG")
-        }
-        continue
-      }
       match picture_rgba(native) {
         Some((nw, nh, npx)) =>
         if nw != want.0 || nh != want.1 || !bytes_eq(npx, want.2) {
@@ -66,29 +59,31 @@ test "prop: the native picture orientation agrees with the Pion fallback" {
         }
         None => fail("native orientation gave an unreadable picture")
       }
-      checked += 1
     }
-  }
-  if is_mac() && checked == 0 {
-    fail("nothing compared")
   }
 }
 
-test "prop: Windows shown pictures read back pixel for pixel" {
-  let h0 = hostapi::host()
-  let orig = h0.platform
-  h0.platform = fn() -> Int { 3 }
-  let r = rng(83)
-  for _ in 0..<200 {
-    let (w, h) = (r.int(1, 17), r.int(1, 17))
-    let px = gen_rgba_px(r, w, h, true)
-    let b = shown_bytes(w, h, px)
-    match bmp_rgba(b) {
-      Some((bw, bh, bpx)) => if bw != w || bh != h || !bytes_eq(bpx, px) { fail("BMP of \{w}x\{h} reads back different") }
-      None => fail("shown_bytes made an unreadable BMP")
+test "prop: only opaque Windows pins use BMP, all pins preserve their pixels" {
+  for_platforms(fn(platform) {
+    let r = rng(83)
+    for _ in 0..<100 {
+      let (w, h) = (r.int(1, 17), r.int(1, 17))
+      let px = gen_rgba_px(r, w, h, true)
+      for alpha in [255, 127, 0] {
+        px[px.length() - 1] = alpha.to_byte()
+        let b = shown_bytes(w, h, px)
+        if platform == 3 && alpha == 255 {
+          assert_eq(b.length(), 54 + w * h * 4)
+          assert_eq(le32(b, 22), -h)
+          assert_true(bmp_rgba(b).is_some())
+        } else {
+          assert_true(pixels::is_png(b))
+        }
+        guard picture_rgba(b) is Some((bw, bh, bpx)) else { panic("unreadable pin") }
+        assert_true(bw == w && bh == h && bytes_eq(bpx, px))
+      }
     }
-  }
-  h0.platform = orig
+  })
 }
 
 fn le32_put(b : Array[Byte], at : Int, v : Int) -> Unit {

@@ -14,10 +14,10 @@
 - **恢复关闭的贴图**：用 `Esc` / `Ctrl+W` 关掉的贴图（包括「关闭全部贴图」）会压进一个存在磁盘上的栈，最多保留最近 50 张；按 `Ctrl+3`（macOS `⌃3`，可在设置里改，托盘菜单里也有）在原位置重新打开最近关掉的那张，缩放、旋转、不透明度、置顶都照旧，连按就一张张往回翻。「销毁」（`Ctrl+D`）关掉贴图且不进栈。
 - **离线文字识别（Live Text OCR）**：选区或贴图内按 `Ctrl+O`（macOS `⌘O`），在本机离线识别中英数字（Windows 自带 OCR 引擎，macOS 用系统 Vision 框架），无需弹窗，直接在贴图原位划词、双击选词、三击选行、`Ctrl+A/C` 复制。
 - **截图里直接取字**：选区里按 `Ctrl+O`，原地识别文字，不用先变成贴图；工具条换成「‹ 标注、原文 | 译文、复制文字、复制图片、贴到屏幕、✕」，复制后截图随即结束，点「贴到屏幕」则连同识别和译文一起变成贴图。
-- **截图翻译**：在选字工具条（截图里或贴图上，或贴图右键菜单）切到「译文」，译文按段落盖在原文位置上，底色取自原图；切回「原文」恢复，「复制译文」复制译文。译成哪种语言在「**设置 › 翻译**」里选（默认中文译成英文，其他译成中文）。翻译服务可选 Google 免费网页接口（不用 Key，尽力而为），或用自己的 Key 接大模型：DeepSeek、OpenAI、OpenRouter 或任意 OpenAI 兼容接口，内置几个新的便宜模型可选（也能手填），带「测试一下」。只有切到「译文」时才会把识别出的文字发出去。
+- **截图翻译**：在选字工具条（截图里或贴图上，或贴图右键菜单）切到「译文」，译文按段落盖在原文位置上，底色取自原图；切回「原文」恢复，「复制译文」复制译文。译成哪种语言在「**设置 › 翻译**」里选（默认中文译成英文，其他译成中文）。翻译服务可选 Google 免费网页接口（不用 Key，尽力而为），或用自己的 Key 接大模型：DeepSeek、OpenAI、OpenRouter 或任意 OpenAI 兼容接口，可选预设模型或手填模型名。发起翻译时会将识别出的文字发给所选服务。使用大模型时还可能附上来源应用名和窗口标题。「测试一下」会发送示例短句。
 - **长截图**：选区按 `Ctrl+L`（macOS `⌘L`） 向上/向下滚动拼接长图。
-- **区域录屏**：选区按 `Ctrl+R`（macOS `⌘R`）录制区域视频（支持 `30 / 60 / 90 / 120 fps`、系统声音与鼠标点击/按键浮层）；录完后在紧凑的横向 Studio HUD 内直接选择 **MP4（H.265 / H.264，Windows 另有 AV1）** 或 **GIF**、画质/帧率与等比缩放（`100% / 75% / 50%`），同参数二次导出秒级复用。
-- **安全自动更新**：Windows 与 macOS 均支持可选后台自动更新，每个版本使用 ECDSA P-256 私钥签名、内置公钥验签后才下载安装。
+- **区域录屏**：选区按 `Ctrl+R`（macOS `⌘R`）录制区域视频（支持 `30 / 60 / 90 / 120 fps`、系统声音与鼠标点击/按键浮层）；录完可预览并裁剪片段，选择 **MP4（H.265 / H.264，Windows 另有 AV1）** 或 **GIF**、画质/帧率与等比缩放（`100% / 75% / 50%`），然后复制或保存。
+- **安全自动更新**：Windows 和 macOS 官网版均可开启后台自动更新。Microsoft Store 版由商店更新。
 
 ## 安装
 
@@ -34,7 +34,7 @@
 
 ### macOS
 
-需要 macOS 14 或更新版本、Apple 芯片（Apple Silicon）。
+需要 macOS 15 或更新版本、Apple 芯片（Apple Silicon）。
 
 1. 前往 [pin-shot.pages.dev](https://pin-shot.pages.dev)（或 [Releases](https://github.com/AFK-surf/pinshot/releases/latest)）下载 `PinShot-mac.dmg`。
 2. 打开 DMG 后将 `PinShot.app` 拖入「应用程序」文件夹并打开。
@@ -83,7 +83,7 @@
   - `pinshot.exe --bench` — 测试截屏与窗口枚举耗时
   - `pinshot.exe --ocr <图片路径>` — 对指定图片执行离线 OCR 并输出文本
 
-### 更新机制（Windows）
+### 更新机制（官网版）
 
 「**设置 › 关于**」提供**检查更新**按钮与**自动更新**开关（默认关闭）。开启后每天检查一次 [`latest.json`](https://pin-shot.pages.dev/dl/latest.json)，用内置公钥验证 **ECDSA P-256** 签名通过后才在后台下载并校验 SHA-256（macOS 还会校验新包的 Developer ID 代码签名），并在 PinShot 空闲时（无截图、无贴图、两分钟无键鼠操作）静默升级重启；更新失败时保持当前版本正常运行。Microsoft Store 版由商店托管更新，不会自行联网检查。
 
@@ -102,17 +102,17 @@
 
 ```powershell
 scripts/build.ps1                # 生成 out/Release/pinshot.exe（单文件自带安装与卸载）
-scripts/build.ps1 -Test          # 构建并运行 Pion 单元测试
+scripts/build.ps1 -Test          # 构建并运行录屏、长截图原生测试和 Pion 测试
 scripts/install.ps1              # 安装到 %LOCALAPPDATA%\Programs\PinShot 并启动
 packaging/pack-msix.ps1          # 打包 Microsoft Store MSIX
 ```
 
 ### macOS
 
-需要安装 Xcode 命令行工具和 [Pion](https://github.com/AFK-surf/pion)（`pionc`）。
+需要 Xcode 命令行工具、[Pion](https://github.com/AFK-surf/pion)（`pionc` + `qbe`），以及与 Windows 构建相同的两个同级依赖目录。
 
 ```bash
-pionc build --release . -o out/Release/PinShot
+bash scripts/build-mac.sh        # 生成 out/build/PinShot.app、.dmg 和 .zip
 ```
 
 GitHub Actions 中的 **macOS package** 工作流会在手动触发或推送 `v*` 标签时自动构建并产出 `PinShot-mac.dmg`（以及供应用内自动更新使用的 `PinShot-mac.zip`）。

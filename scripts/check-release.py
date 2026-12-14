@@ -1,0 +1,40 @@
+import os
+from pathlib import Path
+import plistlib
+import re
+import sys
+
+root = Path(__file__).resolve().parents[1]
+
+
+def read_value(path, pattern):
+    matches = re.findall(pattern, (root / path).read_text(encoding="utf-8"), re.MULTILINE)
+    if len(matches) != 1:
+        raise SystemExit(f"{path}: expected one match for {pattern}, found {len(matches)}")
+    return matches[0]
+
+
+version = r"([0-9]+\.[0-9]+\.[0-9]+)"
+versions = {
+    "app_version": read_value("src/main.pion", rf'^let app_version : String = "{version}"$'),
+    "pion.toml": read_value("pion.toml", rf'^version = "{version}"$'),
+    "MSIX": read_value("packaging/pack-msix.ps1", rf'^\s*\[string\]\$Version = "{version}\.[0-9]+",$'),
+}
+if len(set(versions.values())) != 1:
+    raise SystemExit(f"Inconsistent release versions: {versions}")
+
+target = read_value(".github/workflows/macos.yml", r"^\s*MACOSX_DEPLOYMENT_TARGET: '([0-9]+\.[0-9]+)'$")
+build = "scripts/build-mac.sh"
+default = read_value(build, r'^export MACOSX_DEPLOYMENT_TARGET="\$\{MACOSX_DEPLOYMENT_TARGET:-([0-9]+\.[0-9]+)\}"$')
+minimum = read_value(build, r"<key>LSMinimumSystemVersion</key><string>([^<]+)</string>")
+if default != target or minimum != "$MACOSX_DEPLOYMENT_TARGET":
+    raise SystemExit(f"macOS target {target}, build default {default}, plist template {minimum}")
+for doc in ("README.md", "README.zh-CN.md"):
+    major = read_value(doc, r"^(?:Requires|需要) macOS ([0-9]+)(?:\+| 或更新版本)")
+    if major + ".0" != target:
+        raise SystemExit(f"{doc}: macOS {major}+ differs from deployment target {target}")
+if len(sys.argv) > 1:
+    actual = plistlib.loads(Path(sys.argv[1]).read_bytes())["LSMinimumSystemVersion"]
+    if actual != os.environ["MACOSX_DEPLOYMENT_TARGET"] or actual != target:
+        raise SystemExit(f"Packaged LSMinimumSystemVersion {actual} differs from target {target}")
+print(f"PinShot {versions['app_version']}, macOS {target}")

@@ -14,10 +14,10 @@ Fast, PixPin-style screenshot, annotation, pinning, and screen recording for Win
 - **Reopen closed pins**: a pin closed with `Esc` / `Ctrl+W` (or *Close all pins*) is kept on a stack on disk, the newest 50; `Ctrl+3` / `⌃3` (changeable, also in the tray menu) reopens the last one closed where it was, with its zoom, rotation, opacity and always-on-top, and pressing it again goes further back. *Destroy* (`Ctrl+D`) closes a pin without keeping it.
 - **Offline Live Text OCR**: read text from any selection or pin (`Ctrl+O` / `⌘O`) on the device (Windows built-in OCR / Apple Vision), with in-place drag selection, double-click word, triple-click line, and `Ctrl+A/C` copy — no modal window.
 - **Text right in the capture**: `Ctrl+O` on a selection reads its text where it is, without turning it into a pin first; the bar becomes **‹ Markup · Original | Translated · Copy text · Copy image · Pin · ✕**, and copying ends the capture. **Pin** keeps the text (and translation) on a pin.
-- **Translate what OCR read**: pick **Translated** in the text bar (in the capture or on a pin, or the pin's right-click menu) and the translation is drawn over the original paragraphs, on a background taken from the picture; **Original** switches back and **Copy translation** copies it. It translates into the language set in **Settings › Translate** (by default Chinese goes to English and everything else to Chinese). Services: Google's free web endpoint (no key, best effort) or a large model with your own key — DeepSeek, OpenAI, OpenRouter or any OpenAI-compatible endpoint — with a few new, cheap models to pick from (or type any other) and a **Test** button. The text is sent only when you switch to Translated.
+- **Translate what OCR read**: pick **Translated** in the text bar (in the capture or on a pin, or the pin's right-click menu) and the translation is drawn over the original paragraphs, on a background taken from the picture; **Original** switches back and **Copy translation** copies it. It translates into the language set in **Settings › Translate** (by default Chinese goes to English and everything else to Chinese). Services: Google's free web endpoint (no key, best effort) or a large model with your own key — DeepSeek, OpenAI, OpenRouter or any OpenAI-compatible endpoint — with preset and custom model names. Translation sends the recognized text to the selected service when you request it. Model prompts may also include the source app name and window title. The **Test** button sends a sample phrase.
 - **Scrolling screenshot**: capture tall pages or chats (`Ctrl+L` / `⌘L`) in either direction.
-- **Area screen recording**: record any region (`Ctrl+R` / `⌘R`) at **30 / 60 / 90 / 120 fps** to hardware-accelerated **MP4 (H.265 / H.264, plus AV1 on Windows)** or **GIF**, with optional system audio, click/keycap overlay, and a compact post-recording Studio HUD for format, quality/FPS, and proportional scaling (`100% / 75% / 50%`).
-- **Verified updates**: opt-in background updates on Windows signed with ECDSA P-256 and verified before download.
+- **Area screen recording**: record any region (`Ctrl+R` / `⌘R`) at **30 / 60 / 90 / 120 fps** to hardware-accelerated **MP4 (H.265 / H.264, plus AV1 on Windows)** or **GIF**, with optional system audio and click/key overlays. Preview and trim the recording, choose quality, frame rate and scale (`100% / 75% / 50%`), then copy or save the result.
+- **Verified updates**: direct downloads for Windows and macOS support opt-in background updates. The Microsoft Store manages updates for its build.
 
 ## Installation
 
@@ -34,7 +34,7 @@ Settings live in `%APPDATA%\PinShot\settings.json`; logs (including per-capture 
 
 ### macOS
 
-Requires macOS 14+ on Apple silicon.
+Requires macOS 15+ on Apple silicon.
 
 1. Download `PinShot-mac.dmg` from [pin-shot.pages.dev](https://pin-shot.pages.dev) (or [Releases](https://github.com/AFK-surf/pinshot/releases/latest)).
 2. Open the DMG and drag `PinShot.app` to **Applications**, then open it.
@@ -83,9 +83,9 @@ Settings and logs live in `~/Library/Application Support/PinShot/`. Releases are
   - `pinshot.exe --bench` — benchmark capture & window enumeration timings
   - `pinshot.exe --ocr <image>` — print OCR text from an image file (on macOS: `PinShot.app/Contents/MacOS/PinShot --ocr <image>`)
 
-### Updates (Windows)
+### Updates (direct downloads)
 
-**Settings › About** provides **Check for updates** and an **Automatic updates** toggle (off by default). When enabled, PinShot checks [`latest.json`](https://pin-shot.pages.dev/dl/latest.json) once a day, verifies the **ECDSA P-256** release signature against the built-in public key, downloads and verifies SHA-256 in the background, and installs once idle (no capture, no open pins, 2 minutes idle). Failed updates leave the current version intact. The Microsoft Store build is updated exclusively by the Store.
+On Windows and macOS, **Settings › About** provides **Check for updates** and an **Automatic updates** toggle (off by default). When enabled, PinShot checks [`latest.json`](https://pin-shot.pages.dev/dl/latest.json) once a day, verifies the **ECDSA P-256** release signature against the built-in public key, downloads and verifies SHA-256 in the background, and installs once idle (no capture, no open pins, 2 minutes idle). On macOS, PinShot also checks the new app’s Developer ID signature. Failed updates leave the current version intact. The Microsoft Store build is updated exclusively by the Store.
 
 ## How It Works
 
@@ -102,17 +102,17 @@ Requires Visual Studio 2022 (C++ Desktop workload), `clang`/`clang++` (LLVM or l
 
 ```powershell
 scripts/build.ps1                # out/Release/pinshot.exe (self-installing single file)
-scripts/build.ps1 -Test          # build + run Pion unit tests
+scripts/build.ps1 -Test          # build + run native recording, scrolling capture and Pion tests
 scripts/install.ps1              # installs to %LOCALAPPDATA%\Programs\PinShot and launches it
 packaging/pack-msix.ps1          # Microsoft Store MSIX package
 ```
 
 ### macOS
 
-Requires Xcode Command Line Tools and [Pion](https://github.com/AFK-surf/pion) (`pionc`).
+Requires Xcode Command Line Tools, [Pion](https://github.com/AFK-surf/pion) (`pionc` + `qbe`) and the same sibling checkouts as on Windows.
 
 ```bash
-pionc build --release . -o out/Release/PinShot
+bash scripts/build-mac.sh        # out/build/PinShot.app, .dmg and .zip
 ```
 
 A pushed `v<version>` tag makes the release (`.github/workflows/release.yml`): the **Windows package** and **macOS package** workflows build `pinshot.exe`, `PinShot-mac.dmg` (drag-to-Applications installer), and `PinShot-mac.zip` (in-app auto-update archive) from the tag and put them on its GitHub release; then, once approved in the `release` environment (which alone holds the update-signing key and the Cloudflare token), `packaging/publish.ps1` signs `latest.json`, puts the downloads in R2 and deploys the site. The **macOS package** workflow builds `PinShot-mac.dmg` and `PinShot-mac.zip`, signed with AFK AI's Developer ID and notarized (`scripts/sign-mac.sh`, from the `MACOS_DEVELOPER_ID_KEYCHAIN_B64_1` / `_2` and `KEYCHAIN_PASSWORD_AFK` secrets); both package workflows also run on demand.
