@@ -1,9 +1,63 @@
-test "translation context excludes window titles from both APIs" {
-  let source = "Editor\tPrivate.docx"
-  assert_eq(llm_request("https://example.org", "m", "", "abc", "en", source~).body, llm_request("https://example.org", "m", "", "abc", "en", source="Editor").body)
-  assert_eq(responses_request("https://example.org", "m", "", "abc", "en", source~).body, responses_request("https://example.org", "m", "", "abc", "en", source="Editor").body)
-  assert_eq(llm_prompt("en", 1, source="\tPrivate"), llm_prompt("en", 1))
-  assert_true(llm_prompt("en", 1, source=source) != llm_prompt("en", 1))
+test "both translation APIs receive the app and bounded window title" {
+  let source = "Editor\tNotes.docx"
+  assert_true(llm_prompt("en", 1, source~).contains("the program Editor titled \"Notes.docx\""))
+  assert_true(llm_prompt("en", 1, source="\tNotes").contains("a window titled \"Notes\""))
+  assert_eq(llm_prompt("en", 1, source="\t"), llm_prompt("en", 1))
+  let long = llm_prompt("en", 1)
+  assert_true(llm_prompt("en", 1, source="Editor\t" + long).contains(tr_short(long, 120)))
+  assert_true(llm_request("https://example.org", "m", "", "abc", "en", source~).body.contains("Notes.docx"))
+  assert_true(responses_request("https://example.org", "m", "", "abc", "en", source~).body.contains("Notes.docx"))
+}
+
+test "sponsor card has a coffee badge and respects reduced motion" {
+  let t = ui::Tester::tree(sponsor_card, w=440.0, h=80.0)
+  t.motion_unjudged(true)
+  t.frame()
+  t.frame(ms=320.0)
+  let (x, y, w, h) = t.get(view::Role::Button, label=tr("赞助作者")).rect
+  assert_true(t.find(tr("请喝咖啡")).is_some())
+  let mut badge = false
+  let mut card = false
+  for b in t.boxes_held() {
+    if b.w == 36.0 && b.h == 36.0 && b.radius == 9.0 { badge = true }
+    if b.radius == 10.0 && b.w == w {
+      card = true
+      if reduce_motion() { assert_true(b.border_w == 1.0) }
+    }
+  }
+  assert_true(badge && card)
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.frame(ms=320.0)
+  let mut heart = false
+  for b in t.boxes_held() {
+    if b.w >= 12.0 && b.w < 13.0 && b.h == b.w && b.x < x + 70.0 {
+      heart = true
+      assert_true((b.opacity == 0.0) == reduce_motion())
+    }
+  }
+  assert_true(heart)
+  t.dispose()
+}
+
+test "toolbar keeps the original corners and redo stays on the keyboard" {
+  assert_true(bar_corner == 15.0 && bar_button == 32.0 && bar_btn_corner == 11.0)
+  assert_true(style_corner == 13.0 && style_btn_corner == 9.0)
+  let t = overlay_tester()
+  capturing.set(true)
+  sel.set(Some(Rect::{ x: 300, y: 300, w: 1600, h: 860 }))
+  t.run_shown(450.0)
+  assert_true(t.query(view::Role::Button, label=if english.untracked() { "Redo" } else { "重做" }).is_none())
+  for b in t.boxes_held() {
+    assert_false(b.w == 3.0 && b.h == 3.0 && b.bg == 0xFFFFFF99L)
+  }
+  add_mark(test_mark(rng(48), Words))
+  for key in ['y', 'z'] {
+    assert_true(undo())
+    t.key(ui::key_of_char(key), mods=shortcut_mod() | (if key == 'z' { ui::mod_shift_key } else { 0 }))
+    assert_eq(marks.untracked().length(), 1)
+  }
+  close_capture()
+  overlay_tester_done(t)
 }
 
 test "update failures and platform labels have English translations" {
@@ -138,22 +192,32 @@ test "pinned OCR reserves space for the controls, error and shadows" {
   p.ocr.set(PinOcr::Ready([ow(0, 0, false, 0.1, 0.1, 0.2, 0.1, "one")], "one"))
   for en in [false, true] {
     english.set(en)
-    for why in ["", tr("Google 的免费网页接口暂时把你限流了（429）。过一会儿再试，或在翻译设置里换成大模型。")] {
-      p.tr.set(if why == "" { TrIdle } else { TrError(why) })
+    let translated = TrShown::{ key: "tr:bar", pic: tiny_png(), words: [], full: "text" }
+    for state in [TrIdle, TrWorking, TrReady(translated), TrError(tr("Google 的免费网页接口暂时把你限流了（429）。过一会儿再试，或在翻译设置里换成大模型。"))] {
+      p.tr.set(state)
+      p.tr_on.set(state is TrReady(_))
+      let why = ocr_bar_error(p)
       let t = ui::Tester::tree(fn(root) { ocr_floating_bar(root, p, pad=ocr_bar_pad) }, w=640.0, h=440.0)
       t.frame()
       let w = if why == "" { ocr_bar_width(p) } else { dmax(ocr_err_w, ocr_bar_width(p)) }
-      let h = bar_height + ocr_err_height(why, w)
+      let h = 36.0 + ocr_err_height(why, w)
       t.resize(w + 2.0 * ocr_bar_pad, h + 2.0 * ocr_bar_pad)
       t.frame()
       t.assert_shadow_clip(sigma=3.0, label="OCR")
       let (x, _, bw, bh) = t.get(view::Role::Button, label=tr("退出提取文字")).rect
-      assert_true(x + bw <= ocr_bar_pad + w && bh == bar_button)
+      assert_true(x + bw <= ocr_bar_pad + w && bh == 28.0 && bw == 28.0)
+      if state is TrReady(_) {
+        let lang = t.get(view::Role::Combobox, label=tr("翻译成"))
+        assert_true(lang.rect.3 == 28.0 && lang.rect.0 + lang.rect.2 <= x)
+      }
+      let mut bar = false
       for b in t.boxes_held() {
-        if b.bg == ps_panel_bg {
-          assert_true(b.x >= ocr_bar_pad - 1.0 && b.y >= ocr_bar_pad - 1.0 && b.radius == ps_panel_r)
+        if b.bg == ps_panel_bg && b.h == 36.0 {
+          bar = true
+          assert_true(b.x >= ocr_bar_pad - 1.0 && b.y >= ocr_bar_pad - 1.0 && b.radius == 11.0 && b.w <= w)
         }
       }
+      assert_true(bar)
       t.dispose()
     }
   }

@@ -31,6 +31,7 @@ struct Pin {
   ocr_sel : signals::Signal[Option[(Int, Int)]]
   ocr_hover : signals::Signal[Int]
   ocr_copied_at : signals::Signal[Double]
+  ocr_from_capture : signals::Ref[Bool]
   ocr_req : signals::Ref[Int]
   ocr_selecting : signals::Ref[Bool]
   ocr_anchor : signals::Ref[Int]
@@ -112,21 +113,21 @@ fn open_pin(
       }
       pin_active(existing.wid.v, true)
       if start_ocr && !existing.ocr_on.untracked() {
-        pin_start_ocr(existing)
+        pin_start_ocr(existing, from_capture=true)
       }
       log("pin \{w}x\{h} already open -> focused (\{pins.length()} open)")
       return
     }
     None => ()
   }
-  let p = new_pin(png, w, h, zoom=zoom, source=source)
+  let p = new_pin(png, w, h, zoom=zoom, start_ocr=start_ocr, source=source)
   show_pin(p, x, y, zoom=zoom)
   if start_ocr {
-    pin_start_ocr(p)
+    pin_start_ocr(p, from_capture=true)
   }
 }
 
-fn new_pin(png : Bytes, w : Int, h : Int, zoom~ : Double = 1.0, source~ : String = "") -> Pin {
+fn new_pin(png : Bytes, w : Int, h : Int, zoom~ : Double = 1.0, start_ocr~ : Bool = false, source~ : String = "") -> Pin {
   pin_n.v += 1
   let key = "mem:pin:\{pin_n.v}"
   ui::add_image(key, png)
@@ -164,6 +165,7 @@ fn new_pin(png : Bytes, w : Int, h : Int, zoom~ : Double = 1.0, source~ : String
     }),
     ocr_hover: signals::signal(-1),
     ocr_copied_at: signals::signal(-10000.0),
+    ocr_from_capture: signals::ref_new(start_ocr),
     ocr_req: signals::ref_new(0),
     ocr_selecting: signals::ref_new(false),
     ocr_anchor: signals::ref_new(-1),
@@ -803,7 +805,7 @@ fn pin_menu(p : Pin) -> Unit {
     "a60\t\{o} 60%\t" + (if a == 153 { "c" } else { "" }),
     "a40\t\{o} 40%\t" + (if a == 102 { "c" } else { "" }),
     "-",
-    "close\t" + tr("关闭") + "\t" + key_hint("Ctrl+W"),
+    "close\t" + tr("关闭") + "\tEsc",
     "destroy\t" + tr("销毁（不进贴图历史）") + "\t" + key_hint("Ctrl+D"),
     "close-all\t" + tr("关闭全部贴图") + "\t",
   ] {
@@ -1141,7 +1143,7 @@ fn pin_actions(root : view::View, p : Pin) -> Unit {
       p.ocr_sel.set(None)
     } else if p.tr_on.untracked() {
       pin_toggle_translate(p)
-    } else if p.ocr_on.untracked() {
+    } else if p.ocr_on.untracked() && !p.ocr_from_capture.v {
       pin_exit_ocr(p)
     } else {
       close_pin(p.wid.v)

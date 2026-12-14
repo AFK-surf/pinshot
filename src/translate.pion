@@ -348,10 +348,13 @@ fn google_request(text : String, target : String) -> TrRequest {
 fn llm_prompt(target : String, lines : Int, source~ : String = "") -> String {
   let parts = source.split("\t")
   let app = if parts.length() > 0 { parts[0].trim() } else { "" }
-  let whence = if app == "" {
+  let title = if parts.length() > 1 { parts[1].trim() } else { "" }
+  let whence = if app == "" && title == "" {
     ""
   } else {
-    "The screenshot was taken of the program " + app +
+    "The screenshot was taken of " +
+    (if app != "" { "the program " + app } else { "a window" }) +
+    (if title != "" { " titled \"" + tr_short(title, 120) + "\"" } else { "" }) +
     "; use that, and all the lines together, as context for names and terms. "
   }
   whence + "You are a translation engine. The user's message is text read by OCR from a screenshot: \{lines} numbered lines " +
@@ -1486,7 +1489,7 @@ fn translate_page(p : view::View) -> Unit {
         change_settings(fn(s) { Settings::{ ..s, tr_provider: "google" } })
       }
     })
-    service("大模型", fn() { tr("将识别出的文字和来源应用名发送给服务商") }, fn() { provider() != "google" }, fn() {
+    service("大模型", fn() { tr("译得更顺，会结合截图来自哪个程序理解上下文") }, fn() { provider() != "google" }, fn() {
       let (who, ok, _) = tr_tested.get()
       if who == llm() && ok {
         (tr("已连接"), ps_success)

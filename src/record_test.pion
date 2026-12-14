@@ -849,6 +849,11 @@ test "record: export options open from the summary chip, pick without closing, a
   if !rec_ui.opts_open.untracked() {
     panic("tapping the summary chip did not open the export options")
   }
+  let mut options = false
+  for b in t.boxes_held() {
+    if b.bg == 0x1D1F25FCL && b.border_c == 0xFFFFFF1FL { options = true }
+  }
+  assert_true(options)
   match t.find("原画") {
     Some((x, y)) => t.tap(x, y)
     None => panic("the export options do not list the qualities")

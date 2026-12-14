@@ -9,13 +9,13 @@ let bar_button : Double = ps_control_h
 
 let bar_pad : Double = 4.0
 
-let bar_corner : Double = ps_panel_r
+let bar_corner : Double = 15.0
 
-let bar_btn_corner : Double = ps_control_r
+let bar_btn_corner : Double = 11.0
 
-let style_corner : Double = ps_panel_r
+let style_corner : Double = 13.0
 
-let style_btn_corner : Double = ps_control_r
+let style_btn_corner : Double = 9.0
 
 let bar_rule : Double = 7.0
 
@@ -111,15 +111,6 @@ let pen_tool : signals::Signal[Tool] = signals::signal(Pen)
 let mosaic_variants : Array[Tool] = [Mosaic, MosaicBrush, Blur]
 
 fn bar_width() -> Double {
-  bar_base_width() + (if bar_has_redo() { bar_button + bar_gap } else { 0.0 })
-}
-
-fn bar_has_redo() -> Bool {
-  let (x, _, right, _) = work_pt()
-  right - x >= bar_base_width() + bar_button + bar_gap + 16.0
-}
-
-fn bar_base_width() -> Double {
   let n = 14.0 + (if long_shot_here() { 1.0 } else { 0.0 }) + (if rec_here() { 1.0 } else { 0.0 })
   bar_pad * 2.0 + bar_button * n + bar_rule * 2.0 + bar_gap * (n + 1.0)
 }
@@ -303,7 +294,6 @@ fn toolbar(stage : view::View) -> Unit {
                 tool.set(shape_tool.untracked())
               }
             },
-            grouped=true,
             slot_views=Some((1, tool_views)),
           )
           tool_group_button(
@@ -327,7 +317,6 @@ fn toolbar(stage : view::View) -> Unit {
                 tool.set(line_tool.untracked())
               }
             },
-            grouped=true,
             slot_views=Some((2, tool_views)),
           )
           tool_group_button(
@@ -352,7 +341,6 @@ fn toolbar(stage : view::View) -> Unit {
                 tool.set(pen_tool.untracked())
               }
             },
-            grouped=true,
             slot_views=Some((3, tool_views)),
           )
           tool_group_button(
@@ -376,7 +364,6 @@ fn toolbar(stage : view::View) -> Unit {
                 tool.set(mosaic_tool.untracked())
               }
             },
-            grouped=true,
             slot_views=Some((4, tool_views)),
           )
           for idx, which in bar_rest_tools {
@@ -396,10 +383,6 @@ fn toolbar(stage : view::View) -> Unit {
           let _ = marks.get()
           done_before.v.length() == 0
         }, keys=fn() { "Ctrl+Z" })
-        tool_button(bar, "redo", "重做", fn() { false }, fn() { let _ = redo() }, dim=fn() {
-          let _ = marks.get()
-          undone.v.length() == 0
-        }, keys=fn() { "Ctrl+Shift+Z" }, visible=bar_has_redo)
         bar_rule_node(bar)
         tool_button(bar, "ocr", "提取文字 / 翻译", fn() { false }, fn() { ocr_out() }, keys=fn() { "Ctrl+O" })
         if long_shot_here() {
@@ -410,7 +393,7 @@ fn toolbar(stage : view::View) -> Unit {
         }
         tool_button(bar, "pin", "贴到屏幕", fn() { false }, pin_out, keys=fn() { "Ctrl+T" })
         tool_button(bar, "save", "保存截图", fn() { false }, save_out, keys=fn() { "Ctrl+S" })
-        tool_button(bar, "close", "关闭", fn() { false }, overlay_request_close, keys=fn() { "Esc" })
+        tool_button(bar, "close", "关闭", fn() { false }, close_capture, keys=fn() { "Esc" })
         tool_button(bar, "check", "复制", fn() { false }, copy_out, strong=true, keys=confirm_key_label)
       })
       })
@@ -466,10 +449,9 @@ fn tool_button(
   tip~ : Bool = true,
   tips~ : kit::TipLayer = bar_tips,
   keys~ : () -> String  = fn() { "" },
-  visible~ : () -> Bool = fn() { true },
   slot_views~ : Option[(Int, Map[Int, view::View])] = None,
 ) -> Unit {
-  tool_group_button(bar, fn() { glyph_name }, fn() { label }, on, press, dim=dim, strong=strong, tip=tip, tips=tips, keys=keys, slot_views=slot_views, visible=visible)
+  tool_group_button(bar, fn() { glyph_name }, fn() { label }, on, press, dim=dim, strong=strong, tip=tip, tips=tips, keys=keys, slot_views=slot_views)
 }
 
 fn tool_group_button(
@@ -478,17 +460,14 @@ fn tool_group_button(
   label_fn : () -> String,
   on : () -> Bool,
   press : () -> Unit,
-  grouped~ : Bool = false,
   dim~ : () -> Bool  = fn() { false },
   strong~ : Bool = false,
   tip~ : Bool = true,
   tips~ : kit::TipLayer = bar_tips,
   keys~ : () -> String  = fn() { "" },
-  visible~ : () -> Bool = fn() { true },
   slot_views~ : Option[(Int, Map[Int, view::View])] = None,
 ) -> Unit {
   let _ = bar.box(fn(b) {
-    let _ = b.laid_nowhere(view::Live::By(fn() { !visible() }))
     let has_slider = match slot_views {
       Some((idx, views)) => {
         views[idx] = b
@@ -545,17 +524,6 @@ fn tool_group_button(
         }
       }))
     })
-    if grouped {
-      let _ = b.box(fn(dot) {
-        let _ = dot.over(view::Live::Is(true))
-        .width(view::Live::Is(Some(3.0)))
-        .height(view::Live::Is(Some(3.0)))
-        .offset(view::Live::Is((25.0, 25.0)))
-        .radius(view::Live::Is(1.5))
-        .ground(view::Live::Is(0xFFFFFF99L))
-        .presses(view::Live::Is(false))
-      })
-    }
   })
 }
 

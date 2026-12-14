@@ -28,7 +28,7 @@ fn rgba_png(rgba : Bytes, w : Int, h : Int, dpi : Double) -> Bytes {
   pixels::png_with_dpi(pr.end(), dpi)
 }
 
-fn picture_of_part(done : (Option[Bytes]) -> Unit) -> Unit {
+fn picture_of_part(done : (Option[Bytes]) -> Unit, framed~ : Bool = true) -> Unit {
   let r = match sel.untracked() {
     Some(_v) => _v
     None => { return }
@@ -38,7 +38,7 @@ fn picture_of_part(done : (Option[Bytes]) -> Unit) -> Unit {
   }
   let k = mon_scale.untracked()
   let dpi = export_dpi(k)
-  let use_beauty = beauty_on.untracked()
+  let use_beauty = framed && beauty_on.untracked()
   // Fast lossless 1:1 pixel crop when there are no annotations and no beautify frame:
   // skips GPU float32 bilinear/mipmap resampling and preserves every captured physical pixel verbatim.
   if !use_beauty && marks.untracked().length() == 0 && draft.untracked().is_none() {
@@ -198,8 +198,8 @@ fn save_out() -> Unit {
     }
   }
   match cap_text.untracked() {
-    Some(p) => save(Some(pin_out_picture(p)))
-    None => picture_of_part(save)
+    Some(p) if tr_shown_now(p) => save(Some(pin_out_picture(p)))
+    _ => picture_of_part(save)
   }
 }
 
