@@ -48,9 +48,9 @@ let long_pending : signals::Signal[(String, Int, Int)] = signals::signal_by(("",
 
 let long_root : signals::Ref[Option[view::View]] = signals::ref_new(None)
 
-let long_confirm_reset : signals::Signal[Bool] = signals::signal(false)
+let long_confirm : signals::Signal[String] = signals::signal("")
 
-let long_reset_cancel : signals::Ref[() -> Unit] = signals::ref_new(fn() {  })
+let long_confirm_cancel : signals::Ref[() -> Unit] = signals::ref_new(fn() {  })
 
 let long_tips : kit::TipLayer = kit::TipLayer::new()
 
@@ -134,8 +134,12 @@ fn long_src_per_pt() -> Double {
   long_scale.v / long_preview_k()
 }
 
+fn long_can_open() -> Bool {
+  long_shot_here() && exporting.v == "" && long_wid.v == 0 && rec_wid.v == 0
+}
+
 fn long_out() -> Unit {
-  if !long_shot_here() || exporting.v != "" || long_wid.v != 0 {
+  if !long_can_open() {
     return
   }
   let r = match sel.untracked() {
@@ -335,32 +339,42 @@ fn long_toggle_pause() -> Unit {
   ps_long_pause(if next { 1 } else { 0 })
 }
 
-fn long_disarm_reset() -> Unit {
-  (long_reset_cancel.v)()
-  long_reset_cancel.v = fn() {  }
-  if long_confirm_reset.untracked() {
-    long_confirm_reset.set(false)
-  }
+fn long_disarm_confirm() -> Unit {
+  (long_confirm_cancel.v)()
+  long_confirm_cancel.v = fn() {  }
+  long_confirm.set("")
 }
 
 fn long_request_reset() -> Unit {
   if long_wid.v == 0 || long_h.untracked() == 0 || long_exporting.untracked() {
     return
   }
-  if long_pics.untracked() <= 1 || long_confirm_reset.untracked() {
-    long_disarm_reset()
+  if long_pics.untracked() <= 1 || long_confirm.untracked() == "reset" {
+    long_disarm_confirm()
     long_reset()
     return
   }
-  long_confirm_reset.set(true)
-  (long_reset_cancel.v)()
+  long_arm_confirm("reset")
+}
+
+fn long_request_close() -> Unit {
+  if long_pics.untracked() > 1 && long_confirm.untracked() != "close" {
+    long_arm_confirm("close")
+  } else {
+    long_close()
+  }
+}
+
+fn long_arm_confirm(action : String) -> Unit {
+  long_confirm.set(action)
+  (long_confirm_cancel.v)()
   match long_root.v {
     Some(root) =>
-      long_reset_cancel.v = root.at_moment(
+      long_confirm_cancel.v = root.at_moment(
         root.cause_at() + 3000.0,
         fn() {
-          long_reset_cancel.v = fn() {  }
-          long_confirm_reset.set(false)
+          long_confirm_cancel.v = fn() {  }
+          long_confirm.set("")
         },
         later=true,
       )
@@ -372,7 +386,7 @@ fn long_reset() -> Unit {
   if long_wid.v == 0 || long_exporting.untracked() {
     return
   }
-  long_disarm_reset()
+  long_disarm_confirm()
   long_clear_preview_images()
   signals::start_batch()
   long_h.set(0)
@@ -603,7 +617,7 @@ fn long_gone() -> Unit {
     ps_long_end()
     ps_capture_open(0)
   }
-  long_disarm_reset()
+  long_disarm_confirm()
   long_tips.dismiss()
   long_clear_preview_images()
   long_root.v = None
@@ -611,6 +625,9 @@ fn long_gone() -> Unit {
 }
 
 fn long_state() -> (String, Int64, Bool) {
+  if long_confirm.get() == "close" {
+    return (tr("再按一次丢弃"), 0xF5A524FFL, true)
+  }
   if long_exporting.get() {
     (tr("正在生成图片…"), 0x2F9BFFFFL, false)
   } else if long_stopped.get() {
@@ -779,12 +796,12 @@ fn long_window(root : view::View) -> Unit {
       long_pill_button(
         ctrl,
         fn() { "reset" },
-        fn() { if long_confirm_reset.get() { tr("确认重来") } else { tr("重来") } },
+        fn() { if long_confirm.get() == "reset" { tr("确认重来") } else { tr("重来") } },
         fn() { key_hint(tr("重新开始 Ctrl+R")) },
         fn() { false },
         fn() { long_h.get() == 0 || long_exporting.get() },
         long_request_reset,
-        danger=fn() { long_confirm_reset.get() },
+        danger=fn() { long_confirm.get() == "reset" },
       )
       let _ = ctrl.box(fn(g) { let _ = g.grow(view::Live::Is(1.0)) })
       let _ = ctrl.box(fn(meta) {
@@ -798,7 +815,7 @@ fn long_window(root : view::View) -> Unit {
 
     let _ = page.box(fn(bar) {
       let _ = bar.row(view::Live::Is(true)).gap(view::Live::Is(bar_gap)).width(view::Live::Is(Some(long_box_w()))).lines_up(view::Live::Is(Some(view::Along::Middle)))
-      tool_button(bar, "close", "取消", fn() { false }, long_close, tips=long_tips, keys=fn() { "Esc" })
+      tool_button(bar, "close", "取消", fn() { false }, long_request_close, tips=long_tips, keys=fn() { "Esc" })
       tool_button(bar, "pin", "贴到屏幕", fn() { false }, long_pin, dim=fn() { long_h.get() == 0 || long_exporting.get() }, tips=long_tips, keys=fn() { "Ctrl+T" })
       tool_button(bar, "save", "保存截图", fn() { false }, long_save, dim=fn() { long_h.get() == 0 || long_exporting.get() }, tips=long_tips, keys=fn() { "Ctrl+S" })
       let _ = bar.box(fn(g) { let _ = g.grow(view::Live::Is(1.0)) })
@@ -814,7 +831,7 @@ fn long_window(root : view::View) -> Unit {
       true
     })
   }
-  on("close", long_close)
+  on("close", long_request_close)
   on("copy", long_copy)
   on("save", long_save)
   on("pin", long_pin)

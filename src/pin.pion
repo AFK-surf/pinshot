@@ -32,7 +32,6 @@ struct Pin {
   ocr_hover : signals::Signal[Int]
   ocr_copied_at : signals::Signal[Double]
   ocr_req : signals::Ref[Int]
-  ocr_from_capture : signals::Ref[Bool]
   ocr_selecting : signals::Ref[Bool]
   ocr_anchor : signals::Ref[Int]
   ocr_down_on_word : signals::Ref[Bool]
@@ -113,23 +112,23 @@ fn open_pin(
       }
       pin_active(existing.wid.v, true)
       if start_ocr && !existing.ocr_on.untracked() {
-        pin_start_ocr(existing, from_capture=true)
+        pin_start_ocr(existing)
       }
       log("pin \{w}x\{h} already open -> focused (\{pins.length()} open)")
       return
     }
     None => ()
   }
-  let p = new_pin(png, w, h, zoom=zoom, start_ocr=start_ocr, source=source)
+  let p = new_pin(png, w, h, zoom=zoom, source=source)
   show_pin(p, x, y, zoom=zoom)
   if start_ocr {
-    pin_start_ocr(p, from_capture=true)
+    pin_start_ocr(p)
   }
 }
 
 /// A pin's picture and state, with no window yet: the capture's text keeps one while it is read, and shows it as a
 /// pin when it is pinned.
-fn new_pin(png : Bytes, w : Int, h : Int, zoom~ : Double = 1.0, start_ocr~ : Bool = false, source~ : String = "") -> Pin {
+fn new_pin(png : Bytes, w : Int, h : Int, zoom~ : Double = 1.0, source~ : String = "") -> Pin {
   pin_n.v += 1
   let key = "mem:pin:\{pin_n.v}"
   ui::add_image(key, png)
@@ -168,7 +167,6 @@ fn new_pin(png : Bytes, w : Int, h : Int, zoom~ : Double = 1.0, start_ocr~ : Boo
     ocr_hover: signals::signal(-1),
     ocr_copied_at: signals::signal(-10000.0),
     ocr_req: signals::ref_new(0),
-    ocr_from_capture: signals::ref_new(start_ocr),
     ocr_selecting: signals::ref_new(false),
     ocr_anchor: signals::ref_new(-1),
     ocr_down_on_word: signals::ref_new(false),
@@ -993,7 +991,8 @@ fn pin_window(wid : Int, what : String) -> (view::View) -> Unit {
         return
       }
       if (w.mods & ui::wheel_mod_ctrl) != 0 {
-        set_alpha(p, p.alpha.untracked() - (notch * 26.0).to_int())
+        let step = (p.alpha.untracked().to_double() / 25.5).round() - notch
+        set_alpha(p, (step * 25.5).round().to_int())
       } else {
         scale_pin(p, if notch < 0.0 { 1.1 } else { 1.0 / 1.1 })
       }
@@ -1135,7 +1134,7 @@ fn pin_actions(root : view::View, p : Pin) -> Unit {
       p.ocr_sel.set(None)
     } else if p.tr_on.untracked() {
       pin_toggle_translate(p)
-    } else if p.ocr_on.untracked() && !p.ocr_from_capture.v {
+    } else if p.ocr_on.untracked() {
       pin_exit_ocr(p)
     } else {
       close_pin(p.wid.v)
@@ -1216,12 +1215,12 @@ fn pin_active(wid : Int, on : Bool) -> Unit {
 }
 
 /// A press on pin text `p` at (`u`, `v`) of its picture (`pw` x `ph` points, the press at `x`, `y`): a selection begun
-/// at the word under it or nearest it (true), or the selection let go of (false: the press is the window's).
-fn ocr_sel_down(p : Pin, u : Double, v : Double, pw : Double, ph : Double, x : Double, y : Double) -> Bool {
+/// at the word under it (true), or the selection let go of (false: the press is the window's).
+fn ocr_sel_down(p : Pin, u : Double, v : Double, pw : Double, ph : Double, x : Double, y : Double, beside~ : Bool = false) -> Bool {
   match pin_sel_state(p) {
     Ready(ws, _) if ws.length() > 0 => {
       let hit = ocr_hit_word(ws, u, v, pw, ph)
-      let anchor = if hit >= 0 { hit } else { ocr_nearest_word(ws, u, v) }
+      let anchor = if hit >= 0 || !beside { hit } else { ocr_nearest_word(ws, u, v) }
       if anchor >= 0 {
         p.ocr_selecting.v = true
         p.ocr_anchor.v = anchor
@@ -1235,6 +1234,7 @@ fn ocr_sel_down(p : Pin, u : Double, v : Double, pw : Double, ph : Double, x : D
     }
     _ => ()
   }
+  p.ocr_selecting.v = false
   p.ocr_sel.set(None)
   p.ocr_clicks.v = 0
   false

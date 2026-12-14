@@ -394,7 +394,7 @@ fn toolbar(stage : view::View) -> Unit {
         }
         tool_button(bar, "pin", "贴到屏幕", fn() { false }, pin_out, keys=fn() { "Ctrl+T" })
         tool_button(bar, "save", "保存截图", fn() { false }, save_out, keys=fn() { "Ctrl+S" })
-        tool_button(bar, "close", "关闭", fn() { false }, close_capture, keys=fn() { "Esc" })
+        tool_button(bar, "close", "关闭", fn() { false }, overlay_request_close, keys=fn() { "Esc" })
         tool_button(bar, "check", "复制", fn() { false }, copy_out, strong=true, keys=confirm_key_label)
       })
       })

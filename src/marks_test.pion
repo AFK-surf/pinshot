@@ -232,3 +232,15 @@ test "marks: a mosaic brush covers the same squares as checking every square aga
   }
   mon.v = saved_mon
 }
+
+test "marks: multiline text hits the last line and stops at the widest line" {
+  let m = Mark::{ ..test_mark(rng(42), Words), words: "ab\n\n中文", pts: [(0.0, 0.0)] }
+  for k in [1.0, 2.0] {
+    let pt = words_pt(m.size) * k
+    let (_, _, w, h) = mark_box(m, k)
+    assert_true((w - 2.0 * pt - 3.0 * k).abs() < 0.01)
+    assert_true((h - 3.9 * pt).abs() < 0.01)
+    assert_true(mark_hit(m, pt, pt * 3.0, k, false))
+    assert_true(!mark_hit(m, pt * 3.0, pt, k, false))
+  }
+}

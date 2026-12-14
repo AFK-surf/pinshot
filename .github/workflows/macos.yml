@@ -165,7 +165,10 @@ jobs:
           PION_QBE: ${{ github.workspace }}/pion/out/qbe
           PION_RT_LIB: ${{ github.workspace }}/pion/out/libpionrt.a
         working-directory: pinshot
-        run: '"$PIONC" test --only-pkg .'
+        run: |
+          export PINSHOT_TEST=1 PINSHOT_TEST_ID="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'rm -rf "$HOME/Library/Application Support/PinShot-test$PINSHOT_TEST_ID"' EXIT
+          "$PIONC" test --only-pkg .
 
       # (after the build and the tests passed, before the timing check; the whole CAS, ssa/ included)
       - name: Save pionc objects

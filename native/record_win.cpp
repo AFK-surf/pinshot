@@ -399,7 +399,7 @@ static LPCTSTR rec_frame_cursor_for(int mode, int hx, int hy) {
 static void rec_post_rect(void) {
   char buf[96];
   int n = snprintf(buf, sizeof buf, "{\"do\":\"rec-rect\",\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d}", R.x, R.y, R.w, R.h);
-  if (n > 0) mb_post("ps", buf, (size_t)n, NULL, 0);
+  if (n > 0) mb_post("ps", buf, ps_print_len(n, sizeof buf), NULL, 0);
 }
 
 static bool rec_resize_aspect(int hx, int hy, int rx, int ry, int rw, int rh, int dx, int dy, int arw, int arh,
@@ -1465,9 +1465,9 @@ struct GifWriter {
     if (!fp) return 0;
     flush_pending();
     if (header_written) fputc(0x3B, fp);
-    fflush(fp);
-    int64_t sz = _ftelli64(fp);
-    fclose(fp);
+    bool ok = !ferror(fp) && fflush(fp) == 0;
+    int64_t sz = ok ? _ftelli64(fp) : 0;
+    if (fclose(fp) != 0) sz = 0;
     fp = NULL;
     return sz > 0 ? (uint64_t)sz : 0;
   }
@@ -2965,15 +2965,16 @@ static DWORD WINAPI export_worker(LPVOID arg) {
   ExportJob *job = (ExportJob *)arg;
   // High-res 1ms timer prevents Sleep(1) in acquire_nv12 from stalling 15.6ms per full-pool wait during HW transcode.
   timeBeginPeriod(1);
+  HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
   DWORD r = export_work(*job);
   timeEndPeriod(1);
   delete job;
   mf_end();
+  if (SUCCEEDED(co)) CoUninitialize();
   return r;
 }
 
 static DWORD export_work(const ExportJob &job) {
-  HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
   const std::wstring &src = job.src;
   const std::wstring &dst = job.dst;
   int fmt = job.fmt;
@@ -3010,19 +3011,16 @@ static DWORD export_work(const ExportJob &job) {
     if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
       uint64_t sz = file_size_of(dst);
       InterlockedExchange(&R.exporting, 0);
-      if (SUCCEEDED(co)) CoUninitialize();
       rec_post("exported", total_ms, 0, sz, orig_bytes, 100, src_audio ? 1 : 0, job.master_codec.c_str(), dst, "");
       return 0;
     }
     InterlockedExchange(&R.exporting, 0);
-    if (SUCCEEDED(co)) CoUninitialize();
     rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "保存文件失败");
     return 0;
   }
 
   if (!mf_begin()) {
     InterlockedExchange(&R.exporting, 0);
-    if (SUCCEEDED(co)) CoUninitialize();
     rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "初始化转码失败");
     return 0;
   }
@@ -3058,7 +3056,6 @@ static DWORD export_work(const ExportJob &job) {
     ComPtr<IMFSourceReader> reader;
     if (FAILED(MFCreateSourceReaderFromURL(src.c_str(), rattr.Get(), &reader))) {
       InterlockedExchange(&R.exporting, 0);
-      if (SUCCEEDED(co)) CoUninitialize();
       rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "读取源视频失败");
       return 0;
     }
@@ -3078,7 +3075,6 @@ static DWORD export_work(const ExportJob &job) {
       sattr->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
       if (FAILED(MFCreateSourceReaderFromURL(src.c_str(), sattr.Get(), &reader))) {
         InterlockedExchange(&R.exporting, 0);
-        if (SUCCEEDED(co)) CoUninitialize();
         rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "解码源视频失败");
         return 0;
       }
@@ -3154,7 +3150,6 @@ static DWORD export_work(const ExportJob &job) {
                     NULL, fmt)) {
         reader.Reset();
         InterlockedExchange(&R.exporting, 0);
-        if (SUCCEEDED(co)) CoUninitialize();
         rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "无法启动压缩编码");
         return 0;
       }
@@ -3188,7 +3183,7 @@ static DWORD export_work(const ExportJob &job) {
       LONGLONG ts = 0;
       ComPtr<IMFSample> sample;
       HRESULT hr = reader->ReadSample((DWORD)MF_SOURCE_READER_ANY_STREAM, 0, &sidx, &flags, &ts, &sample);
-      if (FAILED(hr)) break;
+      if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR)) break;
 
       if (sidx >= 8) continue;
       if (!stream_kind[sidx]) {
@@ -3222,6 +3217,7 @@ static DWORD export_work(const ExportJob &job) {
         has_last_vts = true;
         last_vts = out_ts;
 
+        bool wrote = false;
         if (use_nvenc) {
           ComPtr<IMFMediaBuffer> buf;
           ComPtr<IMFDXGIBuffer> dxgi_buf;
@@ -3229,8 +3225,8 @@ static DWORD export_work(const ExportJob &job) {
           UINT sub = 0;
           if (SUCCEEDED(sample->GetBufferByIndex(0, &buf)) && SUCCEEDED(buf.As(&dxgi_buf)) &&
               SUCCEEDED(dxgi_buf->GetResource(IID_PPV_ARGS(&dtex)))) {
-            dxgi_buf->GetSubresourceIndex(&sub);
-            nvenc.write_nv12(ctx.Get(), dtex.Get(), sub, src_w, src_h, out_ts, dur);
+            if (FAILED(dxgi_buf->GetSubresourceIndex(&sub))) break;
+            wrote = nvenc.write_nv12(ctx.Get(), dtex.Get(), sub, src_w, src_h, out_ts, dur);
           }
         } else if (gpu_dec && enc.gpu_path) {
           ComPtr<IMFMediaBuffer> buf;
@@ -3239,11 +3235,11 @@ static DWORD export_work(const ExportJob &job) {
           UINT sub = 0;
           if (SUCCEEDED(sample->GetBufferByIndex(0, &buf)) && SUCCEEDED(buf.As(&dxgi_buf)) &&
               SUCCEEDED(dxgi_buf->GetResource(IID_PPV_ARGS(&dtex)))) {
-            dxgi_buf->GetSubresourceIndex(&sub);
+            if (FAILED(dxgi_buf->GetSubresourceIndex(&sub))) break;
             D3D11_TEXTURE2D_DESC sd = {};
             dtex->GetDesc(&sd);
             if (out_w == src_w && out_h == src_h && (int)sd.Width >= out_w && (int)sd.Height >= out_h) {
-              enc.write_gpu_nv12_direct(dev.Get(), ctx.Get(), dtex.Get(), sub, out_ts, dur);
+              wrote = enc.write_gpu_nv12_direct(dev.Get(), ctx.Get(), dtex.Get(), sub, out_ts, dur);
             } else {
               if (!single_nv12 || single_w != sd.Width || single_h != sd.Height) {
                 single_nv12.Reset();
@@ -3264,7 +3260,7 @@ static DWORD export_work(const ExportJob &job) {
               if (single_nv12) {
                 D3D11_BOX cbox = {0, 0, 0, sd.Width, sd.Height, 1};
                 ctx->CopySubresourceRegion(single_nv12.Get(), 0, 0, 0, 0, dtex.Get(), sub, &cbox);
-                enc.write_gpu_frame(dev.Get(), ctx.Get(), single_nv12.Get(), 0, true, 0, 0, src_w, src_h, out_ts, dur, true);
+                wrote = enc.write_gpu_frame(dev.Get(), ctx.Get(), single_nv12.Get(), 0, true, 0, 0, src_w, src_h, out_ts, dur, true);
               }
             }
           }
@@ -3299,7 +3295,7 @@ static DWORD export_work(const ExportJob &job) {
           }
           if (locked_2d || locked_1d) {
             if (out_w == src_w && out_h == src_h && pitch > 0) {
-              enc.write_cpu_frame(scan0, (int)pitch, true, out_ts, dur);
+              wrote = enc.write_cpu_frame(scan0, (int)pitch, true, out_ts, dur);
             } else {
               scaled_rgb.resize((size_t)out_w * out_h * 4);
               for (int y = 0; y < out_h; y++) {
@@ -3311,13 +3307,14 @@ static DWORD export_work(const ExportJob &job) {
                   memcpy(dr + (size_t)x * 4, sr + (size_t)sx * 4, 4);
                 }
               }
-              enc.write_cpu_frame(scaled_rgb.data(), out_w * 4, true, out_ts, dur);
+              wrote = enc.write_cpu_frame(scaled_rgb.data(), out_w * 4, true, out_ts, dur);
             }
             if (locked_2d) buf2d->Unlock2D();
             else buf->Unlock();
           }
         }
 
+        if (!wrote) break;
         int pct = (int)((out_ts * 98LL) / span_hns);
         if (pct > 98) pct = 98;
         if (pct < 0) pct = 0;
@@ -3336,14 +3333,14 @@ static DWORD export_work(const ExportJob &job) {
           }
           sample->SetSampleTime(ts > start_hns ? ts - start_hns : 0);
         }
-        if (use_nvenc) nvenc.write_audio_sample(sample.Get());
-        else enc.write_audio_sample(sample.Get());
+        if (!(use_nvenc ? nvenc.write_audio_sample(sample.Get()) : enc.write_audio_sample(sample.Get()))) break;
       }
     }
     single_nv12.Reset();
 
     bool cancelled = export_called_off(job);
-    uint64_t out_bytes = use_nvenc ? nvenc.finish(cancelled) : enc.finish(cancelled);
+    bool abort = cancelled || !video_done || !audio_done || !has_last_vts;
+    uint64_t out_bytes = use_nvenc ? nvenc.finish(abort) : enc.finish(abort);
     reader.Reset();
     mgr.Reset();
     if (ctx) {
@@ -3358,7 +3355,6 @@ static DWORD export_work(const ExportJob &job) {
     dev.Reset();
     rec_trace_vram("exp_after_trim", NULL);
     InterlockedExchange(&R.exporting, 0);
-    if (SUCCEEDED(co)) CoUninitialize();
 
     if (cancelled) {
       rec_post("export-cancelled", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "");
@@ -3381,7 +3377,6 @@ static DWORD export_work(const ExportJob &job) {
   ComPtr<IMFSourceReader> reader;
   if (FAILED(MFCreateSourceReaderFromURL(src.c_str(), rattr.Get(), &reader))) {
     InterlockedExchange(&R.exporting, 0);
-    if (SUCCEEDED(co)) CoUninitialize();
     rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "GIF", dst, "读取源视频失败");
     return 0;
   }
@@ -3394,7 +3389,6 @@ static DWORD export_work(const ExportJob &job) {
   if (FAILED(reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, rgb_mt.Get()))) {
     reader.Reset();
     InterlockedExchange(&R.exporting, 0);
-    if (SUCCEEDED(co)) CoUninitialize();
     rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "GIF", dst, "解码源视频失败");
     return 0;
   }
@@ -3403,7 +3397,6 @@ static DWORD export_work(const ExportJob &job) {
   if (!gif.open(dst, gif_w, gif_h)) {
     reader.Reset();
     InterlockedExchange(&R.exporting, 0);
-    if (SUCCEEDED(co)) CoUninitialize();
     rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "GIF", dst, "无法创建 GIF 文件");
     return 0;
   }
@@ -3446,12 +3439,17 @@ static DWORD export_work(const ExportJob &job) {
   int last_pct = -1;
   std::vector<uint8_t> rgb_frame((size_t)gif_w * gif_h * 3);
 
+  bool gif_failed = false;
   while (!export_called_off(job)) {
     DWORD sidx = 0, flags = 0;
     LONGLONG ts = 0;
     ComPtr<IMFSample> sample;
     HRESULT hr = reader->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &sidx, &flags, &ts, &sample);
-    if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
+    if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR)) {
+      gif_failed = true;
+      break;
+    }
+    if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
     if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) refresh_gif_mt();
     if (trimmed && ts > end_hns) break;
     if (!sample || ts < next_want) continue;
@@ -3533,6 +3531,10 @@ static DWORD export_work(const ExportJob &job) {
       if (locked_2d) buf2d->Unlock2D();
       else raw_buf->Unlock();
     }
+    if ((!locked_2d && !locked_1d) || ferror(gif.fp)) {
+      gif_failed = true;
+      break;
+    }
 
     int pct = (int)(((ts - start_hns) * 98LL) / span_hns);
     if (pct > 98) pct = 98;
@@ -3545,9 +3547,9 @@ static DWORD export_work(const ExportJob &job) {
 
   bool cancelled = export_called_off(job);
   uint64_t out_bytes = 0;
-  if (cancelled) {
+  if (cancelled || gif_failed) {
     gif.abort();
-    DeleteFileW(dst.c_str());
+    if (cancelled) DeleteFileW(dst.c_str());
   } else {
     if (prev_ts >= 0 && end_hns > prev_ts) {
       int tail_cs = (int)((end_hns - prev_ts + 50000LL) / 100000LL);
@@ -3557,7 +3559,6 @@ static DWORD export_work(const ExportJob &job) {
   }
   reader.Reset();
   InterlockedExchange(&R.exporting, 0);
-  if (SUCCEEDED(co)) CoUninitialize();
 
   if (cancelled) {
     rec_post("export-cancelled", total_ms, 0, 0, orig_bytes, 0, 0, "GIF", dst, "");
@@ -3790,9 +3791,8 @@ static DWORD WINAPI trim_worker(LPVOID) {
     std::wstring s_path;
     int f_id = 0, f_ms = 0, f_mw = 0, f_mh = 0, f_sw = 0, f_sh = 0;
     std::wstring f_path;
-    LONG sess = InterlockedCompareExchange(&T.session, 0, 0);
-
     AcquireSRWLockExclusive(&T.lock);
+    LONG sess = InterlockedCompareExchange(&T.session, 0, 0);
     if (T.stop_req) {
       stop_now = true;
     } else if (T.has_frame) {
@@ -3825,7 +3825,7 @@ static DWORD WINAPI trim_worker(LPVOID) {
       AcquireSRWLockShared(&T.lock);
       bool idle_exit = T.stop_req || (!T.has_frame && !T.has_strip);
       ReleaseSRWLockShared(&T.lock);
-      if (idle_exit && !T.has_frame && !T.has_strip) {
+      if (idle_exit) {
         reader.Reset();
         reader_path.clear();
         last_ms = -1;
@@ -3856,7 +3856,7 @@ static DWORD WINAPI trim_worker(LPVOID) {
           trim_blit_scaled(bgra.data(), bw, bh, bmp.data() + 54, ow, 0, ow, oh, false);
           char j[128];
           int n = snprintf(j, sizeof j, "{\"do\":\"rec-frame\",\"id\":%d,\"ms\":%d,\"w\":%d,\"h\":%d}", f_id, ams, ow, oh);
-          if (n > 0) mb_post("ps", j, (size_t)n, bmp.data(), bmp.size());
+          if (n > 0) mb_post("ps", j, ps_print_len(n, sizeof j), bmp.data(), bmp.size());
         }
       }
     } else if (do_strip && !s_path.empty()) {
@@ -3881,7 +3881,7 @@ static DWORD WINAPI trim_worker(LPVOID) {
         if (any && InterlockedCompareExchange(&T.session, 0, 0) == sess) {
           char j[128];
           int n = snprintf(j, sizeof j, "{\"do\":\"rec-strip\",\"gen\":%d,\"w\":%d,\"h\":%d}", s_gen, total_w, s_th);
-          if (n > 0) mb_post("ps", j, (size_t)n, bmp.data(), bmp.size());
+          if (n > 0) mb_post("ps", j, ps_print_len(n, sizeof j), bmp.data(), bmp.size());
         }
       }
     }
@@ -3895,7 +3895,7 @@ static DWORD WINAPI trim_worker(LPVOID) {
 
 static void trim_ensure_worker() {
   if (!T.wake) T.wake = CreateEventW(NULL, FALSE, FALSE, NULL);
-  if (!T.thread) {
+  if (T.wake && !T.thread) {
     T.stop_req = false;
     T.thread = CreateThread(NULL, 0, trim_worker, NULL, 0, NULL);
   }
@@ -3948,7 +3948,7 @@ uint8_t *ps_rec_rect(void) {
   if (!R.prepared) return ps_buf_empty();
   char s[64];
   int n = snprintf(s, sizeof s, "%d,%d,%d,%d", R.x, R.y, R.w, R.h);
-  return rec_bytes_of(s, (size_t)n);
+  return rec_bytes_of(s, ps_print_len(n, sizeof s));
 }
 
 void ps_rec_set_aspect(int32_t rw, int32_t rh) {
@@ -4180,24 +4180,39 @@ uint8_t *ps_rec_master_read(double offset, int32_t length) {
   return trimmed ? trimmed : ps_buf_empty();
 }
 
-void ps_rec_trim_close(void) {
-  rec_master_rd_close();
-  InterlockedIncrement(&T.session);
+static HANDLE trim_stop() {
   HANDLE th = NULL;
   AcquireSRWLockExclusive(&T.lock);
+  InterlockedIncrement(&T.session);
   T.has_frame = false;
   T.has_strip = false;
   T.frame_path.clear();
   T.strip_path.clear();
-  T.stop_req = true;
-  th = T.thread;
-  T.thread = NULL;
-  ReleaseSRWLockExclusive(&T.lock);
-  if (T.wake) SetEvent(T.wake);
-  if (th) {
-    WaitForSingleObject(th, 1500);
-    CloseHandle(th);
+  if (T.thread && !T.stop_req) {
+    T.stop_req = true;
+    th = T.thread;
+    SetEvent(T.wake);
   }
+  ReleaseSRWLockExclusive(&T.lock);
+  return th;
+}
+
+static DWORD WINAPI trim_reap(LPVOID th) {
+  WaitForSingleObject(th, INFINITE);
+  AcquireSRWLockExclusive(&T.lock);
+  CloseHandle(th);
+  T.thread = NULL;
+  if (T.has_frame || T.has_strip) trim_ensure_worker();
+  ReleaseSRWLockExclusive(&T.lock);
+  return 0;
+}
+
+void ps_rec_trim_close(void) {
+  rec_master_rd_close();
+  HANDLE th = trim_stop();
+  if (!th) return;
+  if (WaitForSingleObject(th, 1500) == WAIT_TIMEOUT && QueueUserWorkItem(trim_reap, th, WT_EXECUTELONGFUNCTION)) return;
+  trim_reap(th);
 }
 
 void ps_rec_export_cancel(void) { InterlockedIncrement(&R.exp_gen); }
@@ -4252,7 +4267,7 @@ static DWORD WINAPI av1_probe(LPVOID) {
   InterlockedExchange(&g_av1, here);
   char buf[48];
   int n = snprintf(buf, sizeof buf, "{\"do\":\"rec-av1\",\"on\":%d}", here);
-  if (n > 0) mb_post("ps", buf, (size_t)n, NULL, 0);
+  if (n > 0) mb_post("ps", buf, ps_print_len(n, sizeof buf), NULL, 0);
   return 0;
 }
 
@@ -4282,10 +4297,7 @@ struct EndedRec {
 
 static DWORD WINAPI rec_reaper(LPVOID arg) {
   EndedRec *e = (EndedRec *)arg;
-  if (e->trim_thread) {
-    WaitForSingleObject(e->trim_thread, INFINITE);
-    CloseHandle(e->trim_thread);
-  }
+  if (e->trim_thread) trim_reap(e->trim_thread);
   if (e->rec_thread) {
     WaitForSingleObject(e->rec_thread, INFINITE);
     CloseHandle(e->rec_thread);
@@ -4304,18 +4316,7 @@ void ps_rec_end(void) {
   rec_frame_hide();
   rec_draw_close();
   R.ui_hwnds.clear();
-  InterlockedIncrement(&T.session);
-  HANDLE tth = NULL;
-  AcquireSRWLockExclusive(&T.lock);
-  T.has_frame = false;
-  T.has_strip = false;
-  T.frame_path.clear();
-  T.strip_path.clear();
-  T.stop_req = true;
-  tth = T.thread;
-  T.thread = NULL;
-  ReleaseSRWLockExclusive(&T.lock);
-  if (T.wake) SetEvent(T.wake);
+  HANDLE tth = trim_stop();
   AcquireSRWLockExclusive(&R.lock);
   InterlockedIncrement(&R.session);
   EndedRec *e = new EndedRec();

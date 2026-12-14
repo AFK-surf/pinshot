@@ -60,7 +60,7 @@ static INIT_ONCE session_once = INIT_ONCE_STATIC_INIT;
 static BOOL CALLBACK session_open(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
   (void)once, (void)arg, (void)ctx;
   session = WinHttpOpen(L"PinShot", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-  return TRUE;
+  return session != NULL;
 }
 
 static DWORD WINAPI ask_work(void *arg) {
@@ -92,8 +92,7 @@ static DWORD WINAPI ask_work(void *arg) {
     size_t pl = wcslen(path);
     memmove(path + pl, path + 2048, (u.dwExtraInfoLength + 1) * sizeof(wchar_t));
   }
-  InitOnceExecuteOnce(&session_once, session_open, NULL, NULL);
-  s = session;
+  s = InitOnceExecuteOnce(&session_once, session_open, NULL, NULL) ? session : NULL;
   if (!s) {
     why = "network";
     goto done;
@@ -157,8 +156,7 @@ done:;
   char json[160];
   int jn = snprintf(json, sizeof json, "{\"do\":\"http\",\"id\":%d,\"status\":%lu,\"err\":\"%s\"}", a->id,
                     (unsigned long)status, why);
-  if (jn < 0) jn = 0;
-  mb_post("ps", json, (size_t)jn, body, status ? body_n : 0);
+  mb_post("ps", json, ps_print_len(jn, sizeof json), body, status ? body_n : 0);
   if (r) WinHttpCloseHandle(r);
   if (c) WinHttpCloseHandle(c);
   free(body);

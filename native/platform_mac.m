@@ -12,7 +12,10 @@ static NSMutableDictionary<NSNumber *, NSValue *> *hitInsets;
 static NSMutableSet<NSNumber *> *hitHeldWids;
 static NSMutableSet<NSNumber *> *cloakedWids;
 static NSTimer *hitInsetTimer;
-static BOOL testing(void) { return getenv("PINSHOT_TEST") != NULL; }
+static BOOL testing(void) {
+  const char *t = getenv("PINSHOT_TEST");
+  return t && *t && strcmp(t, "0") != 0;
+}
 static NSString *commandName(void) {
   return testing() ? @"org.motion-space.pinshot.test.command" : @"org.motion-space.pinshot.command";
 }
@@ -44,8 +47,11 @@ static NSURL *directory(NSSearchPathDirectory kind) {
 }
 static NSURL *appData(void) {
   NSURL *dir = directory(NSApplicationSupportDirectory);
-  if (testing())
-    dir = [[dir URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"PinShot-test"];
+  if (testing()) {
+    NSString *suffix = NSProcessInfo.processInfo.environment[@"PINSHOT_TEST_ID"] ?: @"";
+    dir = [dir.URLByDeletingLastPathComponent URLByAppendingPathComponent:
+        [@"PinShot-test" stringByAppendingString:[suffix stringByReplacingOccurrencesOfString:@"/" withString:@"_"]]];
+  }
   [NSFileManager.defaultManager createDirectoryAtURL:dir
                          withIntermediateDirectories:YES
                                           attributes:nil
@@ -376,6 +382,7 @@ extern void mb_app_manage_window(int wid);
 extern void mb_host_window_drag(void);
 static NSRunningApplication *previousApp;
 static NSMapTable<NSWindow *, NSScreen *> *windowScreens;
+static NSMapTable<NSWindow *, NSNumber *> *windowIDs;
 static NSHashTable<NSWindow *> *pinWindows;
 static NSHashTable<NSWindow *> *ownOverlayWindows;
 BOOL ps_is_pin_window_number(NSInteger num) {
@@ -406,6 +413,37 @@ static NSView *mbViewOf(NSWindow *w) {
   }
   return w.contentView;
 }
+static void watchWindows(void) {
+  windowIDs = [NSMapTable weakToStrongObjectsMapTable];
+  NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+  for (NSString *name in @[ NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification ]) {
+    [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) {
+      NSNumber *wid = [windowIDs objectForKey:n.object];
+      if (!wid) return;
+      BOOL on = [n.name isEqual:NSWindowDidBecomeKeyNotification];
+      // AppKit publishes the new key window after the outgoing one resigns.
+      dispatch_async(dispatch_get_main_queue(), ^{
+        NSWindow *key = NSApp.keyWindow;
+        NSNumber *other = key ? [windowIDs objectForKey:key] : nil;
+        ps_post(@{@"do" : @"active", @"wid" : wid, @"on" : @(on),
+                  @"other" : !on && other && ![other isEqual:wid] ? other : @0});
+      });
+    }];
+  }
+  [center addObserverForName:NSWindowWillCloseNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+    NSNumber *wid = [windowIDs objectForKey:n.object];
+    if (!wid) return;
+    [windowIDs removeObjectForKey:n.object];
+    [hitInsets removeObjectForKey:wid];
+    [hitHeldWids removeObject:wid];
+    [cloakedWids removeObject:wid];
+    if (!hitInsets.count && hitInsetTimer) {
+      [hitInsetTimer invalidate];
+      hitInsetTimer = nil;
+    }
+  }];
+}
+
 int ps_own(int wid, int top) {
   NSWindow *w = mb_app_window_of(wid);
   if (!w)
@@ -430,35 +468,8 @@ int ps_own(int wid, int top) {
   w.collectionBehavior =
       NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
   if (wid) {
-    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    NSMutableArray *tokens = [NSMutableArray array];
-    for (NSString *name in @[ NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification ]) {
-      [tokens addObject:[center addObserverForName:name
-                                            object:w
-                                             queue:nil
-                                        usingBlock:^(NSNotification *n) {
-                                          ps_post(@{
-                                            @"do" : @"active",
-                                            @"wid" : @(wid),
-                                            @"on" : @([n.name isEqual:NSWindowDidBecomeKeyNotification])
-                                          });
-                                        }]];
-    }
-    [tokens addObject:[center addObserverForName:NSWindowWillCloseNotification
-                                          object:w
-                                           queue:nil
-                                      usingBlock:^(NSNotification *n) {
-                                        [hitInsets removeObjectForKey:@(wid)];
-                                        [hitHeldWids removeObject:@(wid)];
-                                        [cloakedWids removeObject:@(wid)];
-                                        if (!hitInsets.count && hitInsetTimer) {
-                                          [hitInsetTimer invalidate];
-                                          hitInsetTimer = nil;
-                                        }
-                                        for (id token in tokens)
-                                          [NSNotificationCenter.defaultCenter removeObserver:token];
-                                        [tokens removeAllObjects];
-                                      }]];
+    if (!windowIDs) watchWindows();
+    [windowIDs setObject:@(wid) forKey:w];
   }
   return 1;
 }
@@ -471,7 +482,8 @@ void ps_shadow(int wid) {
 }
 void ps_place(int wid, int x, int y, int width, int height, int show, int focus) {
   NSWindow *w = mb_app_window_of(wid);
-  NSScreen *s = wid ? [windowScreens objectForKey:w] : ps_capture_screen();
+  NSScreen *s = ps_screen_at_pixel(NSMakePoint(x + width / 2, y + height / 2));
+  if (!s) s = wid ? [windowScreens objectForKey:w] : ps_capture_screen();
   [w setFrame:ps_screen_points(s ?: ps_mouse_screen(), NSMakeRect(x, y, width, height)) display:YES];
   if (show && focus) {
     if (!wid && !NSApp.active)
@@ -643,13 +655,24 @@ void ps_follow(int32_t child_wid, int32_t parent_wid, int32_t w, int32_t h) {
   [p addChildWindow:c ordered:NSWindowAbove];
 }
 uint8_t *ps_window_label(int32_t x, int32_t y) {
-  (void)x, (void)y;
+  NSScreen *s = ps_screen_at_pixel(NSMakePoint(x, y));
+  if (!s) return ps_string(nil);
+  NSRect frame = ps_screen_pixels(s, s.frame);
+  CGPoint origin = CGDisplayBounds(ps_display_id(s)).origin;
+  CGPoint point = CGPointMake(origin.x + (x - NSMinX(frame)) / s.backingScaleFactor,
+                              origin.y + (y - NSMinY(frame)) / s.backingScaleFactor);
   CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
                                                kCGNullWindowID);
   NSString *out = nil;
   pid_t self = getpid();
   for (NSDictionary *w in (__bridge NSArray *)list) {
     if ([w[(id)kCGWindowLayer] intValue] != 0) continue;
+    NSNumber *alpha = w[(id)kCGWindowAlpha];
+    NSDictionary *bounds = w[(id)kCGWindowBounds];
+    CGRect rect;
+    if ((alpha && alpha.doubleValue <= 0.01) || !bounds ||
+        !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds, &rect) ||
+        !CGRectContainsPoint(rect, point)) continue;
     if ([w[(id)kCGWindowOwnerPID] intValue] == self) {
       NSNumber *num = w[(id)kCGWindowNumber];
       if (!num || !ps_is_own_selectable_window_number(num.integerValue)) continue;
@@ -700,8 +723,13 @@ uint8_t *ps_wallpaper(void) {
   return ps_string(url.path ?: @"");
 }
 int32_t ps_rect_shown(int32_t x, int32_t y, int32_t w, int32_t h) {
-  (void)x, (void)y, (void)w, (void)h;
-  return 1;
+  if (w <= 0 || h <= 0) return 0;
+  NSRect rect = NSMakeRect(x, y, w, h);
+  for (NSScreen *s in NSScreen.screens) {
+    NSRect part = NSIntersectionRect(rect, ps_screen_pixels(s, s.visibleFrame));
+    if (NSWidth(part) * 4 >= w && NSMinY(part) <= y + 24 && NSHeight(part) >= MIN(h, 24)) return 1;
+  }
+  return 0;
 }
 uint8_t *ps_save_dialog(int wid, const uint8_t *dir, int64_t dir_len, const uint8_t *name, int64_t name_len) {
   (void)wid;
@@ -755,6 +783,7 @@ void ps_log(const uint8_t *line, int64_t line_len) {
 }
 int ps_autostart(void) { return SMAppService.mainAppService.status == SMAppServiceStatusEnabled; }
 int ps_set_autostart(int on) {
+  if (testing()) return 0;
   SMAppService *service = SMAppService.mainAppService;
   BOOL changed = on ? [service registerAndReturnError:nil] : [service unregisterAndReturnError:nil];
   if (on && service.status == SMAppServiceStatusRequiresApproval)

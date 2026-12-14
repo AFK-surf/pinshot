@@ -73,3 +73,13 @@ test "update: no update ticks while automatic updates are off" {
   let (tf, te) = update_ticks_for(false, true)
   assert_true(tf > 0 && te > 0)
 }
+
+test "update: auxiliary windows delay install" {
+  assert_true(update_windows_closed())
+  for w in [toast_wid, welcome_wid, rec_size_wid, rec_fps_wid] {
+    w.v = 987908
+    let idle = update_windows_closed()
+    w.v = 0
+    assert_true(!idle)
+  }
+}

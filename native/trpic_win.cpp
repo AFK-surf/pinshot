@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include "ps_buf.h"
 
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
@@ -100,7 +101,7 @@ static double clamp01(double v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }
 static void tell_failed(int id, const char *why) {
   char json[128];
   int n = snprintf(json, sizeof json, "{\"do\":\"tr-pic\",\"id\":%d,\"ok\":0,\"why\":\"%s\"}", id, why);
-  mb_post("ps", json, (size_t)(n > 0 ? n : 0), NULL, 0);
+  mb_post("ps", json, ps_print_len(n, sizeof json), NULL, 0);
 }
 
 static void tr_run(TrJob *job) {
@@ -152,9 +153,9 @@ static void tr_run(TrJob *job) {
           if (x < 0 || y < 0 || x >= (int)W || y >= (int)H) return;
           const BYTE *p = px + (size_t)y * stride + (size_t)x * 4;
           if (p[3] < 128) return;
-          bl.push_back(p[0] * 255 / p[3]);
-          g.push_back(p[1] * 255 / p[3]);
-          r.push_back(p[2] * 255 / p[3]);
+          bl.push_back(std::min(255, p[0] * 255 / p[3]));
+          g.push_back(std::min(255, p[1] * 255 / p[3]));
+          r.push_back(std::min(255, p[2] * 255 / p[3]));
         };
         if (fabs(b.angle) <= 0.25) {
           int x0 = std::max(0, (int)(b.x * W - pad)), y0 = std::max(0, (int)(b.y * H - pad));
@@ -297,7 +298,7 @@ static void tr_run(TrJob *job) {
           if (m.height <= room + 1.0f) break;
         }
         w = std::max(w, std::min(most_w, m.widthIncludingTrailingWhitespace + 4.0f));
-        layout_at(b.text, size, w, 100000.0f, lay);
+        if (!layout_at(b.text, size, w, 100000.0f, lay) || !lay) continue;
         lay->GetMetrics(&m);
         h = std::min(std::max(h, m.height + 2.0f), room_for(w));
       }
@@ -311,6 +312,7 @@ static void tr_run(TrJob *job) {
       ComPtr<ID2D1SolidColorBrush> ground, ink;
       rt->CreateSolidColorBrush(D2D1::ColorF(r, g, bl, 1.0f), &ground);
       rt->CreateSolidColorBrush(lum > 0.55f ? D2D1::ColorF(0.08f, 0.08f, 0.08f, 1.0f) : D2D1::ColorF(0.96f, 0.96f, 0.96f, 1.0f), &ink);
+      if (!ground || !ink) continue;
       if (rotated) rt->SetTransform(D2D1::Matrix3x2F::Rotation((float)b.angle, D2D1::Point2F(piv_x, piv_y)));
       D2D1_RECT_F box = {x, y, x + w, y + h};
       float rad_r = std::min(4.0f, size * 0.25f);
@@ -366,7 +368,7 @@ static void tr_run(TrJob *job) {
           char row[192];
           int n = snprintf(row, sizeof row, "%d\t%d\t%d\t%.5f\t%.5f\t%.5f\t%.5f\t%.2f\t", line_n, (int)bi, sp ? 1 : 0,
                            nx, ny, nw, nh, rotated ? b.angle : 0.0);
-          if (n > 0) words.append(row, (size_t)n);
+          if (n > 0) words.append(row, ps_print_len(n, sizeof row));
           words += narrow(t.data() + i, (int)(j - i));
           words.push_back('\n');
         }
@@ -418,9 +420,9 @@ static void tr_run(TrJob *job) {
   }
   char json[128];
   int n = snprintf(json, sizeof json, "{\"do\":\"tr-words\",\"id\":%d,\"fmt\":\"v2\"}", job->id);
-  mb_post("ps", json, (size_t)(n > 0 ? n : 0), (const uint8_t *)words.data(), words.size());
+  mb_post("ps", json, ps_print_len(n, sizeof json), (const uint8_t *)words.data(), words.size());
   n = snprintf(json, sizeof json, "{\"do\":\"tr-pic\",\"id\":%d,\"ok\":1,\"w\":%u,\"h\":%u}", job->id, W, H);
-  mb_post("ps", json, (size_t)(n > 0 ? n : 0), out.data(), out.size());
+  mb_post("ps", json, ps_print_len(n, sizeof json), out.data(), out.size());
 }
 
 static DWORD WINAPI tr_thread(LPVOID arg) {

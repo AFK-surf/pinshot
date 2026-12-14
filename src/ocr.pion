@@ -472,10 +472,7 @@ fn pin_ocr_clear_pending(p : Pin) -> Unit {
   }
 }
 
-fn pin_start_ocr(p : Pin, from_capture~ : Bool = false) -> Unit {
-  if from_capture {
-    p.ocr_from_capture.v = true
-  }
+fn pin_start_ocr(p : Pin) -> Unit {
   signals::start_batch()
   p.ocr_on.set(true)
   p.ocr_sel.set(None)
@@ -1438,9 +1435,8 @@ fn tr_button(row : view::View, p : Pin, h : Double, tips~ : Bool = false) -> Uni
     .ground(view::Live::By(fn() { if b.pressed() { 0xFFFFFF2CL } else { mix_rgba(0L, 0xFFFFFF20L, hov()) } }))
     .laid_nowhere(view::Live::By(fn() {
       match p.ocr.get() {
-        Failed(_) => true
-        Ready(ws, _) if ws.length() == 0 => true
-        _ => p.tr.get() is TrReady(_)
+        Ready(ws, _) if ws.length() > 0 => p.tr.get() is TrReady(_)
+        _ => true
       }
     }))
     if tips {

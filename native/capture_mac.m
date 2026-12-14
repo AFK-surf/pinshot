@@ -61,17 +61,33 @@ NSScreen *ps_mouse_screen(void) {
   return NSScreen.mainScreen;
 }
 
+// All screen origins need the same scale to keep disjoint displays disjoint.
+// Offsets and sizes within a screen use its own backing pixels.
+static NSPoint pixelOrigin(NSScreen *s) {
+  CGFloat scale = 1;
+  for (NSScreen *screen in NSScreen.screens)
+    scale = MAX(scale, screen.backingScaleFactor);
+  CGPoint p = CGDisplayBounds(ps_display_id(s)).origin;
+  return NSMakePoint(p.x * scale, p.y * scale);
+}
+
 NSRect ps_screen_pixels(NSScreen *s, NSRect f) {
-  CGRect origin = CGDisplayBounds(ps_display_id(s));
+  NSPoint origin = pixelOrigin(s);
   CGFloat k = s.backingScaleFactor;
-  return NSMakeRect(origin.origin.x + (NSMinX(f) - NSMinX(s.frame)) * k,
-                    origin.origin.y + (NSMaxY(s.frame) - NSMaxY(f)) * k, NSWidth(f) * k, NSHeight(f) * k);
+  return NSMakeRect(origin.x + (NSMinX(f) - NSMinX(s.frame)) * k,
+                    origin.y + (NSMaxY(s.frame) - NSMaxY(f)) * k, NSWidth(f) * k, NSHeight(f) * k);
 }
 NSRect ps_screen_points(NSScreen *s, NSRect p) {
-  CGRect origin = CGDisplayBounds(ps_display_id(s));
+  NSPoint origin = pixelOrigin(s);
   CGFloat k = s.backingScaleFactor;
-  return NSMakeRect(NSMinX(s.frame) + (NSMinX(p) - origin.origin.x) / k,
-                    NSMaxY(s.frame) - (NSMaxY(p) - origin.origin.y) / k, NSWidth(p) / k, NSHeight(p) / k);
+  return NSMakeRect(NSMinX(s.frame) + (NSMinX(p) - origin.x) / k,
+                    NSMaxY(s.frame) - (NSMaxY(p) - origin.y) / k, NSWidth(p) / k, NSHeight(p) / k);
+}
+
+NSScreen *ps_screen_at_pixel(NSPoint p) {
+  for (NSScreen *s in NSScreen.screens)
+    if (CGRectContainsPoint(ps_screen_pixels(s, s.frame), p)) return s;
+  return nil;
 }
 
 NSScreen *ps_capture_screen(void) { return capturedScreen; }
@@ -178,7 +194,7 @@ static void permissionHelp(void) {
   }
 }
 
-static void capture(BOOL interactive, void (^done)(BOOL)) {
+static void capture(BOOL interactive, NSString *mode, void (^done)(BOOL)) {
   if (pending || captureOpen) {
     done(NO);
     return;
@@ -218,6 +234,7 @@ static void capture(BOOL interactive, void (^done)(BOOL)) {
           captureOpen = YES;
           ps_post(@{
             @"do" : @"prepare",
+            @"mode" : mode,
             @"x" : @(bounds.origin.x),
             @"y" : @(bounds.origin.y),
             @"w" : @(width),
@@ -269,10 +286,13 @@ static void capture(BOOL interactive, void (^done)(BOOL)) {
   [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES completionHandler:available];
 }
 
-void ps_capture_ask(void) { capture(YES, ^(BOOL ok) { (void)ok; }); }
+void ps_capture_ask(void) { capture(YES, @"", ^(BOOL ok) { (void)ok; }); }
+void ps_capture_mode(int32_t mode) {
+  capture(YES, mode == 1 ? @"translate" : @"record", ^(BOOL ok) { (void)ok; });
+}
 int ps_capture_now(void) {
   __block BOOL finished = NO, success = NO;
-  capture(NO, ^(BOOL ok) {
+  capture(NO, @"", ^(BOOL ok) {
     success = ok;
     finished = YES;
   });

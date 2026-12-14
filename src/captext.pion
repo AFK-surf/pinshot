@@ -65,7 +65,8 @@ fn ocr_out(translate~ : Bool = false) -> Unit {
   cap_text_tr_asked.v = translate
   let m = mon.v
   let source = ps_window_label(m.x + r.x + r.w / 2, m.y + r.y + r.h / 2)
-  picture_of_part(framed=false, fn(png) {
+  let frame = signals::untracked(cap_text_rect)
+  picture_of_part(fn(png) {
     if !cap_text_asked.v || !capturing.untracked() || sel.untracked().is_none() {
       cap_text_asked.v = false
       cap_text_tr_asked.v = false
@@ -80,9 +81,9 @@ fn ocr_out(translate~ : Bool = false) -> Unit {
       capture_translating.set(false)
       return
     }
-    let p = new_pin(png, r.w, r.h, start_ocr=true, source=source)
+    let p = new_pin(png, frame.w, frame.h, source=source)
     cap_text.set(Some(p))
-    pin_start_ocr(p, from_capture=true)
+    pin_start_ocr(p)
     if want_tr {
       capture_translating.set(true)
     }
@@ -119,15 +120,10 @@ fn cap_copy_text(p : Pin) -> Unit {
 
 /// The picture copied as it shows (translated, while the translation is shown), and the capture done with.
 fn cap_copy_picture(p : Pin) -> Unit {
-  if !tr_shown_now(p) {
-    cap_text_drop()
-    copy_out()
-    return
-  }
   let png = pin_out_picture(p)
   shutter()
   copy_picture(png)
-  log("copy translated \{p.w}x\{p.h}: \{png.length()} bytes")
+  log("copy picture \{p.w}x\{p.h}: \{png.length()} bytes")
   if settings.untracked().keep_copies {
     write_picture_file(file_in(settings.untracked().save_dir, file_name()), png)
   }
@@ -136,7 +132,8 @@ fn cap_copy_picture(p : Pin) -> Unit {
 
 /// The capture's text shown as a pin where the part is, as it is (its layer, its reading and translation, carried on).
 fn cap_text_pin(p : Pin) -> Unit {
-  guard sel.untracked() is Some(r) else { return }
+  if sel.untracked().is_none() { return }
+  let r = signals::untracked(cap_text_rect)
   let m = mon.v
   cap_text.set(None)
   show_pin(p, m.x + r.x, m.y + r.y)
@@ -158,6 +155,7 @@ fn cap_text_action(name : String, p : Pin) -> Unit {
         cap_text_back()
       }
     "copy" => cap_copy_text(p)
+    "save" => save_out()
     "pin" => cap_text_pin(p)
     "ocr" => cap_text_back()
     "whole" =>
@@ -166,6 +164,14 @@ fn cap_text_action(name : String, p : Pin) -> Unit {
         _ => ()
       }
     _ => ()
+  }
+}
+
+fn cap_text_rect() -> Rect {
+  match (beauty_frame(), sel.get()) {
+    (Some(f), _) => f
+    (_, Some(r)) => r
+    _ => Rect::{ x: 0, y: 0, w: 1, h: 1 }
   }
 }
 
@@ -179,7 +185,8 @@ fn cap_text_uv(r : Rect, x : Double, y : Double) -> (Double, Double, Double, Dou
 
 /// The pointer over the capture's text, at `x`, `y` (pixels): the word under it lit.
 fn cap_text_hover(p : Pin, x : Double, y : Double) -> Unit {
-  guard sel.untracked() is Some(r) else { return }
+  if sel.untracked().is_none() { return }
+  let r = signals::untracked(cap_text_rect)
   if !r.contains(x, y) {
     p.ocr_hover.set(-1)
     return
@@ -193,13 +200,14 @@ fn cap_text_hover(p : Pin, x : Double, y : Double) -> Unit {
 
 /// A drag over the capture while its text is shown: words chosen, as on a pin.
 fn cap_text_drag(p : Pin, d : view::Drag, x : Double, y : Double) -> Unit {
-  guard sel.untracked() is Some(r) else { return }
+  if sel.untracked().is_none() { return }
+  let r = signals::untracked(cap_text_rect)
   let (u, v, pw, ph) = cap_text_uv(r, x, y)
   match d.kind {
     Down => {
       p.ocr_selecting.v = false
       if r.contains(x, y) {
-        let _ = ocr_sel_down(p, u, v, pw, ph, d.x, d.y)
+        let _ = ocr_sel_down(p, u, v, pw, ph, d.x, d.y, beside=true)
       } else {
         p.ocr_sel.set(None)
       }
@@ -226,12 +234,7 @@ fn cap_text_layer(stage : view::View) -> Unit {
     .lines_up(view::Live::Is(Some(view::Along::Start)))
     .laid_nowhere(view::Live::By(fn() { !cap_text_on() }))
     let _ = o.box(fn(b) {
-      let part = fn() {
-        match sel.get() {
-          Some(r) => r
-          None => Rect::{ x: 0, y: 0, w: 1, h: 1 }
-        }
-      }
+      let part = cap_text_rect
       let k = fn() { mon_scale.get() }
       let _ = b
       .width(view::Live::By(fn() { Some(part().w.to_double() / k()) }))
@@ -349,7 +352,7 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
       keys=fn() { "Ctrl+C" },
     )
     tool_button(bar, "pin", "贴到屏幕", fn() { false }, fn() { cap_text_pin(p) }, keys=fn() { "Ctrl+T" })
-    tool_button(bar, "close", "关闭", fn() { false }, close_capture, keys=fn() { "Esc" })
+    tool_button(bar, "close", "关闭", fn() { false }, overlay_request_close)
     tool_button(bar, "check", "复制图片", fn() { false }, fn() { cap_copy_picture(p) }, strong=true)
   })
 }
@@ -513,25 +516,14 @@ fn cap_text_error(col : view::View, up : () -> Bool, here_up : Bool) -> Unit {
 /// This capture is one to translate: the part picked is read and translated as soon as it is picked.
 let capture_translating : signals::Signal[Bool] = signals::signal(false)
 
-/// When a capture to translate was last asked for: the capture opening within a few seconds of it is that one (one
-/// that never opened leaves nothing behind for the next).
-let capture_translate_asked : signals::Ref[Double] = signals::ref_new(-1.0e9)
-
-/// The capture now opening: whether it is the one to translate, asked for just before.
-fn capture_translate_opening() -> Unit {
-  let asked = capture_translate_asked.v
-  capture_translate_asked.v = -1.0e9
-  capture_translating.set(ps_now_ms() - asked < 3000.0)
-}
-
 /// The capture-to-translate key or menu item: opens a capture whose picked part is translated at once;
 /// while another capture is already open, switches it to translate (starting OCR + translation right away
 /// if a region is already picked); pressed again once already in capture-to-translate, closes it.
 fn capture_to_translate() -> Unit {
+  if exporting.v != "" || rec_wid.v != 0 || long_wid.v != 0 {
+    return
+  }
   if capturing.untracked() && !warming.v {
-    if exporting.v != "" {
-      return
-    }
     if capture_translating.untracked() {
       close_capture()
       return
@@ -572,9 +564,7 @@ fn capture_to_translate() -> Unit {
     }
     return
   }
-  capture_record_asked.v = -1.0e9
-  capture_translate_asked.v = ps_now_ms()
-  ps_capture_ask()
+  ps_capture_mode(1)
 }
 
 /// The part just picked in a capture to translate: its text read and translated where it is.

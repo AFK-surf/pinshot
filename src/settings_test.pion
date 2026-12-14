@@ -187,3 +187,33 @@ test "settings: keys page includes recording shortcut in Chinese and English" {
   settings_tab.set(0)
   settings.set(saved)
 }
+
+test "settings: focused fields keep arrows and Escape" {
+  let holder : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root) {
+    holder.v = Some(root)
+    settings_window(root)
+  }, w=680.0, h=450.0, unnamed_press_held=false, fanout_limit=0)
+  t.frame()
+  guard holder.v is Some(root) else { panic("missing settings window") }
+  for action in ["close", "tab-prev", "tab-next"] {
+    assert_eq(root.tree.keys_for(action).length(), 1)
+    assert_eq(root.tree.keys_for(action, facts=["Field"]).length(), 0)
+  }
+  t.dispose()
+}
+
+test "welcome: a focused button owns Enter while Escape still closes" {
+  let holder : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root) {
+    holder.v = Some(root)
+    welcome_window(root)
+  }, w=412.0, h=306.0, unnamed_press_held=false)
+  t.frame()
+  guard holder.v is Some(root) else { panic("missing welcome window") }
+  assert_eq(root.tree.keys_for("close").length(), 2)
+  let keys = root.tree.keys_for("close", facts=["Button"])
+  assert_eq(keys.length(), 1)
+  assert_eq(keys[0][0].code, ui::key_escape)
+  t.dispose()
+}

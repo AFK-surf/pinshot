@@ -159,7 +159,7 @@ static int cap_ok;
 static int cap_x, cap_y, cap_w, cap_h, cap_dpi;
 static int cap_wx, cap_wy, cap_ww, cap_wh;
 static double cap_t0, cap_ms, cap_key_lag;
-static int keep_gpu_warm = 1;
+static volatile LONG keep_gpu_warm = 1;
 static char *win_list;
 static size_t win_list_len;
 static void windows_listed(void);
@@ -191,10 +191,8 @@ static UINT monitor_dpi(HMONITOR mon) {
 static void shot_free(Shot *s) {
   if (s->dib) DeleteObject(s->dib);
   if (s->staging) ps_wgc_release(s->staging);
-  if (!s->uses_warm) {
-    if (s->shm_view) UnmapViewOfFile(s->shm_view);
-    if (s->shm) CloseHandle(s->shm);
-  }
+  if (s->shm_view) UnmapViewOfFile(s->shm_view);
+  if (s->shm) CloseHandle(s->shm);
   memset(s, 0, sizeof *s);
 }
 
@@ -234,7 +232,6 @@ static uint8_t *ps_raw_bmp(const uint8_t *bits, int32_t w, int32_t hh, int32_t p
   return b;
 }
 
-static void cap_drop(void) { shot_free(&cap); }
 
 static int monitor_under_pointer(void) {
   static int aware;
@@ -253,9 +250,14 @@ static int monitor_under_pointer(void) {
   return 1;
 }
 
+static int test_run(void) {
+  const char *t = getenv("PINSHOT_TEST");
+  return t && *t && strcmp(t, "0") != 0;
+}
+
 static int test_screen_into(uint8_t *bits, int w, int h, int pitch) {
   wchar_t path[MAX_PATH];
-  if (!getenv("PINSHOT_TEST") || !GetEnvironmentVariableW(L"PINSHOT_TEST_SCREEN", path, MAX_PATH)) return 0;
+  if (!test_run() || !GetEnvironmentVariableW(L"PINSHOT_TEST_SCREEN", path, MAX_PATH)) return 0;
   HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
   IWICImagingFactory *f = NULL;
   IWICBitmapDecoder *dec = NULL;
@@ -458,7 +460,7 @@ static INIT_ONCE warm_lock_once = INIT_ONCE_STATIC_INIT;
 static volatile LONG warm_seq;
 static volatile LONG warm_recycle_pending;
 static volatile LONG warm_bg_busy;
-static int capture_open;
+static volatile LONG capture_open;
 
 static BOOL CALLBACK warm_lock_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
   (void)once;
@@ -486,6 +488,12 @@ static int warm_alive(void) {
   return ok;
 }
 
+static void cap_drop(void) {
+  warm_lock_enter();
+  shot_free(&cap);
+  warm_lock_leave();
+}
+
 static void warm_stop_locked(void) {
   if (warm.stop) SetEvent(warm.stop);
   if (warm.proc) {
@@ -496,7 +504,12 @@ static void warm_stop_locked(void) {
     CloseHandle(warm.proc);
     warm.proc = NULL;
   }
-  if (warm.view) UnmapViewOfFile(warm.view), warm.view = NULL;
+  if (warm.view) {
+    // A zero-copy capture borrows this mapping until cap_drop, even after the helper exits.
+    if (cap.uses_warm && !cap.shm_view) cap.shm_view = warm.view;
+    else UnmapViewOfFile(warm.view);
+    warm.view = NULL;
+  }
   if (warm.shm) CloseHandle(warm.shm), warm.shm = NULL;
   if (warm.req) CloseHandle(warm.req), warm.req = NULL;
   if (warm.rsp) CloseHandle(warm.rsp), warm.rsp = NULL;
@@ -594,12 +607,13 @@ static void warm_prewarm_if_hdr(void) {
 static DWORD WINAPI warm_maint_work(void *arg) {
   int do_recycle = (int)(INT_PTR)arg;
   warm_lock_enter();
-  if (!capture_open && !cap_busy && !cap.uses_warm && warm_alive_locked()) {
+  if (!InterlockedCompareExchange(&capture_open, 0, 0) && !InterlockedCompareExchange(&cap_busy, 0, 0) &&
+      !cap.uses_warm && warm_alive_locked()) {
     if (do_recycle) {
       int ix = warm.init_x, iy = warm.init_y, iw = warm.init_w, ih = warm.init_h;
       size_t cap_bytes = warm.buf_cap;
       warm_stop_locked();
-      if (keep_gpu_warm && !wgc_off && ps_wgc_borderless_ok() && cap_bytes > 0) {
+      if (InterlockedCompareExchange(&keep_gpu_warm, 0, 0) && !wgc_off && ps_wgc_borderless_ok() && cap_bytes > 0) {
         warm_ensure_locked(cap_bytes, ix, iy, iw, ih);
       }
     } else {
@@ -718,7 +732,7 @@ static int cap_begin(void) {
   warm_fresh = 0;
   warm_age_s = 0.0;
   cap_helper_fail[0] = 0;
-  int test_screen = getenv("PINSHOT_TEST") && getenv("PINSHOT_TEST_SCREEN");
+  int test_screen = test_run() && getenv("PINSHOT_TEST_SCREEN");
   if (!wgc_off && !test_screen && tray_hwnd) {
     float hdr_white = 1.0f;
     int is_hdr = ps_wgc_mon_hdr(cap_mon, &hdr_white);
@@ -790,7 +804,7 @@ static int gdi_begin(void) {
   void *bits = NULL;
   cap.dib = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
   if (!cap.dib || !bits) {
-    shot_free(&cap);
+    cap_drop();
     return 0;
   }
   cap.bits = (uint8_t *)bits;
@@ -799,7 +813,7 @@ static int gdi_begin(void) {
   HANDLE t = CreateThread(NULL, 0, cap_work, NULL, 0, NULL);
   if (!t) {
     InterlockedExchange(&cap_busy, 0);
-    shot_free(&cap);
+    cap_drop();
     return 0;
   }
   CloseHandle(t);
@@ -902,7 +916,7 @@ uint8_t *ps_capture_crop_rgba(int32_t x, int32_t y, int32_t w, int32_t h) {
 }
 
 void ps_capture_release(void) {
-  if ((!cap.dib && !cap.staging && !cap.shm && !cap.uses_warm) || cap_busy) return;
+  if (cap_busy || (!cap.dib && !cap.staging && !cap.shm && !cap.uses_warm)) return;
   cap_drop();
   if (InterlockedExchange(&warm_recycle_pending, 0) && !capture_open && !cap_busy) {
     warm_maint_async(1);
@@ -1077,11 +1091,6 @@ int32_t ps_window_shows(int32_t of, int32_t i, int32_t x, int32_t y) {
 uint8_t *ps_windows(void) { return ps_bytes(win_list, win_list_len); }
 
 #define PS_CLASS L"PinShot.Tray"
-static int test_run(void) {
-  static int t = -1;
-  if (t < 0) t = getenv("PINSHOT_TEST") != NULL;
-  return t;
-}
 static const wchar_t *test_id(void) {
   static wchar_t id[32];
   static int done;
@@ -1217,8 +1226,8 @@ static void capture_asked(const char *by) {
   lstrcpynA(cap_by, by, sizeof cap_by);
   char json[256];
   snprintf(json, sizeof json,
-           "{\"do\":\"prepare\",\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"wx\":%d,\"wy\":%d,\"ww\":%d,\"wh\":%d,\"dpi\":%d,\"t\":%.3f}",
-           cap_x, cap_y, cap_w, cap_h, cap_wx, cap_wy, cap_ww, cap_wh, cap_dpi, cap_t0);
+           "{\"do\":\"prepare\",\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"wx\":%d,\"wy\":%d,\"ww\":%d,\"wh\":%d,\"dpi\":%d,\"t\":%.3f,\"mode\":\"%s\"}",
+           cap_x, cap_y, cap_w, cap_h, cap_wx, cap_wy, cap_ww, cap_wh, cap_dpi, cap_t0, by);
   ps_tell(json);
 }
 
@@ -1340,7 +1349,7 @@ static LRESULT CALLBACK tray_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void ps_capture_open(int32_t on) {
-  capture_open = on;
+  InterlockedExchange(&capture_open, on);
   if (on && tray_hwnd) {
     KillTimer(tray_hwnd, PS_IDLE_TRIM_TIMER);
     KillTimer(tray_hwnd, PS_WARM_TRIM_TIMER);
@@ -1360,6 +1369,7 @@ static void tray_window_made(void) {
 }
 
 void ps_capture_ask(void) { capture_asked("menu"); }
+void ps_capture_mode(int32_t mode) { capture_asked(mode == 1 ? "translate" : "record"); }
 
 void ps_rec_sweep_temp(void);
 
@@ -1375,6 +1385,8 @@ int32_t ps_start(int32_t again) {
   run_name[95] = 0;
   one_run = CreateMutexW(NULL, TRUE, test_run() ? run_name : L"Local\\PinShot.OneRun");
   if (one_run && GetLastError() == ERROR_ALREADY_EXISTS) {
+    CloseHandle(one_run);
+    one_run = NULL;
     HWND other = FindWindowW(ps_class(), NULL);
     if (other) {
       DWORD pid = 0;
@@ -1420,7 +1432,7 @@ void ps_gpu_flush(void);
 int ps_capture_keep_on(void) { return keep_gpu_warm; }
 
 void ps_set_capture_keep(int32_t keep) {
-  keep_gpu_warm = keep ? 1 : 0;
+  InterlockedExchange(&keep_gpu_warm, keep != 0);
   if (!wgc_off) ps_wgc_set_keep(keep);
   if (!keep) {
     if (tray_hwnd) {
@@ -1640,7 +1652,7 @@ static void ps_hit_inset_sync(HWND h) {
     LONG_PTR next = ex & ~WS_EX_TRANSPARENT;
     if (GetPropW(h, L"PinShot.HitLayered") != NULL) {
       RemovePropW(h, L"PinShot.HitLayered");
-      next &= ~WS_EX_LAYERED;
+      if (!GetPropW(h, L"PinShot.Opacity")) next &= ~WS_EX_LAYERED;
     }
     if (next != ex) {
       SetWindowLongPtrW(h, GWL_EXSTYLE, next);
@@ -1823,6 +1835,7 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
       RemovePropW(h, L"PinShot.HitInset");
       RemovePropW(h, L"PinShot.HitHeld");
       RemovePropW(h, L"PinShot.HitLayered");
+      RemovePropW(h, L"PinShot.Opacity");
       RemoveWindowSubclass(h, own_proc, 1);
       break;
   }
@@ -1874,7 +1887,7 @@ extern void mb_render_set_clear(int wid, int on);
 
 static void test_cloak(HWND h, int wid) {
   static int cloaked = -1;
-  if (cloaked < 0) cloaked = getenv("PINSHOT_TEST") && getenv("PINSHOT_TEST_CLOAKED") ? 1 : 0;
+  if (cloaked < 0) cloaked = test_run() && getenv("PINSHOT_TEST_CLOAKED") ? 1 : 0;
   if (!cloaked || !h || wid == 0) return;
   BOOL b = TRUE;
   DwmSetWindowAttribute(h, DWMWA_CLOAK, &b, sizeof b);
@@ -2057,9 +2070,16 @@ void ps_opacity(int32_t wid, int32_t alpha) {
   if (!h) return;
   LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
   if (alpha >= 255) {
-    if (ex & WS_EX_LAYERED) SetWindowLongPtrW(h, GWL_EXSTYLE, ex & ~(LONG_PTR)WS_EX_LAYERED);
+    RemovePropW(h, L"PinShot.Opacity");
+    if (GetPropW(h, L"PinShot.HitInset") && !test_run()) {
+      SetPropW(h, L"PinShot.HitLayered", (HANDLE)1);
+      SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
+    } else if (ex & WS_EX_LAYERED) {
+      SetWindowLongPtrW(h, GWL_EXSTYLE, ex & ~(LONG_PTR)WS_EX_LAYERED);
+    }
     return;
   }
+  SetPropW(h, L"PinShot.Opacity", (HANDLE)1);
   if (!(ex & WS_EX_LAYERED)) SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED);
   SetLayeredWindowAttributes(h, 0, (BYTE)(alpha < 20 ? 20 : alpha), LWA_ALPHA);
 }
@@ -2168,14 +2188,14 @@ uint8_t *ps_memory(void) {
   pm.cb = sizeof pm;
   typedef BOOL(WINAPI * GetPmi)(HANDLE, PROCESS_MEMORY_COUNTERS *, DWORD);
   static GetPmi get;
-  if (!get) get = (GetPmi)GetProcAddress(LoadLibraryW(L"kernel32.dll"), "K32GetProcessMemoryInfo");
+  if (!get) get = (GetPmi)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "K32GetProcessMemoryInfo");
   if (get) get(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pm, sizeof pm);
   char s[64];
   snprintf(s, sizeof s, "%llu,%llu", (unsigned long long)pm.WorkingSetSize, (unsigned long long)pm.PrivateUsage);
   return ps_text(s);
 }
 
-uint8_t *ps_data_dir(void) {
+static const wchar_t *data_dir(void) {
   static wchar_t dir[MAX_PATH * 2];
   if (!dir[0]) {
     wchar_t *p = NULL;
@@ -2186,7 +2206,11 @@ uint8_t *ps_data_dir(void) {
     }
     if (dir[0]) CreateDirectoryW(dir, NULL);
   }
-  return ps_utf8_bytes(dir);
+  return dir;
+}
+
+uint8_t *ps_data_dir(void) {
+  return ps_utf8_bytes(data_dir());
 }
 
 uint8_t *ps_wallpaper(void) {
@@ -2327,43 +2351,34 @@ void ps_reveal(const uint8_t *path, int64_t path_len) {
   free(w);
 }
 
+static HANDLE log_file = INVALID_HANDLE_VALUE;
+
 void ps_log(const uint8_t *line, int64_t line_len) {
   static wchar_t path[MAX_PATH * 2];
   if (!path[0]) {
-    wchar_t *p = NULL;
-    if (FAILED(SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, NULL, &p))) return;
-    _snwprintf(path, MAX_PATH * 2 - 1, L"%ls\\PinShot", p);
-    CoTaskMemFree(p);
-    CreateDirectoryW(path, NULL);
-    if (test_run()) {
-      wchar_t name[64];
-      _snwprintf(name, 63, L"\\pinshot-test%ls.log", test_id());
-      name[63] = 0;
-      wcscat_s(path, MAX_PATH * 2, name);
-    } else {
-      wcscat_s(path, MAX_PATH * 2, L"\\pinshot.log");
-    }
+    const wchar_t *dir = data_dir();
+    if (!*dir) return;
+    _snwprintf(path, MAX_PATH * 2 - 1, L"%ls\\pinshot.log", dir);
   }
-  static HANDLE f = INVALID_HANDLE_VALUE;
   static LONGLONG size = -1;
-  if (f != INVALID_HANDLE_VALUE && size > 1024 * 1024) {
-    CloseHandle(f);
-    f = INVALID_HANDLE_VALUE;
+  if (log_file != INVALID_HANDLE_VALUE && size > 1024 * 1024) {
+    CloseHandle(log_file);
+    log_file = INVALID_HANDLE_VALUE;
     DeleteFileW(path);
   }
-  if (f == INVALID_HANDLE_VALUE) {
-    f = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS, 0,
+  if (log_file == INVALID_HANDLE_VALUE) {
+    log_file = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS, 0,
                     NULL);
-    if (f == INVALID_HANDLE_VALUE) return;
+    if (log_file == INVALID_HANDLE_VALUE) return;
     LARGE_INTEGER sz;
-    size = GetFileSizeEx(f, &sz) ? sz.QuadPart : 0;
+    size = GetFileSizeEx(log_file, &sz) ? sz.QuadPart : 0;
     if (size > 1024 * 1024) {
-      CloseHandle(f);
-      f = INVALID_HANDLE_VALUE;
+      CloseHandle(log_file);
+      log_file = INVALID_HANDLE_VALUE;
       DeleteFileW(path);
-      f = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS,
+      log_file = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS,
                       0, NULL);
-      if (f == INVALID_HANDLE_VALUE) return;
+      if (log_file == INVALID_HANDLE_VALUE) return;
       size = 0;
     }
   }
@@ -2378,7 +2393,7 @@ void ps_log(const uint8_t *line, int64_t line_len) {
   if (ll > 0) memcpy(buf + n, line, ll);
   memcpy(buf + n + ll, "\r\n", 2);
   DWORD put = 0;
-  WriteFile(f, buf, (DWORD)(n + ll + 2), &put, NULL);
+  WriteFile(log_file, buf, (DWORD)(n + ll + 2), &put, NULL);
   size += put;
   if (buf != stack) free(buf);
 }
@@ -2402,6 +2417,7 @@ int ps_startup_on(void);
 int ps_startup_set(int on);
 
 int32_t ps_autostart(void) {
+  if (test_run()) return 0;
   if (ps_packaged()) return ps_startup_on();
   HKEY k;
   if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
@@ -2412,6 +2428,7 @@ int32_t ps_autostart(void) {
 }
 
 int32_t ps_set_autostart(int32_t on) {
+  if (test_run()) return 0;
   if (ps_packaged()) return ps_startup_set(on);
   HKEY k;
   if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return 0;
@@ -2567,11 +2584,14 @@ void ps_run_handover(void) {
 }
 
 void ps_rec_quit(void);
+void ps_long_end(void);
 void ps_quit(void) {
   warm_helper_stop();
   tray_gone();
   ps_rec_quit();
-  fflush(stdout);
+  ps_long_end();
+  if (log_file != INVALID_HANDLE_VALUE) FlushFileBuffers(log_file);
+  fflush(NULL);
   TerminateProcess(GetCurrentProcess(), 0);
   ExitProcess(0);
 }

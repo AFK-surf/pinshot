@@ -13,6 +13,11 @@ typedef struct {
   uint64_t _pad;
 } ps_buf_hdr_t;
 
+static inline size_t ps_print_len(int n, size_t capacity) {
+  if (n <= 0 || !capacity) return 0;
+  return (size_t)n < capacity ? (size_t)n : capacity - 1;
+}
+
 static inline uint8_t *ps_buf_alloc(size_t len) {
   if (len > SIZE_MAX - sizeof(ps_buf_hdr_t) - 1) return NULL;
   ps_buf_hdr_t *h = (ps_buf_hdr_t *)malloc(sizeof(ps_buf_hdr_t) + len + 1);
