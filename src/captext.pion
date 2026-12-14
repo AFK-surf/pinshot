@@ -58,8 +58,7 @@ fn ocr_out(translate~ : Bool = false) -> Unit {
   cap_text_tr_asked.v = translate
   let m = mon.v
   let source = ps_window_label(m.x + r.x + r.w / 2, m.y + r.y + r.h / 2)
-  let frame = signals::untracked(cap_text_rect)
-  picture_of_part(fn(png) {
+  picture_of_part(framed=false, fn(png) {
     if !cap_text_asked.v || !capturing.untracked() || sel.untracked().is_none() {
       cap_text_asked.v = false
       cap_text_tr_asked.v = false
@@ -74,9 +73,9 @@ fn ocr_out(translate~ : Bool = false) -> Unit {
       capture_translating.set(false)
       return
     }
-    let p = new_pin(png, frame.w, frame.h, source=source)
+    let p = new_pin(png, r.w, r.h, start_ocr=true, source=source)
     cap_text.set(Some(p))
-    pin_start_ocr(p)
+    pin_start_ocr(p, from_capture=true)
     if want_tr {
       capture_translating.set(true)
     }
@@ -113,6 +112,11 @@ fn cap_copy_text(p : Pin) -> Unit {
 }
 
 fn cap_copy_picture(p : Pin) -> Unit {
+  if !tr_shown_now(p) {
+    cap_text_drop()
+    copy_out()
+    return
+  }
   let png = pin_out_picture(p)
   shutter()
   copy_picture(png)
@@ -124,8 +128,7 @@ fn cap_copy_picture(p : Pin) -> Unit {
 }
 
 fn cap_text_pin(p : Pin) -> Unit {
-  if sel.untracked().is_none() { return }
-  let r = signals::untracked(cap_text_rect)
+  guard sel.untracked() is Some(r) else { return }
   let m = mon.v
   cap_text.set(None)
   show_pin(p, m.x + r.x, m.y + r.y)
@@ -158,14 +161,6 @@ fn cap_text_action(name : String, p : Pin) -> Unit {
   }
 }
 
-fn cap_text_rect() -> Rect {
-  match (beauty_frame(), sel.get()) {
-    (Some(f), _) => f
-    (_, Some(r)) => r
-    _ => Rect::{ x: 0, y: 0, w: 1, h: 1 }
-  }
-}
-
 fn cap_text_uv(r : Rect, x : Double, y : Double) -> (Double, Double, Double, Double) {
   let k = mon_scale.untracked()
   let w = dmax(1.0, r.w.to_double())
@@ -174,8 +169,7 @@ fn cap_text_uv(r : Rect, x : Double, y : Double) -> (Double, Double, Double, Dou
 }
 
 fn cap_text_hover(p : Pin, x : Double, y : Double) -> Unit {
-  if sel.untracked().is_none() { return }
-  let r = signals::untracked(cap_text_rect)
+  guard sel.untracked() is Some(r) else { return }
   if !r.contains(x, y) {
     p.ocr_hover.set(-1)
     return
@@ -188,8 +182,7 @@ fn cap_text_hover(p : Pin, x : Double, y : Double) -> Unit {
 }
 
 fn cap_text_drag(p : Pin, d : view::Drag, x : Double, y : Double) -> Unit {
-  if sel.untracked().is_none() { return }
-  let r = signals::untracked(cap_text_rect)
+  guard sel.untracked() is Some(r) else { return }
   let (u, v, pw, ph) = cap_text_uv(r, x, y)
   match d.kind {
     Down => {
@@ -221,7 +214,12 @@ fn cap_text_layer(stage : view::View) -> Unit {
     .lines_up(view::Live::Is(Some(view::Along::Start)))
     .laid_nowhere(view::Live::By(fn() { !cap_text_on() }))
     let _ = o.box(fn(b) {
-      let part = cap_text_rect
+      let part = fn() {
+        match sel.get() {
+          Some(r) => r
+          None => Rect::{ x: 0, y: 0, w: 1, h: 1 }
+        }
+      }
       let k = fn() { mon_scale.get() }
       let _ = b
       .width(view::Live::By(fn() { Some(part().w.to_double() / k()) }))
@@ -298,9 +296,9 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
       let _ = b.laid_nowhere(view::Live::By(fn() { !(p.ocr.get() is Failed(_)) }))
       words(b, fn() { tr("重试") }, fn() { mix_rgba(0xEDEEF0FFL, 0xFFFFFFFFL, hov()) })
     })
-    tr_button(bar, p, bar_tips, capture=true)
-    tr_segment(bar, p)
-    tr_lang_button(bar, p, fn() { 0 }, bar_tips)
+    tr_button(bar, p, bar_button, bar_tips, capture=true)
+    tr_segment(bar, p, bar_button)
+    tr_lang_button(bar, p, bar_button, fn() { 0 }, bar_tips)
     bar_rule_node(bar)
     let busy = fn() { p.ocr.get() is Reading || p.ocr.get() is Idle || p.ocr.get() is Failed(_) || p.tr.get() is TrWorking }
     tool_group_button(
@@ -321,7 +319,7 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
       keys=fn() { "Ctrl+C" },
     )
     tool_button(bar, "pin", "贴到屏幕", fn() { false }, fn() { cap_text_pin(p) }, keys=fn() { "Ctrl+T" })
-    tool_button(bar, "close", "关闭", fn() { false }, overlay_request_close)
+    tool_button(bar, "close", "关闭", fn() { false }, close_capture, keys=fn() { "Esc" })
     tool_button(bar, "check", "复制图片", fn() { false }, fn() { cap_copy_picture(p) }, strong=true)
   })
 }

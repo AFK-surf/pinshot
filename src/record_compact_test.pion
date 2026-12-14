@@ -47,7 +47,7 @@ fn rec_compact_test_done(t : ui::Tester, saved : (Rect, Rect, Double)) -> Unit {
 
 fn rec_compact_card(t : ui::Tester) -> Option[ui::Laid] {
   for b in t.boxes_held() {
-    if (b.w - rec_compact_w).abs() < 0.5 && (b.h - rec_compact_h).abs() < 0.5 && (b.radius - ps_panel_r).abs() < 0.01 {
+    if (b.w - rec_compact_w).abs() < 0.5 && (b.h - rec_compact_h).abs() < 0.5 && (b.radius - 14.0).abs() < 0.01 {
       return Some(b)
     }
   }
@@ -69,6 +69,11 @@ test "record: an export running past 600ms folds into a 360x60 bar and stays so 
   t.frames_unjudged(true)
   t.frame(ms=16.0)
   t.frame(ms=400.0)
+  let mut editor = false
+  for b in t.boxes_held() {
+    if b.radius == 18.0 && b.bg == 0x141519F8L { editor = true }
+  }
+  assert_true(editor)
   rec.phase.set(RecPhase::Exporting)
   t.frame(ms=16.0)
   t.frame(ms=rec_compact_after_ms - 200.0)

@@ -1251,15 +1251,6 @@ fn overlay_keys(confirm : Hotkey) -> view::Keymap {
   view::Keymap::new(list)
 }
 
-fn overlay_request_close() -> Unit {
-  if marks.untracked().length() > 0 && overlay_confirm_discard.untracked() != "esc" {
-    overlay_arm_discard("esc")
-  } else {
-    overlay_disarm_discard()
-    close_capture()
-  }
-}
-
 fn overlay_actions(root : view::View) -> Unit {
   let on = fn(name : String, f : () -> Unit) {
     let _ = root.on_action(name, fn(_) {
@@ -1285,15 +1276,18 @@ fn overlay_actions(root : view::View) -> Unit {
       aspect_open.set(false)
     } else if words_open.untracked().is_some() {
       overlay_disarm_discard()
-      words_open.set(None)
+      commit_words()
     } else if selected.untracked().is_some() {
       overlay_disarm_discard()
       selected.set(None)
     } else if tool.untracked() != Move {
       overlay_disarm_discard()
       tool.set(Move)
+    } else if marks.untracked().length() > 0 && overlay_confirm_discard.untracked() != "esc" {
+      overlay_arm_discard("esc")
     } else {
-      overlay_request_close()
+      overlay_disarm_discard()
+      close_capture()
     }
   })
   on("delete", fn() { let _ = delete_selected() })

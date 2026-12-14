@@ -192,7 +192,7 @@ test "capture translate: pressing translate hotkey during an open capture switch
   cap_bar_snap.v = false
 }
 
-test "overlay: Esc abandons the words being typed" {
+test "overlay: Esc commits typed words and right click discards them" {
   let t = ui::Tester::tree(fn(root) {
     let _ = root.keymap(view::Live::Is(overlay_keys(default_settings().confirm_key)))
     overlay_actions(root)
@@ -201,11 +201,17 @@ test "overlay: Esc abandons the words being typed" {
   capturing.set(true)
   reset_marks()
   open_words(50.0, 50.0)
-  words_field.set("cancel")
+  words_field.set("keep")
   t.key(ui::key_escape)
+  assert_true(words_open.untracked().is_none() && marks.untracked().length() == 1)
+  assert_eq(marks.untracked()[0].words, "keep")
+  open_words(60.0, 60.0)
+  words_field.set("discard")
+  step_back()
   t.dispose()
   capturing.set(false)
-  assert_true(words_open.untracked().is_none() && marks.untracked().length() == 0)
+  assert_true(words_open.untracked().is_none() && marks.untracked().length() == 1)
+  reset_marks()
 }
 
 test "capture translate: recording and longshot own their captures" {
@@ -253,26 +259,61 @@ test "capture: closing during save invalidates the dialog" {
   assert_true(!capturing.untracked() && exporting.v == "")
 }
 
-test "capture OCR: the framed image and hit coordinates include the same margins" {
+test "capture OCR: read the selection and keep beautification for Save without a translation" {
+  if ui::env("PINSHOT_TEST") != "1" || ui::env("PINSHOT_TEST_ID") == "" { return }
+  let saved_settings = settings.untracked()
+  settings.set(Settings::{ ..saved_settings, ask_where: false, sound: false, save_dir: ps_data_dir(), save_format: 0 })
+  let t = overlay_tester()
   let r = Rect::{ x: 120, y: 180, w: 320, h: 160 }
+  capturing.set(true)
   sel.set(Some(r))
   beauty_on.set(true)
-  let f = cap_text_rect()
-  assert_true(f.x < r.x && f.y < r.y && f.w > r.w && f.h > r.h)
-  let (u, v, _, _) = cap_text_uv(f, 280.0, 260.0)
-  assert_true(u == 0.5 && v == 0.5)
-  beauty_on.set(false)
-  assert_eq(cap_text_rect().w, r.w)
-  sel.set(None)
+  marks.set([test_mark(rng(48), Words)])
+  t.run_shown(450.0)
+  ocr_out()
+  cap_text_asked.v = false
+  t.frame()
+  let shots = t.shot_drawn()
+  if shots.length() != 1 { panic("expected one OCR crop, got \{shots.length()}") }
+  let (ow, oh) = shots[0].0
+  if ow != r.w || oh != r.h { panic("OCR crop \{ow}x\{oh}") }
+  let p = new_pin(tiny_png(), r.w, r.h, start_ocr=true)
+  cap_text.set(Some(p))
+  t.frame()
+  let pad = (2.0 * beauty_room() * mon_scale.untracked()).to_int()
+  t.key(ui::key_of_char('s'), mods=shortcut_mod())
+  t.frame()
+  settings.set(saved_settings)
+  let saved = t.shot_drawn()
+  if saved.length() != 2 { panic("expected save after OCR, got \{saved.length()}") }
+  let (sw, sh) = saved[1].0
+  if sw != r.w + pad || sh != r.h + pad { panic("save \{sw}x\{sh}, expected pad \{pad}") }
+  close_capture()
+  overlay_tester_done(t)
 }
 
-test "overlay: toolbar close protects marks" {
-  capturing.set(true)
-  marks.set([test_mark(rng(48), Words)])
-  overlay_request_close()
-  assert_true(capturing.untracked() && overlay_confirm_discard.untracked() == "esc")
-  overlay_request_close()
-  assert_true(!capturing.untracked())
+test "overlay: Escape asks before discarding marks, the close button always closes immediately" {
+  for action in ["keyboard", "toolbar", "text bar"] {
+    let t = overlay_tester()
+    capturing.set(true)
+    sel.set(Some(Rect::{ x: 300, y: 300, w: 1600, h: 860 }))
+    marks.set([test_mark(rng(48), Words)])
+    t.run_shown(450.0)
+    if action == "text bar" {
+      cap_text.set(Some(new_pin(tiny_png(), 1600, 860, start_ocr=true)))
+      t.run_shown(450.0)
+    }
+    if action == "keyboard" {
+      t.key(ui::key_escape)
+      assert_true(capturing.untracked() && overlay_confirm_discard.untracked() == "esc")
+      t.key(ui::key_escape)
+    } else {
+      let (x, y, w, h) = t.get(view::Role::Button, label=tr("关闭")).rect
+      t.tap(x + w / 2.0, y + h / 2.0)
+    }
+    assert_true(!capturing.untracked())
+    overlay_tester_done(t)
+  }
 }
 
 test "capture OCR: Save exports the displayed translation" {

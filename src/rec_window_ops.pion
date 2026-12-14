@@ -244,7 +244,7 @@ fn rec_active(wid : Int, on : Bool, other : Int) -> Unit {
   }
 }
 
-let rec_card_halo : (Double, Double, Double, Double) = ps_panel_halo
+let rec_card_halo : (Double, Double, Double, Double) = ui::shadow_halo(11.0, 4.0)
 
 let rec_tip_halo : (Double, Double, Double, Double) = ui::shadow_halo(8.0, 2.0)
 
@@ -1166,6 +1166,7 @@ fn rec_window(root : view::View) -> Unit {
       let _ = content.box(fn(shell) {
         rec_ui.shell = Some(shell)
         let is_exp = fn() { rec.phase.get().has_master() }
+        let exp_p = motion::eased_on(shell, is_exp, motion_tween(185.0))
         let rec_moves_ref : signals::Ref[Option[motion::Moves]] = signals::ref_new(None)
         let rec_parts : Array[view::View] = []
         let track_part = fn(v : view::View) {
@@ -1189,10 +1190,10 @@ fn rec_window(root : view::View) -> Unit {
             None
           }
         }))
-        .radius(view::Live::Is(ps_panel_r))
-        .ground(view::Live::Is(ps_panel_bg))
-        .edge(view::Live::Is((1.0, ps_panel_edge)))
-        .shadow(view::Live::Is(ps_panel_shadow))
+        .radius(view::Live::By(fn() { if rec_compact_shown() { 14.0 } else if is_exp() { 18.0 } else { bar_corner } }))
+        .ground(view::Live::By(fn() { mix_rgba(0x18191DF7L, 0x141519F8L, exp_p.shown(shell)) }))
+        .edge(view::Live::By(fn() { (1.0, mix_rgba(0xFFFFFF2EL, 0xFFFFFF28L, exp_p.shown(shell))) }))
+        .shadow(view::Live::By(fn() { if is_exp() { (11.0, 4.0, 0x0000007AL) } else { (9.0, 3.0, 0x00000058L) } }))
         .presses(view::Live::Is(true))
         .on_press(fn() {
           if rec_ui.fps_open.untracked() {

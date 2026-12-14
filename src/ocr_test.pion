@@ -666,6 +666,24 @@ test "pin: Esc clears selection then exits OCR on a pin" {
   assert_true(!p.ocr_on.untracked())
 }
 
+test "pin: Escape closes a pin created from capture OCR" {
+  let p = new_pin(tiny_png(), 400, 200, start_ocr=true)
+  let what = "pin:ocr-from-capture"
+  pins[what] = p
+  p.shelve.v = false
+  p.ocr.set(PinOcr::Ready([], "text"))
+  pin_start_ocr(p)
+  let t = ui::Tester::tree(pin_window(987005, what), w=400.0, h=200.0)
+  t.frame()
+  t.key(ui::key_escape)
+  assert_true(p.ocr_on.untracked())
+  assert_eq(t.window_ids_closed().length(), 1)
+  assert_eq(t.window_ids_closed()[0], 987005)
+  t.dispose()
+  pins.remove(what)
+  pin_roots.remove(987005)
+}
+
 test "pin: Ctrl wheel lands on every opacity preset in both directions" {
   let p = new_pin(tiny_png(), 400, 200)
   let what = "pin:alpha"

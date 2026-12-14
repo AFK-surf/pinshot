@@ -2115,7 +2115,8 @@ uint8_t *ps_window_label(int32_t x, int32_t y) {
   LabelFind f = {{x, y}, GetCurrentProcessId(), NULL};
   EnumWindows(label_each, (LPARAM)&f);
   if (!f.found) return ps_buf_empty();
-  wchar_t exe[MAX_PATH] = {0};
+  wchar_t title[256] = {0}, exe[MAX_PATH] = {0};
+  GetWindowTextW(f.found, title, 255);
   DWORD pid = 0;
   GetWindowThreadProcessId(f.found, &pid);
   HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
@@ -2126,7 +2127,12 @@ uint8_t *ps_window_label(int32_t x, int32_t y) {
   }
   const wchar_t *base = wcsrchr(exe, L'\\');
   base = base ? base + 1 : exe;
-  return ps_utf8_bytes(base);
+  wchar_t both[400];
+  _snwprintf(both, 399, L"%ls\t%ls", base, title);
+  both[399] = 0;
+  for (wchar_t *c = both; *c; c++)
+    if (*c == L'\n' || *c == L'\r') *c = L' ';
+  return ps_utf8_bytes(both);
 }
 
 uint8_t *ps_window_rect(int32_t wid) {

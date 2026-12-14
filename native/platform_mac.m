@@ -681,7 +681,9 @@ uint8_t *ps_window_label(int32_t x, int32_t y) {
       NSNumber *num = w[(id)kCGWindowNumber];
       if (!num || !ps_is_own_selectable_window_number(num.integerValue)) continue;
     }
-    out = w[(id)kCGWindowOwnerName];
+    NSString *owner = w[(id)kCGWindowOwnerName] ?: @"";
+    NSString *name = w[(id)kCGWindowName] ?: @"";
+    out = [NSString stringWithFormat:@"%@\t%@", owner, name];
     break;
   }
   if (list) CFRelease(list);
