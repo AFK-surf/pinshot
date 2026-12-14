@@ -1,4 +1,4 @@
-test "translation requests and answers" {
+test "translation requests and language selection" {
   assert_eq(url_encode("a b&中"), "a%20b%26%E4%B8%AD")
   assert_eq(url_host("https://API.openai.com/v1"), "api.openai.com")
   assert_eq(url_host("https://evil.test/api.openai.com"), "evil.test")
@@ -18,28 +18,93 @@ test "translation requests and answers" {
   assert_true(l.body.contains("exactly 2 lines"))
   assert_true(l.body.contains("1. Hi\\n2. there"))
   assert_true(l.headers.contains("Bearer sk-x"))
-  match parse_google("[[[\"你好\",\"Hello\",null],[\"世界\",\" world\",null]],null,\"en\"]") {
-    TrDone(t) => assert_eq(t, "你好世界")
-    TrFailed(_) => assert_true(false)
-  }
-  match tr_read_answer("openai", 200, "", "{\"choices\":[{\"message\":{\"content\":\" 好 \"}}]}") {
-    TrDone(t) => assert_eq(t, "好")
-    TrFailed(_) => assert_true(false)
-  }
-  assert_true(tr_read_answer("openai", 401, "", "") is TrFailed(_))
   let rr = responses_request("https://api.openai.com/v1", "gpt-6-luna", "sk-y", "Hi", "zh-CN", source="Chrome\tNews")
   assert_eq(rr.url, "https://api.openai.com/v1/responses")
   assert_true(rr.body.contains("\"effort\":\"none\"") && rr.body.contains("\"store\":false") && rr.body.contains("Chrome"))
-  match tr_read_answer("openai", 200, "", "{\"output\":[{\"type\":\"reasoning\"},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"1. 你好\"}]}]}") {
-    TrDone(t) => assert_eq(t, "1. 你好")
-    TrFailed(_) => assert_true(false)
+}
+
+test "translate: numbered replies fill their own slots and unnumbered replies keep line order" {
+  let reply = " 3、丙 \r\n0. zero\n2：乙\n2) 二\n6. extra\n5．五\n1: 一"
+  assert_eq(tr_answer_parts(true, reply, 5).join("|"), "一|二|丙||五")
+  assert_true(tr_numbered_answer("1 no separator\n-1. bad\n0000001. too long\n3. extra", 2).is_none())
+  assert_eq(tr_answer_parts(true, "一\n\n 二 \n三\n四", 3).join("|"), "一|二|三 四")
+  assert_eq(tr_answer_parts(true, "一", 3).join("|"), "一||")
+  assert_eq(tr_answer_parts(false, "2. 二\n1. 一", 2).join("|"), "2. 二|1. 一")
+}
+
+test "translate: only translated segments and output messages contribute text" {
+  let check = fn(provider : String, body : String, want : String) {
+    match tr_read_answer(provider, 200, "", body) {
+      TrDone(t) => assert_eq(t, want)
+      TrFailed(why) => panic(why)
+    }
   }
-  assert_true(tr_read_answer("google", 0, "timeout", "") is TrFailed(_))
-  match tr_numbered_answer("2. 二\n1. 一\n4. 多余", 3) {
-    Some(v) => assert_true(v[0] == "一" && v[1] == "二" && v[2] == "")
-    None => assert_true(false)
+  check("google", "[[[\"你好\",\"Hello\"],null,[],[42],[\"世界\",\" world\"]],null,\"en\"]", "你好世界")
+  check("openai", "{\"choices\":[{\"message\":{\"content\":\" 好 \"}},{\"message\":{\"content\":\"other\"}}]}", "好")
+  check("deepseek", "{\"choices\":[{\"message\":{\"reasoning_content\":\"skip\",\"content\":\" 译文 \"}}]}", "译文")
+  let response = "{\"output\":[{\"type\":\"reasoning\",\"content\":[{\"type\":\"output_text\",\"text\":\"skip\"}]}," +
+    "{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\" 1. 你\"},{\"type\":\"refusal\",\"text\":\"skip\"}," +
+    "{\"type\":\"output_text\",\"text\":\"好\"}]},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"！ \"}]}]}"
+  check("openai", response, "1. 你好！")
+}
+
+test "translate: malformed or empty responses fail even with HTTP 200" {
+  for body in ["bad", "[]", "[null]", "[[[\"   \"]]]"] {
+    assert_true(tr_read_answer("google", 200, "", body) is TrFailed(_))
   }
-  assert_true(tr_numbered_answer("没有编号", 2) is None)
+  for body in ["bad", "[]", "{}", "{\"output\":[]}", "{\"choices\":[{\"message\":{\"reasoning_content\":\"x\"}}]}",
+               "{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\" \"}]}]}"] {
+    assert_true(tr_read_answer("openai", 200, "", body) is TrFailed(_))
+  }
+}
+
+test "translate: distinguish transport failures, rejected credentials, quota and server errors" {
+  let error = fn(provider : String, status : Int, err : String) {
+    match tr_read_answer(provider, status, err, "") {
+      TrFailed(why) => why
+      TrDone(_) => panic("unexpected translation")
+    }
+  }
+  assert_eq(error("openai", 0, "timeout"), trn("连接 {} 超时：检查网络或代理。", "OpenAI"))
+  assert_eq(error("deepseek", 0, "dns"), trn("找不到 {} 的服务器：检查网络。", "DeepSeek"))
+  assert_eq(error("openai", 0, "url"), tr("接口地址要以 https:// 开头。"))
+  for status in [401, 403] {
+    let why = error("deepseek", status, "")
+    assert_true(why.contains(status.to_string()) && why.contains("API Key"))
+  }
+  assert_eq(error("deepseek", 402, ""), trn("{} 账户余额不足（402）。", "DeepSeek"))
+  assert_eq(error("google", 429, ""), tr("Google 的免费网页接口暂时把你限流了（429）。过一会儿再试，或在翻译设置里换成大模型。"))
+  for status in [400, 404, 429, 503] {
+    let why = error("openai", status, "")
+    assert_true(why.contains("OpenAI") && why.contains(status.to_string()))
+  }
+}
+
+test "translate: count Unicode characters at the chunk limit and stop on a failed piece" {
+  let sb = StringBuilder::new()
+  for _ in 0..<3997 { sb.write_string("中") }
+  let long = sb.to_string()
+  let lines = [long, "a", "b", long + "abcd", "c"]
+  let cuts = tr_pieces(lines, tr_chunk_most)
+  assert_eq(cuts.length(), 4)
+  assert_true(cuts[0] == (0, 2) && cuts[1] == (2, 3))
+  assert_true(cuts[2] == (3, 4) && cuts[3] == (4, 5))
+  let asked : Array[String] = []
+  let errors : Array[String] = []
+  tr_pieces_asked(lines, true, fn() { true }, fn(res) {
+    match res {
+      Ok(_) => panic("partial translation reported as complete")
+      Err(why) => errors.push(why)
+    }
+  }, fn(text, answer) {
+    asked.push(text)
+    if asked.length() == 1 { answer(TrDone("2. A\n1. first")) } else { answer(TrFailed("quota")) }
+  })
+  assert_eq(asked.length(), 2)
+  assert_eq(asked[0], long + "\na")
+  assert_eq(asked[1], "b")
+  assert_eq(errors.length(), 1)
+  assert_eq(errors[0], "quota")
 }
 
 test "translation blocks from OCR lines" {
@@ -56,12 +121,6 @@ test "translation blocks from OCR lines" {
   assert_eq(tr_blocks(ocr_parse_boxes(tall), 400.0, 1600.0).length(), 1)
   assert_eq(tr_join("inter-", "national"), "international")
   assert_eq(tr_join("你好", "世界"), "你好世界")
-  let parts = tr_split_answer("一\n\n二\n三\n四", 3)
-  assert_eq(parts.length(), 3)
-  assert_eq(parts[2], "三 四")
-  let fewer = tr_split_answer("一", 2)
-  assert_eq(fewer.length(), 2)
-  assert_eq(fewer[1], "")
   let spec = tr_spec([{ x: 0.1, y: 0.2, w: 0.3, h: 0.1, lh: 0.04, angle: 0.0, src: "a\tb", text: "甲\n乙" }])
   assert_true(spec.contains("\t1\t甲 乙\n"))
   let back = tr_parse_words("0\t2\t1\t0.1\t0.2\t0.05\t0.03\tword\nbad row\n")

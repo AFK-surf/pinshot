@@ -1,5 +1,5 @@
 param([string]$Version = "", [switch]$NoMac)
-# Puts a release's downloads in the R2 bucket `pinshot` (Cloudflare account hisenxpress@gmail.com, wrangler logged in)
+# Puts a release's downloads in the R2 bucket `pinshot`
 # and the download page (site/) on Cloudflare Pages: https://pin-shot.pages.dev. PinShot on Windows is a single
 # self-installing executable (out/Release/pinshot.exe); it is uploaded as pinshot.exe (and mirrored as PinShot-Setup*.exe
 # with matching setup_sha256 so existing <= 1.0.24 Inno Setup installs upgrade seamlessly via /UPDATE into the

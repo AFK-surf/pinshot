@@ -43,25 +43,19 @@ test "update: only a plain version names the file and folder fetched" {
 }
 
 test "update: a file is fetched only against a whole lower-case SHA-256" {
-  let hex = "0123456789abcdef"
-  let r = rng(83)
-  for _ in 0..<2000 {
-    let n = if r.chance(2) { 64 } else { r.pick([0, 1, 63, 65, 128]) }
-    let sb = StringBuilder::new()
-    for _ in 0..<n {
-      sb.write_char(int_to_char(hex.code_unit_at(r.int(0, 15))))
+  let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  assert_true(plain_sha(hash))
+  for bad in ["", "0", str_slice_bytes(hash, 0, 63), hash + "0", hash + hash] {
+    assert_false(plain_sha(bad))
+  }
+  for i in 0..<64 {
+    let left = str_slice_bytes(hash, 0, i)
+    let right = str_slice_bytes(hash, i + 1, 64)
+    for c in ["0", "9", "a", "f"] {
+      assert_true(plain_sha(left + c + right))
     }
-    let h = sb.to_string()
-    if plain_sha(h) != (n == 64) {
-      panic("'\{h}' (\{n} long) judged \{plain_sha(h)}")
-    }
-    if n == 64 {
-      let at = r.int(0, 63)
-      let cs = str_chars(h)
-      let bad = chars_to_string(cs, 0, at) + ["G", "z", "A", "F", " ", "-", "é"][r.int(0, 6)] + chars_to_string(cs, at + 1, 64)
-      if plain_sha(bad) {
-        panic("'\{bad}' taken as a SHA-256")
-      }
+    for c in ["/", ":", "A", "F", "g", " ", "\n", "\t", "é"] {
+      assert_false(plain_sha(left + c + right))
     }
   }
 }

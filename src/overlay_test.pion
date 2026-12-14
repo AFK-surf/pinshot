@@ -1,0 +1,76 @@
+fn mark_tester() -> ui::Tester {
+  let t = overlay_tester()
+  sel.set(Some(Rect::{ x: 200, y: 200, w: 1200, h: 800 }))
+  tool.set(Box)
+  last_click.v = (0.0, 0.0, 0.0)
+  t.run_shown(250.0)
+  t
+}
+
+test "overlay: reselect and move an earlier mark, restyle it and replay the edits in order" {
+  let (color, size) = (color_now.get(), size_now.get())
+  let t = mark_tester()
+  color_now.set(colors[0])
+  size_now.set(1)
+  t.drag(150.0, 150.0, 300.0, 270.0)
+  assert_eq(marks.get().length(), 1)
+  let box = marks.get()[0]
+  assert_true(box.tool == Box && box.pts[0] == (300.0, 300.0) && box.pts[1] == (600.0, 540.0))
+  color_now.set(colors[1])
+  size_now.set(2)
+  t.drag(410.0, 200.0, 500.0, 300.0)
+  assert_eq(marks.get().length(), 2)
+  let other = marks.get()[1]
+  assert_true(selected.get() == Some(other.id))
+  t.tap(180.0, 150.0)
+  assert_true(selected.get() == Some(box.id))
+  assert_true(color_now.get() == box.color && size_now.get() == box.size)
+  assert_eq(done_before.v.length(), 2)
+  t.drag(180.0, 150.0, 210.0, 180.0)
+  let moved = marks.get()[0]
+  assert_true(moved.pts[0] == (360.0, 360.0) && moved.pts[1] == (660.0, 600.0))
+  assert_true(same_mark(marks.get()[1], other))
+  restyle_selected(c=colors[3], s=2)
+  let styled = marks.get()[0]
+  assert_true(styled.color == colors[3] && styled.size == 2 && selected.get() == Some(styled.id))
+  restyle_selected(c=colors[3], s=2)
+  assert_eq(done_before.v.length(), 4)
+  assert_true(undo() && same_mark(marks.get()[0], moved))
+  assert_true(selected.get().is_none())
+  assert_true(undo() && same_mark(marks.get()[0], box))
+  assert_true(redo() && same_mark(marks.get()[0], moved))
+  assert_true(redo() && same_mark(marks.get()[0], styled))
+  assert_false(redo())
+  assert_true(undo())
+  t.drag(400.0, 350.0, 520.0, 450.0)
+  assert_false(redo())
+  assert_eq(marks.get().length(), 3)
+  color_now.set(color)
+  size_now.set(size)
+  overlay_tester_done(t)
+}
+
+test "overlay: ignore tiny marks, clip at the selection and cancel a handle drag without history" {
+  let t = mark_tester()
+  assert_false(undo())
+  restyle_selected(s=2)
+  t.tap(170.0, 180.0)
+  assert_true(draft.get().is_none() && marks.get().length() == 0)
+  assert_false(undo())
+  t.drag(200.0, 200.0, 800.0, 600.0)
+  assert_eq(marks.get().length(), 1)
+  let box = marks.get()[0]
+  assert_true(box.pts[1] == (1400.0, 1000.0))
+  press_down(400.0, 400.0)
+  assert_true(draft.get().is_some() && marks.get().length() == 0)
+  down_at.v = (400.0, 400.0, true)
+  press_moved(450.0, 460.0)
+  guard draft.get() is Some(m) else { panic("lost draft") }
+  assert_true(m.pts[0] == (450.0, 460.0) && m.pts[1] == box.pts[1])
+  drop_held()
+  assert_true(draft.get().is_none() && same_mark(marks.get()[0], box))
+  assert_true(undo() && marks.get().length() == 0)
+  assert_false(undo())
+  assert_true(redo() && same_mark(marks.get()[0], box))
+  overlay_tester_done(t)
+}

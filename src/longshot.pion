@@ -102,6 +102,10 @@ fn long_chrome_h() -> Double {
   long_pad + long_head_h + 8.0 + long_status_h + 10.0 + 10.0 + long_ctrl_h + 10.0 + bar_button + long_pad
 }
 
+fn long_box_height(mh : Double) -> Double {
+  clamp(mh - 56.0 - long_halo_t - long_halo_b - long_chrome_h(), 220.0, 560.0)
+}
+
 fn long_panel_h() -> Double {
   long_chrome_h() + long_box_h.v
 }
@@ -185,7 +189,7 @@ fn long_out() -> Unit {
   long_preview_due.v = false
   long_preview_dirty.v = false
   let mh = work.h.to_double() / k
-  long_box_h.v = clamp(mh - 56.0 - long_halo_t - long_halo_b - long_chrome_h(), 220.0, 560.0)
+  long_box_h.v = long_box_height(mh)
   ps_next_win_clear_active()
   let wid = ui::window_open_here("long")
   if wid <= 0 {

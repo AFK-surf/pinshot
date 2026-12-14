@@ -13,6 +13,9 @@ on:
       - 'pion.toml'
       - 'scripts/build.ps1'
       - 'scripts/check-no-moonbit-bridge.sh'
+      - 'scripts/check-ui-contracts.py'
+      - 'scripts/check-release.py'
+      - 'packaging/pack-msix.ps1'
       - '.github/workflows/windows.yml'
   # (and once merged: a pull request reads only its own caches and master's, so master keeps the toolchain and the
   # pionc cache warm for the next pull request and tag)
@@ -25,6 +28,9 @@ on:
       - 'pion.toml'
       - 'scripts/build.ps1'
       - 'scripts/check-no-moonbit-bridge.sh'
+      - 'scripts/check-ui-contracts.py'
+      - 'scripts/check-release.py'
+      - 'packaging/pack-msix.ps1'
       - '.github/workflows/windows.yml'
 permissions:
   contents: read
@@ -52,6 +58,12 @@ jobs:
         with:
           path: pinshot
           persist-credentials: false
+
+      - name: Check UI and release metadata
+        shell: bash
+        run: |
+          python pinshot/scripts/check-ui-contracts.py
+          python pinshot/scripts/check-release.py
 
       # (the three pins are macos.yml's: one compiler and one Invar for both platforms)
       - name: Checkout invar
