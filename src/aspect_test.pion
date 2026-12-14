@@ -108,13 +108,12 @@ test "prop: aspect_fit_rect even recording mode keeps even >= 64px in monitor bo
 }
 
 test "aspect: rec_size_window animates expand/collapse smoothly and passes shadow_clip" {
-  rec_wid.v = 0
-  rec_size_wid.v = 0
-  rec_phase.set(0)
+  rec_ui.wid = 0
+  rec_ui.size_wid = 0
+  rec.phase.set(RecPhase::Ready)
   aspect_idx.set(0)
-  rec_aspect_open.set(false)
-  rec_part.v = Rect::{ x: 200, y: 200, w: 1280, h: 720 }
-  rec_part_sig.set(rec_part.v)
+  rec_ui.aspect_open.set(false)
+  rec.part.set(Rect::{ x: 200, y: 200, w: 1280, h: 720 })
   let h = 24.0 + rec_size_pad_t + rec_size_pad_b
   let t = ui::Tester::tree(rec_size_window, w=480.0, h=h)
   let w = rec_size_max_width() + rec_size_pad_l + rec_size_pad_r
@@ -129,8 +128,8 @@ test "aspect: rec_size_window animates expand/collapse smoothly and passes shado
     None => panic("rec_size_window missing aspect button")
   }
   t.frame(ms=16.0)
-  if !rec_aspect_open.untracked() {
-    panic("tapping aspect button in rec_size_window did not open rec_aspect_open")
+  if !rec_ui.aspect_open.untracked() {
+    panic("tapping aspect button in rec_size_window did not open rec_ui.aspect_open")
   }
   t.frame(ms=60.0)
   t.assert_shadow_clip(sigma=3.0, label="rec_size_window-mid-expand")
@@ -139,7 +138,7 @@ test "aspect: rec_size_window animates expand/collapse smoothly and passes shado
   if t.query(view::Role::Radio, label="16:9").is_none() {
     panic("16:9 radio chip missing after expand animation")
   }
-  rec_aspect_open.set(false)
+  rec_ui.aspect_open.set(false)
   t.frame(ms=60.0)
   t.frame(ms=200.0)
   if t.query(view::Role::Combobox, label=tr("画面比例")).is_none() {
@@ -148,21 +147,21 @@ test "aspect: rec_size_window animates expand/collapse smoothly and passes shado
   t.dispose()
 }
 
-test "aspect: rec_active closes rec_aspect_open when focus leaves recording windows" {
-  let saved = (rec_wid.v, rec_size_wid.v, rec_aspect_open.untracked())
-  rec_wid.v = 11
-  rec_size_wid.v = 12
-  rec_aspect_open.set(true)
+test "aspect: rec_active closes rec_ui.aspect_open when focus leaves recording windows" {
+  let saved = (rec_ui.wid, rec_ui.size_wid, rec_ui.aspect_open.untracked())
+  rec_ui.wid = 11
+  rec_ui.size_wid = 12
+  rec_ui.aspect_open.set(true)
   rec_active(12, false, 11)
-  assert_true(rec_aspect_open.untracked())
+  assert_true(rec_ui.aspect_open.untracked())
   rec_active(12, false, 99)
-  assert_false(rec_aspect_open.untracked())
-  rec_aspect_open.set(true)
+  assert_false(rec_ui.aspect_open.untracked())
+  rec_ui.aspect_open.set(true)
   rec_active(11, false, 12)
-  assert_true(rec_aspect_open.untracked())
+  assert_true(rec_ui.aspect_open.untracked())
   rec_active(11, false, 99)
-  assert_false(rec_aspect_open.untracked())
-  rec_wid.v = saved.0
-  rec_size_wid.v = saved.1
-  rec_aspect_open.set(saved.2)
+  assert_false(rec_ui.aspect_open.untracked())
+  rec_ui.wid = saved.0
+  rec_ui.size_wid = saved.1
+  rec_ui.aspect_open.set(saved.2)
 }

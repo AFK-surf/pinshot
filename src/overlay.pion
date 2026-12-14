@@ -210,22 +210,22 @@ fn chrome_picture(c : view::View) -> Option[pixels::Vector] {
             let py_t = fy0 - pthk / 2.0
             let py_b = fy1 - pthk / 2.0
             pills_case = pills_case +
-              round_rect_path(px - pcase, py_t - pcase, plen + pcase * 2.0, pthk + pcase * 2.0, (pthk + pcase * 2.0) / 2.0) +
-              round_rect_path(px - pcase, py_b - pcase, plen + pcase * 2.0, pthk + pcase * 2.0, (pthk + pcase * 2.0) / 2.0)
+              rounded_rect_path(px - pcase, py_t - pcase, plen + pcase * 2.0, pthk + pcase * 2.0, (pthk + pcase * 2.0) / 2.0) +
+              rounded_rect_path(px - pcase, py_b - pcase, plen + pcase * 2.0, pthk + pcase * 2.0, (pthk + pcase * 2.0) / 2.0)
             pills = pills +
-              round_rect_path(px, py_t, plen, pthk, pthk / 2.0) +
-              round_rect_path(px, py_b, plen, pthk, pthk / 2.0)
+              rounded_rect_path(px, py_t, plen, pthk, pthk / 2.0) +
+              rounded_rect_path(px, py_b, plen, pthk, pthk / 2.0)
           }
           if fh >= min_side {
             let py = my - plen / 2.0
             let px_l = fx0 - pthk / 2.0
             let px_r = fx1 - pthk / 2.0
             pills_case = pills_case +
-              round_rect_path(px_l - pcase, py - pcase, pthk + pcase * 2.0, plen + pcase * 2.0, (pthk + pcase * 2.0) / 2.0) +
-              round_rect_path(px_r - pcase, py - pcase, pthk + pcase * 2.0, plen + pcase * 2.0, (pthk + pcase * 2.0) / 2.0)
+              rounded_rect_path(px_l - pcase, py - pcase, pthk + pcase * 2.0, plen + pcase * 2.0, (pthk + pcase * 2.0) / 2.0) +
+              rounded_rect_path(px_r - pcase, py - pcase, pthk + pcase * 2.0, plen + pcase * 2.0, (pthk + pcase * 2.0) / 2.0)
             pills = pills +
-              round_rect_path(px_l, py, pthk, plen, pthk / 2.0) +
-              round_rect_path(px_r, py, pthk, plen, pthk / 2.0)
+              rounded_rect_path(px_l, py, pthk, plen, pthk / 2.0) +
+              rounded_rect_path(px_r, py, pthk, plen, pthk / 2.0)
           }
           if pills != "" {
             layers.push(fill_layer(pills_case, 0x00000080L))
@@ -254,7 +254,7 @@ fn overlay_first_frame() -> Unit {
     open_settings()
   } else if started_with_welcome.v {
     open_welcome()
-  } else if hostapi::platform() != 0 && !capturing.untracked() && settings.untracked().capture_keep {
+  } else if !is_mac() && !capturing.untracked() && settings.untracked().capture_keep {
     warming.v = true
     log("warm-up: asked")
     ps_capture_ask()
@@ -337,7 +337,7 @@ fn overlay_window(root : view::View) -> Unit {
     key != "" && root.image_ready(key, dmax(mon.v.w.to_double(), mon.v.h.to_double()))
   }, fn(ready) {
     if ready && capturing.untracked() && !overlay_seen.untracked() {
-      if hostapi::platform() != 0 {
+      if !is_mac() {
         if warming.v {
           overlay_seen.set(true)
           let _ = root.at_moment(root.cause_at() + 60.0, fn() { if warming.v { close_capture() } }, later=true)
@@ -410,8 +410,7 @@ fn overlay_window(root : view::View) -> Unit {
     cap_text_layer(stage)
     let _ = stage.box(fn(c) { let _ = c.over(view::Live::Is(true)).presses(view::Live::Is(false)).picture(view::Live::By(fn() { chrome_picture(c) })) })
     size_label(stage)
-    capture_translate_hint(stage)
-    capture_record_hint(stage)
+    capture_hint(stage)
     toolbar(stage)
     magnifier(stage)
   })
@@ -1444,4 +1443,40 @@ fn picked_picture() -> Option[pixels::Vector] {
     layers.push(fill_layer(circle_path(x, y, 3.5 * k), 0xFFFFFFFFL))
   }
   Some(pixels::Vector::{ w: mon.v.w.to_double(), h: mon.v.h.to_double(), layers })
+}
+
+fn capture_hint(stage : view::View) -> Unit {
+  let _ = stage.box(fn(o) {
+    let _ = o
+    .over(view::Live::Is(true))
+    .presses(view::Live::Is(false))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .padding(view::Live::Is((0.0, 28.0, 0.0, 0.0)))
+    .laid_nowhere(view::Live::By(fn() { sel.get().is_some() || (!capture_translating.get() && !capture_recording.get()) }))
+    let _ = o.box(fn(pill) {
+      enter_reveal(pill)
+      let _ = pill
+      .height(view::Live::Is(Some(34.0)))
+      .padding(view::Live::Is((14.0, 0.0, 14.0, 0.0)))
+      .gap(view::Live::Is(8.0))
+      .row(view::Live::Is(true))
+      .radius(view::Live::Is(ps_panel_r))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .ground(view::Live::Is(ps_badge_bg))
+      .edge(view::Live::Is((1.0, ps_badge_edge)))
+      .shadow(view::Live::Is(ps_badge_shadow))
+      let _ = pill.box(fn(g) {
+        let _ = g
+        .width(view::Live::Is(Some(18.0)))
+        .height(view::Live::Is(Some(18.0)))
+        .picture(view::Live::By(fn() { Some(if capture_recording.get() { glyph("record") } else { tr_glyph() }) }))
+        .tint(view::Live::By(fn() { if capture_recording.get() { ps_danger } else { ps_highlight } }))
+      })
+      let _ = pill.box(fn(t) {
+        let _ = t
+        .words(view::Live::By(fn() { tr(if capture_recording.get() { "选择要录屏的区域" } else { "选择要翻译的区域" }) }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 17.0, wrap: false })
+        .ink(view::Live::Is(0xEDEEF0FFL))
+      })
+    })
+  })
 }

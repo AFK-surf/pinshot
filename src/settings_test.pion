@@ -168,7 +168,7 @@ test "settings: keys page includes recording shortcut in Chinese and English" {
   let saved = settings.untracked()
   settings.set(Settings::{ ..default_settings(), record_key: Hotkey::{ mods: 3, vk: 0x52 } })
   settings_tab.set(1)
-  let want = if on_mac() { "⌃⌥R" } else { "Ctrl+Alt+R" }
+  let want = if is_mac() { "⌃⌥R" } else { "Ctrl+Alt+R" }
   for platform in [0, 3] {
     for en in [false, true] {
       english.set(en)
@@ -216,4 +216,19 @@ test "welcome: a focused button owns Enter while Escape still closes" {
   assert_eq(keys.length(), 1)
   assert_eq(keys[0][0].code, ui::key_escape)
   t.dispose()
+}
+
+test "settings: load and preserve existing recording keys" {
+  let before = settings_text(default_settings())
+  rec_settings_from(json_of(
+    #|{"rec_fps":90,"rec_cursor":false,"rec_audio":true,"rec_input":true,"rec_exp_fmt":1,"rec_exp_qual":3,"rec_exp_scale":75,"rec_exp_gif_scale":720,"rec_exp_gif_fps":20}
+  ))
+  assert_eq((rec.fps.get(), rec.cursor.get(), rec.audio.get(), rec.input.get()), (90, false, true, true))
+  assert_eq((output.fmt.get(), output.qual.get(), output.scale.get(), output.gif_scale.get(), output.gif_fps.get()), (1, 3, 75, 720, 20))
+  let saved = settings_text(default_settings())
+  rec_settings_from(json_of(before))
+  rec_settings_from(json_of(saved))
+  assert_eq(rec.fps.get(), 90)
+  assert_eq(output.gif_fps.get(), 20)
+  rec_settings_from(json_of(before))
 }

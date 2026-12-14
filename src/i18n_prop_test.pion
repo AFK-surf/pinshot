@@ -24,7 +24,7 @@ test "prop: every English string has its Chinese key's placeholders and no Chine
       Some(v) => v
       None => ""
     }
-    if trim_ws(v) == "" {
+    if v.trim() == "" {
       fail("empty English for \{k}")
     }
     let a = placeholders(k)

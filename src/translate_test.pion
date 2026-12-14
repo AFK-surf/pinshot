@@ -1,0 +1,70 @@
+test "translation requests and answers" {
+  assert_eq(url_encode("a b&中"), "a%20b%26%E4%B8%AD")
+  assert_eq(url_host("https://API.openai.com/v1"), "api.openai.com")
+  assert_eq(url_host("https://evil.test/api.openai.com"), "evil.test")
+  assert_eq(url_host("https://u:p@api.openai.com.evil.test:8443/v1"), "api.openai.com.evil.test")
+  assert_eq(url_host("api.deepseek.com/v1"), "api.deepseek.com")
+  assert_eq(tr_target_for("Hello world"), "zh-CN")
+  assert_eq(tr_target_for("你好，世界"), "en")
+  assert_eq(tr_target_for("darksky 7:13 PM\n确实，感觉可以顺便把 bob 干掉"), "en")
+  assert_true(tr_same("7: 07 PM", "7:07 pm"))
+  assert_true(!tr_same("Settings", "设置"))
+  let g = google_request("Hi", "zh-CN")
+  assert_true(g.url.contains("tl=zh-CN"))
+  assert_eq(g.body, "q=Hi")
+  let l = llm_request("https://api.deepseek.com/v1/", "deepseek-flash", "sk-x", "Hi\nthere", "zh-CN")
+  assert_eq(l.url, "https://api.deepseek.com/v1/chat/completions")
+  assert_true(l.body.contains("\"thinking\":{\"type\":\"disabled\"}"))
+  assert_true(l.body.contains("exactly 2 lines"))
+  assert_true(l.body.contains("1. Hi\\n2. there"))
+  assert_true(l.headers.contains("Bearer sk-x"))
+  match parse_google("[[[\"你好\",\"Hello\",null],[\"世界\",\" world\",null]],null,\"en\"]") {
+    TrDone(t) => assert_eq(t, "你好世界")
+    TrFailed(_) => assert_true(false)
+  }
+  match tr_read_answer("openai", 200, "", "{\"choices\":[{\"message\":{\"content\":\" 好 \"}}]}") {
+    TrDone(t) => assert_eq(t, "好")
+    TrFailed(_) => assert_true(false)
+  }
+  assert_true(tr_read_answer("openai", 401, "", "") is TrFailed(_))
+  let rr = responses_request("https://api.openai.com/v1", "gpt-6-luna", "sk-y", "Hi", "zh-CN", source="Chrome\tNews")
+  assert_eq(rr.url, "https://api.openai.com/v1/responses")
+  assert_true(rr.body.contains("\"effort\":\"none\"") && rr.body.contains("\"store\":false") && rr.body.contains("Chrome"))
+  match tr_read_answer("openai", 200, "", "{\"output\":[{\"type\":\"reasoning\"},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"1. 你好\"}]}]}") {
+    TrDone(t) => assert_eq(t, "1. 你好")
+    TrFailed(_) => assert_true(false)
+  }
+  assert_true(tr_read_answer("google", 0, "timeout", "") is TrFailed(_))
+  match tr_numbered_answer("2. 二\n1. 一\n4. 多余", 3) {
+    Some(v) => assert_true(v[0] == "一" && v[1] == "二" && v[2] == "")
+    None => assert_true(false)
+  }
+  assert_true(tr_numbered_answer("没有编号", 2) is None)
+}
+
+test "translation blocks from OCR lines" {
+  let sample = "0\t0\t0.10\t0.10\t0.30\t0.05\tThe quick brown\n1\t0\t0.10\t0.16\t0.25\t0.05\tfox jumps.\n" +
+    "2\t0\t0.10\t0.40\t0.10\t0.09\tTitle\n3\t0\t0.60\t0.70\t0.05\t0.05\t你\n3\t0\t0.65\t0.70\t0.05\t0.05\t好\n"
+  let ws = ocr_parse_boxes(sample)
+  let bs = tr_blocks(ws, 400.0, 400.0)
+  assert_eq(bs.length(), 3)
+  assert_eq(bs[0].src, "The quick brown fox jumps.")
+  assert_eq(bs[1].src, "Title")
+  assert_eq(bs[2].src, "你好")
+  // (a tall picture: lines a little apart sideways, in pixels, still one paragraph)
+  let tall = "0\t0\t0.100\t0.100\t0.50\t0.0125\tone line of a\n1\t0\t0.115\t0.115\t0.50\t0.0125\tparagraph here\n"
+  assert_eq(tr_blocks(ocr_parse_boxes(tall), 400.0, 1600.0).length(), 1)
+  assert_eq(tr_join("inter-", "national"), "international")
+  assert_eq(tr_join("你好", "世界"), "你好世界")
+  let parts = tr_split_answer("一\n\n二\n三\n四", 3)
+  assert_eq(parts.length(), 3)
+  assert_eq(parts[2], "三 四")
+  let fewer = tr_split_answer("一", 2)
+  assert_eq(fewer.length(), 2)
+  assert_eq(fewer[1], "")
+  let spec = tr_spec([{ x: 0.1, y: 0.2, w: 0.3, h: 0.1, lh: 0.04, angle: 0.0, src: "a\tb", text: "甲\n乙" }])
+  assert_true(spec.contains("\t1\t甲 乙\n"))
+  let back = tr_parse_words("0\t2\t1\t0.1\t0.2\t0.05\t0.03\tword\nbad row\n")
+  assert_eq(back.length(), 1)
+  assert_true(back[0].para == 2 && back[0].space && back[0].text == "word")
+}

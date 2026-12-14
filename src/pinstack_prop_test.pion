@@ -128,7 +128,7 @@ fn mutate_text(r : Rng, s : String) -> String {
       _ => sb.write_byte(b[i])
     }
   }
-  text_of(sb.to_string().to_bytes())
+  sb.to_string()
 }
 
 test "prop: any stack.json, however damaged, reads as a stack in range" {

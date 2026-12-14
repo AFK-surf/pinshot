@@ -454,7 +454,7 @@ fn path_rects(d : String) -> Array[(Int, Int, Int, Int)] {
       continue
     }
     let a = piece.split("h")
-    if a.length() != 3 || !str_has_prefix(a[0], "M") {
+    if a.length() != 3 || !a[0].starts_with("M") {
       fail("not a rect path: \{piece}")
     }
     let xy = str_slice_bytes(a[0], 1, a[0].length()).split(" ")

@@ -1,0 +1,1238 @@
+let rec_size_halo : (Double, Double, Double, Double) = ui::shadow_halo(10.0, 3.0)
+
+let rec_size_pad_l : Double = rec_size_halo.0
+
+let rec_size_pad_t : Double = rec_size_halo.1
+
+let rec_size_pad_r : Double = rec_size_halo.2
+
+let rec_size_pad_b : Double = rec_size_halo.3
+
+fn rec_size_pill_width(p : Rect, open : Bool) -> Double {
+  let dim_w = ui::measure_text_width("\{p.w} × \{p.h}", 12.0, weight=500).ceil()
+  let ctrl_w = if open { aspect_expanded_width() } else { aspect_collapsed_width(aspect_idx.untracked()) }
+  dim_w + ctrl_w + 34.0
+}
+
+fn rec_size_max_width() -> Double {
+  let dim_w = ui::measure_text_width("9999 × 9999", 12.0, weight=500).ceil()
+  dim_w + aspect_expanded_width() + 40.0
+}
+
+fn rec_size_place() -> Unit {
+  if rec_ui.wid == 0 || rec.phase.untracked() != RecPhase::Ready {
+    return
+  }
+  let p = rec.part.untracked()
+  if p.w <= 0 || p.h <= 0 {
+    return
+  }
+  let m = rec.mon
+  let wk = rec.work
+  let k = if rec.scale > 0.0 { rec.scale } else { 1.0 }
+  let work_pt = (
+    (wk.x - m.x).to_double() / k,
+    (wk.y - m.y).to_double() / k,
+    (wk.right() - m.x).to_double() / k,
+    (wk.bottom() - m.y).to_double() / k,
+  )
+  let open = rec_ui.aspect_open.untracked()
+  let cur_w = rec_size_pill_width(p, open)
+  let max_w = dmax(cur_w + 6.0, rec_size_max_width())
+  let (bx, by) = size_badge_at(
+    (p.x - m.x).to_double() / k,
+    (p.y - m.y).to_double() / k,
+    work_pt,
+    width=cur_w + 8.0,
+  )
+  let pw = ((max_w + rec_size_pad_l + rec_size_pad_r) * k).ceil().to_int()
+  let ph = ((24.0 + rec_size_pad_t + rec_size_pad_b) * k).ceil().to_int()
+  let px = m.x + ((bx - rec_size_pad_l) * k).round().to_int()
+  let py = m.y + ((by - rec_size_pad_t) * k).round().to_int()
+  let mut opened = false
+  if rec_ui.size_wid == 0 {
+    ps_next_win_clear()
+    let wid = ui::window_open_here("rec_size")
+    if wid <= 0 {
+      return
+    }
+    rec_ui.size_wid = wid
+    opened = true
+    let _ = ps_own(wid, 2)
+    ps_rec_exclude(wid)
+    if ui::env("PINSHOT_TEST_CLOAKED") != "" {
+      ps_cloak(wid, 1)
+    }
+  }
+  let right_inset = ((dmax(0.0, max_w - cur_w) + rec_size_pad_r) * k).round().to_int()
+  ps_hit_inset(
+    rec_ui.size_wid,
+    (rec_size_pad_l * k).round().to_int(),
+    (rec_size_pad_t * k).round().to_int(),
+    right_inset,
+    (rec_size_pad_b * k).round().to_int(),
+  )
+  let next_box = (px, py, pw, ph)
+  if opened || next_box != rec_ui.size_placed {
+    rec_ui.size_placed = next_box
+    ps_place(rec_ui.size_wid, px, py, pw, ph, 1, 0)
+  }
+}
+
+fn rec_size_sync() -> Unit {
+  if rec_ui.wid != 0 && rec.phase.untracked() == RecPhase::Ready && !rec_ui.closing_overlay {
+    rec_size_place()
+  } else if rec_ui.size_wid != 0 {
+    rec_ui.size_placed = (0, 0, 0, 0)
+    ps_hide(rec_ui.size_wid)
+  }
+}
+
+fn rec_size_close_window() -> Unit {
+  rec_ui.size_placed = (0, 0, 0, 0)
+  if rec_ui.size_wid != 0 {
+    let swid = rec_ui.size_wid
+    rec_ui.size_wid = 0
+    close_window(swid)
+  }
+}
+
+fn rec_aspect_pick(idx : Int) -> Unit {
+  if idx < 0 || idx >= aspect_presets.length() || rec_ui.wid == 0 || rec.phase.untracked() != RecPhase::Ready {
+    return
+  }
+  let (rw, rh) = aspect_dims(idx)
+  ps_rec_set_aspect(rw, rh)
+  signals::start_batch()
+  aspect_idx.set(idx)
+  rec_ui.aspect_open.set(false)
+  if rec_ui.fps_open.untracked() {
+    rec_ui.fps_open.set(false)
+  }
+  if idx > 0 {
+    let m = rec.mon
+    let p = rec.part.untracked()
+    let rel = Rect::{ x: p.x - m.x, y: p.y - m.y, w: p.w, h: p.h }
+    let fit = aspect_fit_rect(rel, rw, rh, m.w, m.h, min_side=64, even=true)
+    ps_rec_set_rect(m.x + fit.x, m.y + fit.y, fit.w, fit.h)
+    let nums = numbers_of(ps_rec_rect())
+    let next = if nums.length() >= 4 {
+      Rect::{ x: nums[0].to_int(), y: nums[1].to_int(), w: nums[2].to_int(), h: nums[3].to_int() }
+    } else {
+      Rect::{ x: m.x + fit.x, y: m.y + fit.y, w: fit.w, h: fit.h }
+    }
+    rec.part.set(next)
+  }
+  signals::end_batch()
+  rec_bar_place()
+  rec_size_sync()
+}
+
+fn rec_fps_should_open_up() -> Bool {
+  if rec_ui.wid == 0 {
+    return false
+  }
+  let r = numbers_of(ps_window_rect(rec_ui.wid))
+  if r.length() < 4 || r[3] <= 0.0 {
+    return false
+  }
+  let m = rec.work
+  let k = rec.scale
+  let bar_bot = r[1] + r[3] - rec_pad_b * k
+  let room_below = m.bottom().to_double() - bar_bot
+  let room_above = r[1] + rec_pad_t * k - m.y.to_double()
+  let need = 136.0 * k
+  room_below < need && room_above >= need
+}
+
+let rec_fps_halo : (Double, Double, Double, Double) = ps_panel_halo
+
+let rec_fps_pad_x : Double = rec_fps_halo.0
+
+let rec_fps_pad_t : Double = rec_fps_halo.1
+
+let rec_fps_pad_b : Double = rec_fps_halo.3
+
+let rec_fps_card_w : Double = 98.0
+
+let rec_fps_card_h : Double = 126.0
+
+fn rec_fps_place() -> Unit {
+  if rec_ui.wid == 0 || rec.phase.untracked() != RecPhase::Ready {
+    return
+  }
+  let r = numbers_of(ps_window_rect(rec_ui.wid))
+  if r.length() < 4 || r[2] <= 0.0 || r[3] <= 0.0 {
+    return
+  }
+  let m = rec.work
+  let k = rec.scale
+  let upward = rec_ui.fps_up.untracked()
+  let pw = ((rec_fps_card_w + rec_fps_pad_x * 2.0) * k).ceil().to_int()
+  let ph = ((rec_fps_card_h + rec_fps_pad_t + rec_fps_pad_b) * k).ceil().to_int()
+  let rx = r[0].round().to_int()
+  let ry = r[1].round().to_int()
+  let rh = r[3].round().to_int()
+  let content_x = match rec_ui.content {
+    Some(c) => c.laid_window_now().0
+    None => 0.0
+  }
+  let card_x = rx + ((content_x + rec_pad_l + 62.0) * k).round().to_int()
+  let px = clampi(card_x - (rec_fps_pad_x * k).round().to_int(), m.x, m.right() - pw)
+  let py = if upward {
+    let bar_top = ry + (rec_pad_t * k).round().to_int()
+    let card_top = bar_top - ((6.0 + rec_fps_card_h) * k).round().to_int()
+    clampi(card_top - (rec_fps_pad_t * k).round().to_int(), m.y, m.bottom() - ph)
+  } else {
+    let bar_bot = ry + rh - (rec_pad_b * k).round().to_int()
+    let card_top = bar_bot + (6.0 * k).round().to_int()
+    clampi(card_top - (rec_fps_pad_t * k).round().to_int(), m.y, m.bottom() - ph)
+  }
+  if rec_ui.fps_wid == 0 {
+    ps_next_win_clear()
+    let wid = ui::window_open_here("rec_fps")
+    if wid <= 0 {
+      return
+    }
+    rec_ui.fps_wid = wid
+    let _ = ps_own(wid, 2)
+    ps_rec_exclude(wid)
+    if ui::env("PINSHOT_TEST_CLOAKED") != "" {
+      ps_cloak(wid, 1)
+    }
+  }
+  ps_hit_inset(
+    rec_ui.fps_wid,
+    (rec_fps_pad_x * k).round().to_int(),
+    (rec_fps_pad_t * k).round().to_int(),
+    (rec_fps_pad_x * k).round().to_int(),
+    (rec_fps_pad_b * k).round().to_int(),
+  )
+  ps_place(rec_ui.fps_wid, px, py, pw, ph, 1, 0)
+}
+
+fn rec_fps_sync() -> Unit {
+  if rec_ui.wid != 0 && rec.phase.untracked() == RecPhase::Ready && rec_ui.fps_open.untracked() {
+    if rec_ui.aspect_open.untracked() {
+      rec_ui.aspect_open.set(false)
+    }
+    rec_fps_place()
+  } else if rec_ui.fps_wid != 0 {
+    ps_hide(rec_ui.fps_wid)
+  }
+}
+
+fn rec_fps_close_window() -> Unit {
+  if rec_ui.fps_wid != 0 {
+    let fwid = rec_ui.fps_wid
+    rec_ui.fps_wid = 0
+    close_window(fwid)
+  }
+}
+
+fn rec_active(wid : Int, on : Bool, other : Int) -> Unit {
+  if on {
+    return
+  }
+  if rec_ui.fps_open.untracked() &&
+    ((wid == rec_ui.wid && other != rec_ui.fps_wid) || (wid == rec_ui.fps_wid && other != rec_ui.wid)) {
+    rec_ui.fps_open.set(false)
+  }
+  if rec_ui.aspect_open.untracked() &&
+    ((wid == rec_ui.size_wid && other != rec_ui.wid) || (wid == rec_ui.wid && other != rec_ui.size_wid)) {
+    rec_ui.aspect_open.set(false)
+  }
+}
+
+let rec_card_halo : (Double, Double, Double, Double) = ps_panel_halo
+
+let rec_tip_halo : (Double, Double, Double, Double) = ui::shadow_halo(8.0, 2.0)
+
+let rec_tip_slot_h : Double = 30.0
+
+let rec_pad_l : Double = dmax(rec_card_halo.0, rec_tip_halo.0)
+
+let rec_pad_t : Double = dmax(rec_card_halo.1, rec_tip_slot_h + rec_tip_halo.1)
+
+let rec_pad_r : Double = dmax(rec_card_halo.2, rec_tip_halo.2)
+
+let rec_pad_b : Double = dmax(rec_card_halo.3, rec_tip_slot_h + rec_tip_halo.3)
+
+let capture_recording : signals::Signal[Bool] = signals::signal(false)
+
+fn capture_to_record() -> Unit {
+  if !rec_here() || exporting.v != "" || long_wid.v != 0 {
+    return
+  }
+  if rec_ui.wid != 0 {
+    let ph = rec.phase.untracked()
+    if ph == RecPhase::Ready {
+      rec_start_now()
+    } else if ph == RecPhase::Recording || ph == RecPhase::Paused {
+      rec_finish_capture()
+    } else {
+      let _ = ui::window_front_here(rec_ui.wid)
+    }
+    return
+  }
+  if capturing.untracked() && !warming.v {
+    if capture_recording.untracked() {
+      close_capture()
+      return
+    }
+    let bar_was_on = signals::untracked(bar_shown)
+    overlay_disarm_discard()
+    aspect_open.set(false)
+    match sel.untracked() {
+      Some(r) if r.w >= 2 && r.h >= 2 => {
+        cap_text_drop()
+        capture_translating.set(false)
+        words_open.set(None)
+        if !bar_was_on {
+          capture_recording.set(true)
+        }
+        drop_held()
+        rec_out()
+        if rec_ui.wid == 0 {
+          capture_recording.set(false)
+        }
+      }
+      _ => {
+        signals::start_batch()
+        capture_translating.set(false)
+        capture_recording.set(true)
+        signals::end_batch()
+      }
+    }
+    return
+  }
+  ps_capture_mode(2)
+}
+
+fn capture_record_picked() -> Unit {
+  if !capture_recording.untracked() || rec_ui.wid != 0 {
+    return
+  }
+  if sel.untracked().is_none() {
+    return
+  }
+  // Keep the record flag set through handoff to suppress the annotation bar.
+  rec_out()
+  if rec_ui.wid == 0 {
+    capture_recording.set(false)
+  }
+}
+
+fn rec_out() -> Unit {
+  if !rec_here() || exporting.v != "" || long_wid.v != 0 || rec_ui.wid != 0 {
+    return
+  }
+  let r = match sel.untracked() {
+    Some(_v) => _v
+    None => { return }
+  }
+  let m = mon.v
+  let k = mon_scale.untracked()
+  let rx = m.x + r.x
+  let ry = m.y + r.y
+  let from_bar = toolbar_main_rect()
+  if ps_rec_prepare(rx, ry, r.w, r.h) == 0 {
+    close_capture()
+    toast(tr("选区太小，不能录屏"))
+    return
+  }
+  let (arw, arh) = aspect_dims(aspect_idx.untracked())
+  ps_rec_set_aspect(arw, arh)
+  let nums = numbers_of(ps_rec_rect())
+  let part : Rect = if nums.length() >= 4 {
+    Rect::{ x: nums[0].to_int(), y: nums[1].to_int(), w: nums[2].to_int(), h: nums[3].to_int() }
+  } else {
+    Rect::{ x: rx, y: ry, w: r.w, h: r.h }
+  }
+  rec.mon = m
+  let mw = mon_work.v
+  rec.work = if mw.w > 0 && mw.h > 0 {
+    Rect::{ x: m.x + mw.x, y: m.y + mw.y, w: mw.w, h: mw.h }
+  } else {
+    m
+  }
+  rec.scale = k
+  rec_ui.from_bar = from_bar
+  rec_ui.closing_overlay = true
+  rec_ui.placed_size = (0, 0)
+  signals::start_batch()
+  rec.part.set(part)
+  aspect_open.set(false)
+  rec_ui.aspect_open.set(false)
+  rec_ui.morph_in.set(from_bar.is_some())
+  rec.phase.set(RecPhase::Ready)
+  timeline.ms.set(0)
+  rec.master_bytes.set(0.0)
+  rec.master_audio.set(false)
+  output.bytes.set(0.0)
+  output.pct.set(0)
+  rec.codec.set("")
+  output.path.set("")
+  rec.err.set("")
+  rec_clear_exports()
+  rec_clear_preview()
+  rec_trim_clear_media()
+  timeline.start.set(0)
+  timeline.end.set(0)
+  timeline.at.set(0)
+  signals::end_batch()
+  ps_rec_input_show(if rec.input.untracked() { 1 } else { 0 })
+  ps_next_win_clear_active()
+  let wid = ui::window_open_here("rec")
+  if wid <= 0 {
+    log("rec: no window")
+    rec_ui.closing_overlay = false
+    close_capture()
+    ps_rec_end()
+    ps_capture_open(0)
+    return
+  }
+  rec_ui.wid = wid
+  let _ = ps_own(wid, 1)
+  ps_rec_exclude(wid)
+  ps_hit_inset(
+    wid,
+    (rec_pad_l * k).round().to_int(),
+    (rec_pad_t * k).round().to_int(),
+    (rec_pad_r * k).round().to_int(),
+    (rec_pad_b * k).round().to_int(),
+  )
+  let cloaked = ui::env("PINSHOT_TEST_CLOAKED") != ""
+  if cloaked {
+    ps_cloak(wid, 1)
+  }
+  let est_w = 300.0
+  rec_place_initial(est_w + rec_pad_l + rec_pad_r, bar_height + rec_pad_t + rec_pad_b, false)
+  rec_av1_told(ps_rec_has_av1())
+  log("rec: ready \{part.w}x\{part.h} at \{part.x},\{part.y}")
+}
+
+// The window kept where its card (not its transparent halo) stays in the work area: the halo may go past the edge.
+fn rec_clamp_x(x : Int, w : Int) -> Int {
+  let wk = rec.work
+  let k = rec.scale
+  clampi(x, wk.x - (rec_pad_l * k).round().to_int(), wk.right() - w + (rec_pad_r * k).round().to_int())
+}
+
+fn rec_clamp_y(y : Int, h : Int) -> Int {
+  let wk = rec.work
+  let k = rec.scale
+  clampi(y, wk.y - (rec_pad_t * k).round().to_int(), wk.bottom() - h + (rec_pad_b * k).round().to_int())
+}
+
+fn rec_bar_anchor_pos(win_w : Int, win_h : Int, content_w~ : Int = 0, content_h~ : Int = 0) -> (Int, Int) {
+  let wk = rec.work
+  let p = rec.part.untracked()
+  let k = if rec.scale > 0.0 { rec.scale } else { 1.0 }
+  let gap = (8.0 * k).round().to_int()
+  let pad_l = (rec_pad_l * k).round().to_int()
+  let pad_t = (rec_pad_t * k).round().to_int()
+  let pad_r = (rec_pad_r * k).round().to_int()
+  let pad_b = (rec_pad_b * k).round().to_int()
+  let slack_l = if content_w > 0 && content_w < win_w { win_w - content_w } else { 0 }
+  let min_x = wk.x - slack_l - pad_l
+  let max_x = wk.right() - win_w + pad_r
+  let xx = clampi(p.right() - win_w + pad_r, min_x, max_x)
+  let eff_h = if content_h > 0 && content_h < win_h { content_h } else { win_h }
+  let card_h = eff_h - pad_t - pad_b
+  let yy = if p.bottom() + gap + card_h <= wk.bottom() {
+    p.bottom() + gap - pad_t
+  } else if p.y - gap - card_h >= wk.y {
+    p.y - gap - card_h - pad_t
+  } else {
+    clampi(p.bottom() - gap - card_h, wk.y, wk.bottom() - card_h) - pad_t
+  }
+  (xx, yy)
+}
+
+fn rec_initial_rect(pt_w : Double, pt_h : Double) -> (Int, Int, Int, Int) {
+  let m = rec.mon
+  let k = rec.scale
+  match rec_ui.from_bar {
+    Some((bx, by, bw, bh)) => {
+      let ww = ((bw + rec_pad_l + rec_pad_r) * k).ceil().to_int()
+      let hh = ((bh + rec_pad_t + rec_pad_b) * k).ceil().to_int()
+      let xx = rec_clamp_x(m.x + ((bx - rec_pad_l) * k).round().to_int(), ww)
+      let yy = rec_clamp_y(m.y + ((by - rec_pad_t) * k).round().to_int(), hh)
+      (xx, yy, ww, hh)
+    }
+    None => {
+      let ww = (pt_w * k).round().to_int()
+      let hh = (pt_h * k).round().to_int()
+      let (xx, yy) = rec_bar_anchor_pos(ww, hh)
+      (xx, yy, ww, hh)
+    }
+  }
+}
+
+fn rec_bar_place() -> Unit {
+  if rec_ui.wid == 0 || rec.phase.untracked() != RecPhase::Ready || rec_ui.closing_overlay {
+    return
+  }
+  let p = rec.part.untracked()
+  if p.w <= 0 || p.h <= 0 {
+    return
+  }
+  let k = if rec.scale > 0.0 { rec.scale } else { 1.0 }
+  let r = numbers_of(ps_window_rect(rec_ui.wid))
+  let (pw, ph) = rec_ui.placed_size
+  let win_w = if pw > 0 { pw } else if r.length() >= 4 { r[2].round().to_int() } else { 0 }
+  let win_h = if ph > 0 { ph } else if r.length() >= 4 { r[3].round().to_int() } else { 0 }
+  if win_w <= 0 || win_h <= 0 {
+    return
+  }
+  let (cw, ch) = match rec_ui.content {
+    Some(c) => {
+      let (lw, lh) = c.laid_size()
+      if lw >= 20.0 && lh >= 20.0 {
+        ((lw * k).ceil().to_int(), (lh * k).ceil().to_int())
+      } else {
+        (0, 0)
+      }
+    }
+    None => (0, 0)
+  }
+  let (nx, ny) = rec_bar_anchor_pos(win_w, win_h, content_w=cw, content_h=ch)
+  let same = r.length() >= 4 &&
+    r[0].round().to_int() == nx &&
+    r[1].round().to_int() == ny &&
+    r[2].round().to_int() == win_w &&
+    r[3].round().to_int() == win_h
+  if !same {
+    rec_ui.placed_size = (win_w, win_h)
+    ps_place(rec_ui.wid, nx, ny, win_w, win_h, 1, 0)
+  }
+}
+
+fn rec_place_initial(pt_w : Double, pt_h : Double, focus : Bool) -> Unit {
+  let (x, y, w, h) = rec_initial_rect(pt_w, pt_h)
+  rec_ui.placed_size = (w, h)
+  let do_focus = focus && ui::env("PINSHOT_TEST_CLOAKED") == ""
+  ps_place(rec_ui.wid, x, y, w, h, 1, if do_focus { 1 } else { 0 })
+}
+
+fn rec_sync_hit_inset(win_w : Int, win_h : Int, cw : Double, ch : Double) -> Unit {
+  if rec_ui.wid == 0 {
+    return
+  }
+  let k = rec.scale
+  let extra_x = if win_w > 0 && cw > 20.0 { dmax(0.0, win_w.to_double() - cw * k) } else { 0.0 }
+  let (extra_l, extra_r) = if rec.phase.untracked().has_master() {
+    (extra_x * 0.5, extra_x * 0.5)
+  } else {
+    (extra_x, 0.0)
+  }
+  let extra_b = if win_h > 0 && ch > 20.0 { dmax(0.0, win_h.to_double() - ch * k) } else { 0.0 }
+  ps_hit_inset(
+    rec_ui.wid,
+    (extra_l + rec_pad_l * k).round().to_int(),
+    (rec_pad_t * k).round().to_int(),
+    (extra_r + rec_pad_r * k).round().to_int(),
+    (extra_b + rec_pad_b * k).round().to_int(),
+  )
+}
+
+fn rec_fit_window(focus : Bool, allow_shrink~ : Bool = false) -> Unit {
+  if rec_ui.wid == 0 || rec_ui.compact.untracked() {
+    return
+  }
+  let content = match rec_ui.content {
+    Some(_v) => _v
+    None => { return }
+  }
+  let (cw, ch) = content.laid_size()
+  if cw < 20.0 || ch < 20.0 {
+    return
+  }
+  let k = rec.scale
+  let w = (cw * k).ceil().to_int()
+  let h = (ch * k).ceil().to_int()
+  let (pw, ph) = rec_ui.placed_size
+  let target_w = if pw > 0 && w < pw && !allow_shrink { pw } else { w }
+  let target_h = h
+  if (target_w - pw).abs() <= 1 && (target_h - ph).abs() <= 1 {
+    rec_sync_hit_inset(pw, ph, cw, ch)
+    if focus && ui::env("PINSHOT_TEST_CLOAKED") == "" {
+      let r = numbers_of(ps_window_rect(rec_ui.wid))
+      if r.length() >= 4 {
+        ps_place(rec_ui.wid, r[0].round().to_int(), r[1].round().to_int(), pw, ph, 1, 1)
+      }
+    }
+    return
+  }
+  let shrinking_h = (ph > 0 && target_h < ph - 1) || (pw > 0 && w < pw - 4)
+  if shrinking_h && !allow_shrink {
+    rec_sync_hit_inset(pw, ph, cw, ch)
+    if focus && ui::env("PINSHOT_TEST_CLOAKED") == "" {
+      let r = numbers_of(ps_window_rect(rec_ui.wid))
+      if r.length() >= 4 {
+        ps_place(rec_ui.wid, r[0].round().to_int(), r[1].round().to_int(), pw, ph, 1, 1)
+      }
+    }
+    (rec_ui.shrink_cancel)()
+    match rec_ui.root {
+      Some(root) =>
+        rec_ui.shrink_cancel = root.at_moment(
+          root.cause_at() + 215.0,
+          fn() {
+            rec_ui.shrink_cancel = fn() {}
+            rec_fit_window(false, allow_shrink=true)
+          },
+          later=true,
+        )
+      None => ()
+    }
+    return
+  }
+  (rec_ui.shrink_cancel)()
+  rec_ui.shrink_cancel = fn() {}
+  let r = numbers_of(ps_window_rect(rec_ui.wid))
+  let (x, y) = if r.length() >= 4 && r[2] > 0.0 && r[3] > 0.0 {
+    let cur_x = r[0].round().to_int()
+    let cur_y = r[1].round().to_int()
+    let next_y = rec_clamp_y(cur_y, target_h)
+    let cur_w = r[2].round().to_int()
+    if rec.phase.untracked().has_master() {
+      (rec_clamp_x(cur_x + (cur_w - target_w) / 2, target_w), next_y)
+    } else if target_w == pw {
+      let wk = rec.work
+      let slack_l = if target_w > w { target_w - w } else { 0 }
+      let min_x = wk.x - slack_l - (rec_pad_l * k).round().to_int()
+      let max_x = wk.right() - target_w + (rec_pad_r * k).round().to_int()
+      (clampi(cur_x, min_x, max_x), next_y)
+    } else {
+      (rec_clamp_x(cur_x + cur_w - target_w, target_w), next_y)
+    }
+  } else if rec.phase.untracked().has_master() {
+    let wk = rec.work
+    (rec_clamp_x(wk.x + (wk.w - target_w) / 2, target_w), rec_clamp_y(wk.y + (wk.h - target_h) / 2, target_h))
+  } else {
+    let p = rec.part.untracked()
+    (rec_clamp_x(p.x + p.w - target_w + (rec_pad_r * k).round().to_int(), target_w), rec_clamp_y(p.bottom(), target_h))
+  }
+  rec_ui.placed_size = (target_w, target_h)
+  let do_focus = focus && ui::env("PINSHOT_TEST_CLOAKED") == ""
+  ps_place(rec_ui.wid, x, y, target_w, target_h, 1, if do_focus { 1 } else { 0 })
+  rec_sync_hit_inset(target_w, target_h, cw, ch)
+}
+
+fn rec_cancel_fit() -> Unit {
+  (rec_ui.fit_cancel)()
+  rec_ui.fit_cancel = fn() {}
+  rec_ui.fit_focus = false
+}
+
+fn rec_schedule_fit(focus : Bool) -> Unit {
+  guard rec_ui.root is Some(root) else { return }
+  (rec_ui.fit_cancel)()
+  rec_ui.fit_focus = rec_ui.fit_focus || focus
+  rec_ui.fit_cancel = root.at_moment(root.cause_at() + 1.0, fn() {
+    let activate = rec_ui.fit_focus
+    rec_ui.fit_cancel = fn() {}
+    rec_ui.fit_focus = false
+    rec_fit_window(activate)
+  }, later=true)
+}
+
+fn rec_moved_to(win : (Int, Int), from : (Double, Double), now : (Double, Double), w : Int, h : Int) -> (Int, Int) {
+  let nx = win.0 + (now.0 - from.0).round().to_int()
+  let ny = win.1 + (now.1 - from.1).round().to_int()
+  (rec_clamp_x(nx, w), rec_clamp_y(ny, h))
+}
+
+// macOS only supports native window dragging during mouseDown, before we can distinguish a drag from a click.
+fn rec_move_drag(d : view::Drag, on_tap : () -> Unit) -> Unit {
+  match d.kind {
+    view::DragIs::Down => {
+      rec_ui.opts_open.set(false)
+      rec_disarm_discard()
+      rec_ui.moving.set(false)
+      rec_ui.move_from = (d.wx, d.wy)
+      rec_ui.move_ptr = None
+      if rec_ui.wid != 0 {
+        let q = numbers_of(ps_pointer())
+        let r = numbers_of(ps_window_rect(rec_ui.wid))
+        if q.length() >= 2 && r.length() >= 4 {
+          rec_ui.move_ptr = Some(((q[0], q[1]), (r[0].round().to_int(), r[1].round().to_int())))
+        }
+      }
+    }
+    view::DragIs::Moved => {
+      if !rec_ui.moving.untracked() {
+        let (x0, y0) = rec_ui.move_from
+        if (d.wx - x0).abs() <= rec_move_slop && (d.wy - y0).abs() <= rec_move_slop {
+          return
+        }
+        rec_ui.moving.set(true)
+      }
+      match rec_ui.move_ptr {
+        Some((from, win)) if rec_ui.wid != 0 => {
+          let q = numbers_of(ps_pointer())
+          let (pw, ph) = rec_ui.placed_size
+          if q.length() >= 2 && pw > 0 && ph > 0 {
+            let (nx, ny) = rec_moved_to(win, from, (q[0], q[1]), pw, ph)
+            ps_place(rec_ui.wid, nx, ny, pw, ph, 1, 0)
+          }
+        }
+        _ => ()
+      }
+    }
+    view::DragIs::Up => {
+      let moved = rec_ui.moving.untracked()
+      rec_ui.moving.set(false)
+      rec_ui.move_ptr = None
+      if !moved {
+        on_tap()
+      }
+      rec_compact_after_move()
+    }
+    view::DragIs::Off => {
+      rec_ui.moving.set(false)
+      rec_ui.move_ptr = None
+      rec_compact_after_move()
+    }
+  }
+}
+
+fn rec_compact_after_move() -> Unit {
+  if rec_ui.compact_fold_due {
+    rec_ui.compact_fold_due = false
+    if rec.phase.untracked() == RecPhase::Exporting {
+      rec_set_compact(true)
+    }
+  }
+  if rec_ui.compact_shrink_due {
+    rec_ui.compact_shrink_due = false
+    rec_compact_shrink_window()
+  }
+}
+
+fn rec_fit_line(s : String, size : Double, weight : Int, max_w : Double) -> String {
+  if ui::measure_text_width(s, size, weight=weight) <= max_w {
+    return s
+  }
+  let cs = str_chars(s)
+  let mut n = cs.length()
+  while n > 1 && ui::measure_text_width(chars_to_string(cs, 0, n) + "…", size, weight=weight) > max_w {
+    n -= 1
+  }
+  chars_to_string(cs, 0, n) + "…"
+}
+
+fn rec_compact_done_words_w() -> Double {
+  let acts_w = if output.path.get() != "" { 28.0 + 6.0 + 28.0 + 6.0 + 28.0 } else { 28.0 }
+  rec_compact_w - 8.0 - 12.0 - 78.0 - 10.0 - 10.0 - acts_w - 1.0
+}
+
+fn rec_compact_shown() -> Bool {
+  let ph = rec.phase.get()
+  rec_ui.compact.get() && (ph == RecPhase::Exporting || ph == RecPhase::Saved)
+}
+
+fn rec_compact_disarm() -> Unit {
+  rec_ui.compact_gen += 1
+  rec_ui.compact_fold_due = false
+  (rec_ui.compact_cancel)()
+  rec_ui.compact_cancel = fn() {}
+}
+
+fn rec_compact_arm() -> Unit {
+  rec_compact_disarm()
+  if rec_ui.compact.untracked() {
+    return
+  }
+  let gen = rec_ui.compact_gen
+  match rec_ui.root {
+    Some(root) =>
+      rec_ui.compact_cancel = root.at_moment(
+        root.cause_at() + rec_compact_after_ms,
+        fn() {
+          rec_ui.compact_cancel = fn() {}
+          if gen == rec_ui.compact_gen && rec.phase.untracked() == RecPhase::Exporting {
+            if rec_ui.moving.untracked() {
+              rec_ui.compact_fold_due = true
+            } else {
+              rec_set_compact(true)
+            }
+          }
+        },
+        later=true,
+      )
+    None => ()
+  }
+}
+
+fn rec_compact_hit_inset(win_w : Int, win_h : Int) -> Unit {
+  if rec_ui.wid == 0 {
+    return
+  }
+  let k = rec.scale
+  ps_hit_inset(
+    rec_ui.wid,
+    clampi(win_w - ((rec_compact_w + rec_pad_r) * k).round().to_int(), 0, win_w),
+    clampi(win_h - ((rec_compact_h + rec_pad_b) * k).round().to_int(), 0, win_h),
+    (rec_pad_r * k).round().to_int(),
+    (rec_pad_b * k).round().to_int(),
+  )
+}
+
+// Both ways the window keeps its bottom-right corner, where the bar sits: folding, the card first shrinks into it
+// inside the window it had, then the window to the bar; unfolding, the window first takes the editor's size.
+fn rec_compact_place(on : Bool) -> Unit {
+  (rec_ui.compact_place_cancel)()
+  rec_ui.compact_place_cancel = fn() {}
+  if rec_ui.wid == 0 {
+    return
+  }
+  let r = numbers_of(ps_window_rect(rec_ui.wid))
+  if r.length() < 4 || r[2] <= 0.0 || r[3] <= 0.0 {
+    return
+  }
+  let k = if rec.scale > 0.0 { rec.scale } else { 1.0 }
+  let right = (r[0] + r[2]).round().to_int()
+  let bottom = (r[1] + r[3]).round().to_int()
+  if on {
+    rec_compact_hit_inset(r[2].round().to_int(), r[3].round().to_int())
+    match rec_ui.root {
+      Some(root) =>
+        rec_ui.compact_place_cancel = root.at_moment(
+          root.cause_at() + 215.0,
+          fn() {
+            rec_ui.compact_place_cancel = fn() {}
+            if rec_ui.moving.untracked() {
+              rec_ui.compact_shrink_due = true
+            } else {
+              rec_compact_shrink_window()
+            }
+          },
+          later=true,
+        )
+      None => ()
+    }
+  } else {
+    let (ew, eh) = rec_ui.compact_editor_size
+    let (w, h) = if ew > 0 && eh > 0 {
+      (ew, eh)
+    } else {
+      let (cw, ch) = rec_card_dims(rec_ui.vid_w.untracked(), rec_ui.vid_h.untracked())
+      (((cw + rec_pad_l + rec_pad_r) * k).ceil().to_int(), ((ch + rec_pad_t + rec_pad_b) * k).ceil().to_int())
+    }
+    rec_ui.placed_size = (w, h)
+    ps_place(rec_ui.wid, rec_clamp_x(right - w, w), rec_clamp_y(bottom - h, h), w, h, 1, 0)
+    ps_hit_inset(
+      rec_ui.wid,
+      (rec_pad_l * k).round().to_int(),
+      (rec_pad_t * k).round().to_int(),
+      (rec_pad_r * k).round().to_int(),
+      (rec_pad_b * k).round().to_int(),
+    )
+  }
+}
+
+fn rec_compact_shrink_window() -> Unit {
+  if rec_ui.wid == 0 || !rec_ui.compact.untracked() {
+    return
+  }
+  let r = numbers_of(ps_window_rect(rec_ui.wid))
+  if r.length() < 4 || r[2] <= 0.0 || r[3] <= 0.0 {
+    return
+  }
+  let k = if rec.scale > 0.0 { rec.scale } else { 1.0 }
+  let right = (r[0] + r[2]).round().to_int()
+  let bottom = (r[1] + r[3]).round().to_int()
+  let w = ((rec_compact_w + rec_pad_l + rec_pad_r) * k).ceil().to_int()
+  let h = ((rec_compact_h + rec_pad_t + rec_pad_b) * k).ceil().to_int()
+  rec_ui.placed_size = (w, h)
+  ps_place(rec_ui.wid, rec_clamp_x(right - w, w), rec_clamp_y(bottom - h, h), w, h, 1, 0)
+  rec_compact_hit_inset(w, h)
+}
+
+fn rec_set_compact(on : Bool) -> Unit {
+  if rec_ui.compact.untracked() == on {
+    return
+  }
+  if on {
+    rec_ui.compact_editor_size = rec_ui.placed_size
+    rec_trim_set_playing(false)
+    rec_ui.opts_open.set(false)
+    rec_ui.tips.dismiss()
+    rec_ui.compact.set(true)
+    rec_compact_place(true)
+  } else {
+    rec_compact_place(false)
+    rec_ui.tips.dismiss()
+    rec_ui.compact.set(false)
+  }
+}
+
+fn rec_compact_reset() -> Unit {
+  rec_compact_disarm()
+  (rec_ui.compact_place_cancel)()
+  rec_ui.compact_place_cancel = fn() {}
+  rec_ui.compact_shrink_due = false
+  rec_ui.compact_editor_size = (0, 0)
+  rec_ui.compact.set(false)
+  rec_ui.moving.set(false)
+  rec_ui.move_ptr = None
+}
+
+fn rec_binding(code : Int, action : String, mods : Int) -> view::Binding {
+  view::Binding::{ keys: [view::Stroke::{ code, mods }], action, when: view::KeyWhen::Always }
+}
+
+fn rec_keys(editor~ : Bool = true) -> view::Keymap {
+  let k = rec_binding
+  let ch = fn(c : Char, action : String, mods : Int) { k(ui::key_of_char(c), action, mods) }
+  let ctrl = shortcut_mod()
+  let base = [
+    k(ui::key_escape, "cancel", 0),
+    k(ui::key_code_enter, "primary", 0),
+    k(ui::key_space, "space", 0),
+  ]
+  if !editor { return view::Keymap::new(base) }
+  for binding in [
+    ch('c', "copy", ctrl),
+    k(ui::key_code_copy, "copy", ctrl),
+    ch('s', "save", ctrl),
+    ch('r', "reveal", ctrl),
+    ch('i', "trim-in", 0),
+    ch('o', "trim-out", 0),
+    k(ui::key_code_left, "seek-prev", 0),
+    k(ui::key_code_right, "seek-next", 0),
+    k(ui::key_code_left, "trim-prev-big", ui::mod_shift_key),
+    k(ui::key_code_right, "trim-next-big", ui::mod_shift_key),
+  ] { base.push(binding) }
+  view::Keymap::new(base)
+}
+
+fn rec_bind_keys(root : view::View) -> Unit {
+  let _ = root.keymap(view::Live::Is(rec_keys()))
+  let _ = root.on_action("cancel", fn(_) {
+    let ph = rec.phase.untracked()
+    if ph == RecPhase::Ready && rec_ui.fps_open.untracked() {
+      rec_ui.fps_open.set(false)
+      return true
+    }
+    if ph == RecPhase::Ready && rec_ui.aspect_open.untracked() {
+      rec_ui.aspect_open.set(false)
+      return true
+    }
+    if ph == RecPhase::Recording || ph == RecPhase::Paused {
+      return true
+    }
+    if ph.has_master() && rec_ui.opts_open.untracked() {
+      rec_ui.opts_open.set(false)
+      return true
+    }
+    rec_cancel()
+    true
+  })
+  let _ = root.on_action("primary", fn(_) {
+    match rec_enter_does(rec.phase.untracked()) {
+      "start" => rec_start_now()
+      "finish" => rec_finish_capture()
+      "export" => rec_run_export()
+      "copy" => rec_copy_current_file(close_after=true)
+      "close" => rec_close()
+      _ => ()
+    }
+    true
+  })
+  let _ = root.on_action("space", fn(_) {
+    if rec_ui.compact.untracked() {
+      return true
+    }
+    match rec.phase.untracked() {
+      Ready => rec_start_now()
+      Recording | Paused => rec_toggle_pause()
+      Editing | Saved | ExportFailed => rec_trim_set_playing(!timeline.playing.untracked())
+      _ => ()
+    }
+    true
+  })
+  let _ = root.on_action("trim-in", fn(_) {
+    let ph = rec.phase.untracked()
+    if !ph.can_edit() || rec_ui.compact.untracked() {
+      return false
+    }
+    let (_, e) = timeline.bounds()
+    let min_gap = rec_min_trim_ms()
+    let cur = rec_position_ms()
+    let next_s = clampi(cur, 0, if e > min_gap { e - min_gap } else { 0 })
+    timeline.start.set(next_s)
+    timeline.at.set(next_s)
+    rec_sync_combo_state()
+    rec_trim_request_frame(next_s, force=true)
+    true
+  })
+  let _ = root.on_action("trim-out", fn(_) {
+    let ph = rec.phase.untracked()
+    if !ph.can_edit() || rec_ui.compact.untracked() {
+      return false
+    }
+    let total = timeline.ms.untracked()
+    let (s, _) = timeline.bounds()
+    let min_gap = rec_min_trim_ms()
+    let cur = rec_position_ms()
+    let next_e = clampi(cur, clampi(s + min_gap, 0, total), total)
+    timeline.end.set(next_e)
+    timeline.at.set(next_e)
+    rec_sync_combo_state()
+    rec_trim_request_frame(next_e, force=true)
+    true
+  })
+  let _ = root.on_action("copy", fn(_) {
+    match rec.phase.untracked() {
+      Saved => {
+        rec_copy_current_file()
+        true
+      }
+      Editing | ExportFailed => {
+        rec_run_export(copy_after=true)
+        true
+      }
+      _ => false
+    }
+  })
+  let _ = root.on_action("save", fn(_) {
+    match rec.phase.untracked() {
+      Editing | Saved | ExportFailed => {
+        rec_run_export()
+        true
+      }
+      _ => false
+    }
+  })
+  let _ = root.on_action("reveal", fn(_) {
+    if rec.phase.untracked() == RecPhase::Saved {
+      let p = output.path.untracked()
+      if p != "" {
+        ps_reveal(p)
+        return true
+      }
+    }
+    false
+  })
+  let step_trim = fn(delta_ms : Int) -> Bool {
+    let ph = rec.phase.untracked()
+    if !ph.can_edit() || rec_ui.compact.untracked() {
+      return false
+    }
+    rec_trim_set_playing(false)
+    let (s, e) = timeline.bounds()
+    let cur = rec_position_ms()
+    let next = clampi(cur + delta_ms, s, e)
+    timeline.at.set(next)
+    rec_trim_request_frame(next, force=true)
+    true
+  }
+  let _ = root.on_action("trim-prev-big", fn(_) { step_trim(-1000) })
+  let _ = root.on_action("trim-next-big", fn(_) { step_trim(1000) })
+  let _ = root.on_action("seek-prev", fn(_) { step_trim(-100) })
+  let _ = root.on_action("seek-next", fn(_) { step_trim(100) })
+}
+
+fn rec_watch_window(root : view::View) -> Unit {
+  root.reacts(fn() { rec.phase.get() == RecPhase::Exporting }, fn(b) {
+    if b {
+      rec_ui.opts_open.set(false)
+      rec_compact_arm()
+    } else {
+      rec_compact_disarm()
+    }
+  })
+
+  root.reacts(fn() { output.fmt.get() }, fn(f) {
+    if f != 2 {
+      output.mp4_fmt = f
+    }
+  })
+
+  root.reacts(fn() { rec.phase.get() }, at_start=false, fn(ph) {
+    rec_ui.tips.dismiss()
+    rec_ui.fps_open.set(false)
+    rec_ui.fps_up.set(false)
+    rec_ui.aspect_open.set(false)
+    rec_disarm_discard()
+    if ph != RecPhase::Exporting && ph != RecPhase::Saved && rec_ui.compact.untracked() {
+      rec_set_compact(false)
+    }
+  })
+
+  root.reacts(fn() { (rec.phase.get(), rec_ui.fps_open.get(), rec_ui.fps_up.get()) }, at_start=false, fn(_) {
+    rec_fps_sync()
+  })
+
+  root.reacts(fn() { (rec.phase.get(), rec_ui.aspect_open.get(), aspect_idx.get(), english.get()) }, at_start=false, fn(_) {
+    rec_size_sync()
+  })
+
+  root.reacts(fn() {
+    (
+      rec.phase.get(),
+      rec_ui.morph_in.get(),
+      rec.fps.get(),
+      output.fmt.get(),
+      output.qual.get(),
+      output.scale.get(),
+      output.gif_scale.get(),
+      output.gif_fps.get(),
+      rec.master_audio.get(),
+      output.exports_ver.get(),
+      output.copied_note.get(),
+      output.path.get(),
+      rec_ui.compact.get(),
+      english.get(),
+    )
+  }, fn(_) { rec_schedule_fit(false) })
+}
+
+fn rec_handoff(root : view::View, shell : view::View) -> Unit {
+  if rec_ui.closing_overlay {
+    (rec_ui.handoff_cancel)()
+    let cloaked = ui::env("PINSHOT_TEST_CLOAKED") != ""
+    // moves_for needs a laid-out bar. Keep the overlay until the first frame is visible.
+    let tries = signals::ref_new(0)
+    let revealed_once = signals::ref_new(false)
+    let hand_off : signals::Ref[() -> Unit] = signals::ref_new(fn() {})
+    hand_off.v = fn() {
+      rec_ui.handoff_cancel = root.at_moment(
+        if tries.v == 0 { root.cause_at() + 1.0 } else { dmax(root.cause_at(), hostapi::now()) + 1.0 },
+        fn() {
+          rec_ui.handoff_cancel = fn() {}
+          if (!shell.was_placed() || ps_win_revealed(rec_ui.wid) == 0) && tries.v < 120 {
+            tries.v = tries.v + 1
+            (hand_off.v)()
+            return
+          }
+          if !cloaked && !revealed_once.v && tries.v < 120 {
+            revealed_once.v = true
+            tries.v = tries.v + 1
+            (hand_off.v)()
+            return
+          }
+          hand_off.v = fn() {}
+          if rec_ui.closing_overlay {
+            rec_ui.closing_overlay = false
+            close_capture()
+            ps_capture_open(1)
+            rec_size_sync()
+          }
+          if rec_ui.morph_in.untracked() {
+            rec_ui.morph_in.set(false)
+          }
+          rec_schedule_fit(!cloaked)
+        },
+        later=true,
+      )
+    }
+    (hand_off.v)()
+  }
+}
+
+fn rec_window(root : view::View) -> Unit {
+  rec_ui.root = Some(root)
+  root.tree.hand_over_presses(false)
+  root.reacts(fn() {
+    let (key, pw, ph) = rec.trim_frame_pending.get()
+    if key != "" && root.image_ready(key, (if pw > ph { pw } else { ph }).to_double()) {
+      key
+    } else {
+      ""
+    }
+  }, rec_trim_frame_shown)
+  rec_bind_keys(root)
+  rec_watch_window(root)
+  let _ = root.box(fn(page) {
+    let _ = page
+    .over(view::Live::Is(true))
+    .lines_up(view::Live::By(fn() {
+      Some(if rec.phase.get().has_master() && !rec_compact_shown() { view::Along::Middle } else { view::Along::End })
+    }))
+    .lies_along(view::Live::By(fn() { if rec_compact_shown() { view::Lies::End } else { view::Lies::Start } }))
+
+    let _ = page.box(fn(content) {
+      rec_ui.content = Some(content)
+      let _ = content
+      .shrink(view::Live::Is(0.0))
+      .padding(view::Live::Is((rec_pad_l, rec_pad_t, rec_pad_r, rec_pad_b)))
+      .lines_up(view::Live::Is(Some(view::Along::Start)))
+
+      let _ = content.box(fn(shell) {
+        rec_ui.shell = Some(shell)
+        let is_exp = fn() { rec.phase.get().has_master() }
+        let rec_moves_ref : signals::Ref[Option[motion::Moves]] = signals::ref_new(None)
+        let rec_parts : Array[view::View] = []
+        let track_part = fn(v : view::View) {
+          match rec_moves_ref.v {
+            Some(m) => m.moves_with(v)
+            None => rec_parts.push(v)
+          }
+        }
+        if rec_ui.from_bar.is_none() {
+          enter_reveal(shell, ms=145.0, dy=4.0, from_scale=0.975)
+        }
+        let _ = shell
+        .shrink(view::Live::Is(0.0))
+        .min_width(view::Live::By(fn() {
+          if rec_ui.morph_in.get() {
+            match rec_ui.from_bar {
+              Some((_, _, bw, _)) => Some(bw)
+              None => None
+            }
+          } else {
+            None
+          }
+        }))
+        .radius(view::Live::Is(ps_panel_r))
+        .ground(view::Live::Is(ps_panel_bg))
+        .edge(view::Live::Is((1.0, ps_panel_edge)))
+        .shadow(view::Live::Is(ps_panel_shadow))
+        .presses(view::Live::Is(true))
+        .on_press(fn() {
+          if rec_ui.fps_open.untracked() {
+            rec_ui.fps_open.set(false)
+          }
+          rec_ui.opts_open.set(false)
+          rec_disarm_discard()
+        })
+
+        rec_hud(shell, track_part)
+        rec_compact_bar(shell)
+        rec_editor(shell)
+
+        let rec_moves = motion::moves_for(
+          shell,
+          fn() {
+            let ph = rec.phase.get()
+            match ph {
+              Ready => if rec_ui.morph_in.get() { 1 } else { 0 }
+              Recording => 2
+              Paused => 3
+              Finishing => 4
+              CaptureFailed => 5
+              _ => if rec_compact_shown() { 7 } else { 6 }
+            }
+          },
+          spec=motion_tween(185.0),
+        )
+        rec_moves_ref.v = Some(rec_moves)
+        rec_moves.reshapes(shell)
+        for p in rec_parts {
+          if p.alive() {
+            rec_moves.moves_with(p)
+          }
+        }
+        rec_handoff(root, shell)
+      })
+
+      rec_discard_warning(content)
+    })
+    let _ = rec_ui.tips.mount(page)
+  })
+}

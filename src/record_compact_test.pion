@@ -3,46 +3,46 @@ import "ui"
 import "view"
 
 fn rec_compact_test_setup() -> (Rect, Rect, Double) {
-  let saved = (rec_part.v, rec_work.v, rec_scale.v)
+  let saved = (rec.part.untracked(), rec.work, rec.scale)
   rec_test_reset_editor()
   english.set(false)
-  rec_part.v = Rect::{ x: 0, y: 0, w: 1920, h: 1080 }
-  rec_work.v = Rect::{ x: 0, y: 0, w: 2560, h: 1400 }
-  rec_scale.v = 1.0
-  rec_ms.set(8000)
-  rec_trim_start.set(0)
-  rec_trim_end.set(8000)
-  rec_trim_at.set(0)
-  rec_master_bytes.set(4.0 * 1024.0 * 1024.0)
-  rec_exp_fmt.set(1)
-  rec_exp_qual.set(2)
-  rec_exp_scale.set(0)
-  rec_exp_pct.set(0)
-  rec_path.set("")
-  rec_err.set("")
-  rec_phase.set(4)
+  rec.part.set(Rect::{ x: 0, y: 0, w: 1920, h: 1080 })
+  rec.work = Rect::{ x: 0, y: 0, w: 2560, h: 1400 }
+  rec.scale = 1.0
+  timeline.ms.set(8000)
+  timeline.start.set(0)
+  timeline.end.set(8000)
+  timeline.at.set(0)
+  rec.master_bytes.set(4.0 * 1024.0 * 1024.0)
+  output.fmt.set(1)
+  output.qual.set(2)
+  output.scale.set(0)
+  output.pct.set(0)
+  output.path.set("")
+  rec.err.set("")
+  rec.phase.set(RecPhase::Editing)
   saved
 }
 
 fn rec_compact_test_done(t : ui::Tester, saved : (Rect, Rect, Double)) -> Unit {
   rec_compact_reset()
-  rec_phase.set(0)
-  rec_ms.set(0)
-  rec_trim_start.set(0)
-  rec_trim_end.set(0)
-  rec_trim_at.set(0)
-  rec_path.set("")
-  rec_err.set("")
-  rec_exp_pct.set(0)
+  rec.phase.set(RecPhase::Ready)
+  timeline.ms.set(0)
+  timeline.start.set(0)
+  timeline.end.set(0)
+  timeline.at.set(0)
+  output.path.set("")
+  rec.err.set("")
+  output.pct.set(0)
   english.set(false)
   t.frame(ms=16.0)
-  rec_root.v = None
-  rec_content.v = None
+  rec_ui.root = None
+  rec_ui.content = None
   t.frames_unjudged(false)
   t.dispose()
-  rec_part.v = saved.0
-  rec_work.v = saved.1
-  rec_scale.v = saved.2
+  rec.part.set(saved.0)
+  rec.work = saved.1
+  rec.scale = saved.2
 }
 
 fn rec_compact_card(t : ui::Tester) -> Option[ui::Laid] {
@@ -55,9 +55,9 @@ fn rec_compact_card(t : ui::Tester) -> Option[ui::Laid] {
 }
 
 fn rec_compact_fold(t : ui::Tester) -> Unit {
-  rec_phase.set(4)
+  rec.phase.set(RecPhase::Editing)
   t.frame(ms=16.0)
-  rec_phase.set(5)
+  rec.phase.set(RecPhase::Exporting)
   t.frame(ms=16.0)
   t.frame(ms=rec_compact_after_ms + 100.0)
   t.frame(ms=400.0)
@@ -69,17 +69,17 @@ test "record: an export running past 600ms folds into a 360x60 bar and stays so 
   t.frames_unjudged(true)
   t.frame(ms=16.0)
   t.frame(ms=400.0)
-  rec_phase.set(5)
+  rec.phase.set(RecPhase::Exporting)
   t.frame(ms=16.0)
   t.frame(ms=rec_compact_after_ms - 200.0)
-  if rec_compact.untracked() {
+  if rec_ui.compact.untracked() {
     panic("the editor folded before the export had run \{rec_compact_after_ms}ms")
   }
   t.frame(ms=300.0)
-  if !rec_compact.untracked() {
+  if !rec_ui.compact.untracked() {
     panic("an export running past \{rec_compact_after_ms}ms left the full editor up")
   }
-  rec_exp_pct.set(42)
+  output.pct.set(42)
   t.frame(ms=400.0)
   if rec_compact_card(t).is_none() {
     panic("no 360x60 bar with panel corners is drawn while folded")
@@ -95,12 +95,12 @@ test "record: an export running past 600ms folds into a 360x60 bar and stays so 
       panic("the folded bar still draws the editor's \"\{wd.0}\"")
     }
   }
-  rec_path.set("C:/Users/x/Videos/PinShot_1.mp4")
-  rec_exp_bytes.set(11.8 * 1024.0 * 1024.0)
-  rec_phase.set(6)
+  output.path.set("C:/Users/x/Videos/PinShot_1.mp4")
+  output.bytes.set(11.8 * 1024.0 * 1024.0)
+  rec.phase.set(RecPhase::Saved)
   t.frame(ms=16.0)
   t.frame(ms=400.0)
-  if !rec_compact.untracked() || rec_compact_card(t).is_none() {
+  if !rec_ui.compact.untracked() || rec_compact_card(t).is_none() {
     panic("a folded export opened the editor back up once done")
   }
   let show_btn = match t.query(view::Role::Button, label=tr("显示")) {
@@ -121,26 +121,26 @@ test "record: an export running past 600ms folds into a 360x60 bar and stays so 
   if (show_btn.rect.2 - 28.0).abs() > 0.5 || (copy_btn.rect.2 - 28.0).abs() > 0.5 || (close_btn.rect.2 - 28.0).abs() > 0.5 {
     panic("folded done bar buttons should be 28pt icons: show=\{show_btn.rect.2} copy=\{copy_btn.rect.2} close=\{close_btn.rect.2}")
   }
-  rec_copied_note.set(true)
+  output.copied_note.set(true)
   t.frame(ms=16.0)
   if t.find("已复制").is_none() {
     panic("the folded done bar did not show Copied feedback after copying")
   }
-  rec_copied_note.set(false)
+  output.copied_note.set(false)
   t.frame(ms=16.0)
-  if rec_enter_does(6) != "copy" {
-    panic("Enter on the folded done bar does \{rec_enter_does(6)}, want copy")
+  if rec_enter_does(RecPhase::Saved) != "copy" {
+    panic("Enter on the folded done bar does \{rec_enter_does(RecPhase::Saved)}, want copy")
   }
   rec_compact_reset()
-  rec_phase.set(4)
+  rec.phase.set(RecPhase::Editing)
   t.frame(ms=16.0)
-  rec_phase.set(5)
+  rec.phase.set(RecPhase::Exporting)
   t.frame(ms=16.0)
   t.frame(ms=200.0)
-  rec_phase.set(6)
+  rec.phase.set(RecPhase::Saved)
   t.frame(ms=16.0)
   t.frame(ms=rec_compact_after_ms + 400.0)
-  if rec_compact.untracked() {
+  if rec_ui.compact.untracked() {
     panic("an export done within \{rec_compact_after_ms}ms (a direct copy) folded the editor")
   }
   rec_compact_test_done(t, saved)
@@ -152,27 +152,27 @@ test "record: cancelling or failing a folded export opens the same editor back, 
   t.frames_unjudged(true)
   t.frame(ms=16.0)
   t.frame(ms=400.0)
-  rec_vid_w.set(600.0)
-  rec_vid_h.set(338.0)
-  rec_trim_start.set(1000)
-  rec_trim_end.set(6000)
+  rec_ui.vid_w.set(600.0)
+  rec_ui.vid_h.set(338.0)
+  timeline.start.set(1000)
+  timeline.end.set(6000)
   t.frame(ms=400.0)
-  for ends in [4, 7] {
+  for ends in [RecPhase::Editing, RecPhase::ExportFailed] {
     rec_compact_fold(t)
-    if !rec_compact.untracked() {
-      panic("the export did not fold before ending in phase \{ends}")
+    if !rec_ui.compact.untracked() {
+      panic("the export did not fold before ending in phase \{ends.to_string()}")
     }
-    if ends == 7 {
-      rec_err.set("导出失败")
+    if ends == RecPhase::ExportFailed {
+      rec.err.set("导出失败")
     }
-    rec_phase.set(ends)
+    rec.phase.set(ends)
     t.frame(ms=16.0)
     t.frame(ms=400.0)
-    if rec_compact.untracked() || rec_compact_card(t).is_some() {
-      panic("phase \{ends} after a folded export left the bar up")
+    if rec_ui.compact.untracked() || rec_compact_card(t).is_some() {
+      panic("phase \{ends.to_string()} after a folded export left the bar up")
     }
-    if rec_vid_w.untracked() != 600.0 || rec_vid_h.untracked() != 338.0 {
-      panic("phase \{ends}: the editor came back at \{rec_vid_w.untracked()}x\{rec_vid_h.untracked()}, not the 600x338 it was resized to")
+    if rec_ui.vid_w.untracked() != 600.0 || rec_ui.vid_h.untracked() != 338.0 {
+      panic("phase \{ends.to_string()}: the editor came back at \{rec_ui.vid_w.untracked()}x\{rec_ui.vid_h.untracked()}, not the 600x338 it was resized to")
     }
     let mut frame_kept = false
     for b in t.boxes_held() {
@@ -181,12 +181,12 @@ test "record: cancelling or failing a folded export opens the same editor back, 
       }
     }
     if !frame_kept {
-      panic("phase \{ends}: the video is not drawn at the 600x338 it had before folding")
+      panic("phase \{ends.to_string()}: the video is not drawn at the 600x338 it had before folding")
     }
-    if rec_trim_start.untracked() != 1000 || rec_trim_end.untracked() != 6000 {
-      panic("phase \{ends}: the trim came back as \{rec_trim_start.untracked()}-\{rec_trim_end.untracked()}")
+    if timeline.start.untracked() != 1000 || timeline.end.untracked() != 6000 {
+      panic("phase \{ends.to_string()}: the trim came back as \{timeline.start.untracked()}-\{timeline.end.untracked()}")
     }
-    if ends == 7 && t.find("重试").is_none() {
+    if ends == RecPhase::ExportFailed && t.find("重试").is_none() {
       panic("a failed folded export opened the editor without Retry")
     }
   }
@@ -207,23 +207,23 @@ test "record: the bar's thumbnail opens the editor for the rest of that export; 
   t.tap(thumb.rect.0 + thumb.rect.2 * 0.5, thumb.rect.1 + thumb.rect.3 * 0.5)
   t.frame(ms=16.0)
   t.frame(ms=400.0)
-  if rec_compact.untracked() || rec_phase.untracked() != 5 {
-    panic("tapping the thumbnail: folded=\{rec_compact.untracked()} phase=\{rec_phase.untracked()}")
+  if rec_ui.compact.untracked() || rec.phase.untracked() != RecPhase::Exporting {
+    panic("tapping the thumbnail: folded=\{rec_ui.compact.untracked()} phase=\{rec.phase.untracked().to_string()}")
   }
   t.frame(ms=rec_compact_after_ms * 3.0)
-  if rec_compact.untracked() {
+  if rec_ui.compact.untracked() {
     panic("the editor opened by hand folded again during the same export")
   }
-  rec_phase.set(6)
+  rec.phase.set(RecPhase::Saved)
   t.frame(ms=400.0)
-  if rec_compact.untracked() {
+  if rec_ui.compact.untracked() {
     panic("the editor opened by hand folded once the export was done")
   }
   rec_compact_fold(t)
-  if !rec_compact.untracked() {
+  if !rec_ui.compact.untracked() {
     panic("the next export after opening the editor by hand did not fold")
   }
-  rec_phase.set(6)
+  rec.phase.set(RecPhase::Saved)
   t.frame(ms=400.0)
   match t.query(view::Role::Button, label=tr("展开编辑器")) {
     Some(n) => t.tap(n.rect.0 + n.rect.2 * 0.5, n.rect.1 + n.rect.3 * 0.5)
@@ -231,7 +231,7 @@ test "record: the bar's thumbnail opens the editor for the rest of that export; 
   }
   t.frame(ms=16.0)
   t.frame(ms=400.0)
-  if rec_compact.untracked() || rec_compact_card(t).is_some() || t.query(view::Role::Button, label=tr("复制")).is_none() {
+  if rec_ui.compact.untracked() || rec_compact_card(t).is_some() || t.query(view::Role::Button, label=tr("复制")).is_none() {
     panic("the thumbnail on the done bar did not open the done editor")
   }
   rec_compact_test_done(t, saved)
@@ -242,39 +242,39 @@ test "record: the folded bar lays every label whole in English and Chinese" {
   let t = ui::Tester::tree(rec_window, w=1400.0, h=900.0)
   t.frames_unjudged(true)
   t.frame(ms=16.0)
-  rec_exp_bytes.set(1234.5 * 1024.0 * 1024.0)
-  rec_master_bytes.set(2048.0 * 1024.0 * 1024.0)
-  rec_path.set("C:/Users/x/一个名字非常非常长的视频文件夹/PinShot_20261214.mp4")
+  output.bytes.set(1234.5 * 1024.0 * 1024.0)
+  rec.master_bytes.set(2048.0 * 1024.0 * 1024.0)
+  output.path.set("C:/Users/x/一个名字非常非常长的视频文件夹/PinShot_20261214.mp4")
   for en in [false, true] {
     english.set(en)
     for fmt in [0, 2, 3] {
-      rec_exp_fmt.set(fmt)
-      for ph in [5, 6] {
+      output.fmt.set(fmt)
+      for ph in [RecPhase::Exporting, RecPhase::Saved] {
         rec_compact_reset()
         rec_compact_fold(t)
-        rec_exp_pct.set(100)
-        if ph == 6 {
-          rec_phase.set(6)
+        output.pct.set(100)
+        if ph == RecPhase::Saved {
+          rec.phase.set(RecPhase::Saved)
           t.frame(ms=16.0)
           t.frame(ms=400.0)
         }
         let card = match rec_compact_card(t) {
           Some(c) => c
-          None => panic("english=\{en} fmt=\{fmt} phase=\{ph}: no folded bar")
+          None => panic("english=\{en} fmt=\{fmt} phase=\{ph.to_string()}: no folded bar")
         }
         let faults = t.squeeze_faults()
         if faults.length() > 0 {
-          panic("english=\{en} fmt=\{fmt} phase=\{ph}: \{faults[0]}")
+          panic("english=\{en} fmt=\{fmt} phase=\{ph.to_string()}: \{faults[0]}")
         }
         for wd in t.words() {
           if wd.1 < card.x + 8.0 - 0.5 || wd.1 + wd.3 > card.x + card.w - 8.0 + 0.5 || wd.2 < card.y - 0.5 || wd.2 + wd.4 > card.y + card.h + 0.5 {
-            panic("english=\{en} fmt=\{fmt} phase=\{ph}: \"\{wd.0}\" at \{wd.1},\{wd.2} \{wd.3}x\{wd.4} spills out of the bar at \{card.x},\{card.y}")
+            panic("english=\{en} fmt=\{fmt} phase=\{ph.to_string()}: \"\{wd.0}\" at \{wd.1},\{wd.2} \{wd.3}x\{wd.4} spills out of the bar at \{card.x},\{card.y}")
           }
         }
       }
     }
   }
-  rec_exp_bytes.set(0.0)
+  output.bytes.set(0.0)
   rec_compact_test_done(t, saved)
 }
 
@@ -296,7 +296,7 @@ test "record: a press on the export window taps only within 4pt; past that it mo
   t.frame(ms=16.0)
   ui::view_host_pointer(1, 103.0, 102.0, 0, 20.0)
   t.frame(ms=16.0)
-  if rec_moving.untracked() {
+  if rec_ui.moving.untracked() {
     panic("a press that went 3pt was taken for a move")
   }
   ui::view_host_pointer(2, 103.0, 102.0, 0, 30.0)
@@ -308,15 +308,15 @@ test "record: a press on the export window taps only within 4pt; past that it mo
   t.frame(ms=16.0)
   ui::view_host_pointer(1, 106.0, 100.0, 0, 50.0)
   t.frame(ms=16.0)
-  if !rec_moving.untracked() {
+  if !rec_ui.moving.untracked() {
     panic("a press that went 6pt did not move the window")
   }
   ui::view_host_pointer(1, 160.0, 140.0, 0, 60.0)
   t.frame(ms=16.0)
   ui::view_host_pointer(2, 160.0, 140.0, 0, 70.0)
   t.frame(ms=16.0)
-  if taps.v != 1 || rec_moving.untracked() {
-    panic("a move tapped too (taps \{taps.v}) or was still held after the release (\{rec_moving.untracked()})")
+  if taps.v != 1 || rec_ui.moving.untracked() {
+    panic("a move tapped too (taps \{taps.v}) or was still held after the release (\{rec_ui.moving.untracked()})")
   }
   t.frames_unjudged(false)
   t.dispose()
@@ -336,11 +336,11 @@ test "record: a press on the export window taps only within 4pt; past that it mo
   if cx != 2560 - 800 + pad_r || cy != 1400 - 600 + pad_b {
     panic("a move far past the bottom-right went to \{cx},\{cy}")
   }
-  rec_part.v = saved.0
-  rec_work.v = saved.1
-  rec_scale.v = saved.2
-  rec_phase.set(0)
-  rec_ms.set(0)
+  rec.part.set(saved.0)
+  rec.work = saved.1
+  rec.scale = saved.2
+  rec.phase.set(RecPhase::Ready)
+  timeline.ms.set(0)
 }
 
 test "record: an export due to fold while the editor is being moved folds once let go, and not at all if cancelled first" {
@@ -364,31 +364,31 @@ test "record: an export due to fold while the editor is being moved folds once l
   let cy = v.y + v.h * 0.5
   let mut at = 1000.0
   for cancel in [false, true] {
-    rec_phase.set(4)
+    rec.phase.set(RecPhase::Editing)
     t.frame(ms=16.0)
-    rec_phase.set(5)
+    rec.phase.set(RecPhase::Exporting)
     t.frame(ms=16.0)
     at += 100.0
     ui::view_host_pointer(0, cx, cy, 0, at)
     t.frame(ms=16.0)
     ui::view_host_pointer(1, cx + 30.0, cy + 10.0, 0, at + 10.0)
     t.frame(ms=16.0)
-    if !rec_moving.untracked() {
+    if !rec_ui.moving.untracked() {
       panic("cancel=\{cancel}: dragging the video during the export did not move the window")
     }
     t.frame(ms=rec_compact_after_ms + 200.0)
-    if rec_compact.untracked() {
+    if rec_ui.compact.untracked() {
       panic("cancel=\{cancel}: the editor folded under the press moving it")
     }
     if cancel {
-      rec_phase.set(4)
+      rec.phase.set(RecPhase::Editing)
       t.frame(ms=16.0)
     }
     ui::view_host_pointer(2, cx + 30.0, cy + 10.0, 0, at + 20.0)
     t.frame(ms=16.0)
     t.frame(ms=400.0)
-    if rec_compact.untracked() == cancel {
-      panic("cancel=\{cancel}: let go, the editor is folded=\{rec_compact.untracked()}")
+    if rec_ui.compact.untracked() == cancel {
+      panic("cancel=\{cancel}: let go, the editor is folded=\{rec_ui.compact.untracked()}")
     }
     rec_compact_reset()
   }
@@ -418,7 +418,7 @@ test "record: dragging the video or the editor's gaps moves the window, a click 
   t.frame(ms=16.0)
   ui::view_host_pointer(1, cx + 30.0, cy + 10.0, 0, 1010.0)
   t.frame(ms=16.0)
-  if !rec_moving.untracked() {
+  if !rec_ui.moving.untracked() {
     panic("dragging the video 30pt did not move the window")
   }
   ui::view_host_pointer(2, cx + 30.0, cy + 10.0, 0, 1020.0)
@@ -428,7 +428,7 @@ test "record: dragging the video or the editor's gaps moves the window, a click 
   t.frame(ms=16.0)
   ui::view_host_pointer(1, cx + 30.0, gap_y, 0, 1110.0)
   t.frame(ms=16.0)
-  if !rec_moving.untracked() {
+  if !rec_ui.moving.untracked() {
     panic("dragging the gap under the video did not move the window")
   }
   ui::view_host_pointer(2, cx + 30.0, gap_y, 0, 1120.0)
@@ -442,7 +442,7 @@ test "record: dragging the video or the editor's gaps moves the window, a click 
   t.frame(ms=16.0)
   ui::view_host_pointer(1, tx + 40.0, play_y, 0, 1210.0)
   t.frame(ms=16.0)
-  if rec_moving.untracked() {
+  if rec_ui.moving.untracked() {
     panic("dragging the trim track moved the window")
   }
   ui::view_host_pointer(2, tx + 40.0, play_y, 0, 1220.0)

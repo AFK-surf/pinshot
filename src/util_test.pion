@@ -1,0 +1,23 @@
+test "rect_between and within" {
+  let r = rect_between(10, 20, 4, 2)
+  assert_eq(r, Rect::{ x: 4, y: 2, w: 6, h: 18 })
+  match Rect::{ x: -5, y: 5, w: 20, h: 10 }.within(10, 10) {
+    Some(w) => assert_eq(w, Rect::{ x: 0, y: 5, w: 10, h: 5 })
+    None => assert_true(false)
+  }
+  assert_true(Rect::{ x: 20, y: 5, w: 20, h: 10 }.within(10, 10).is_none())
+}
+
+test "num" {
+  assert_eq(num(1.0), "1")
+  assert_eq(num(1.256), "1.26")
+}
+
+test "superellipse_params and superellipse_rect_path" {
+  let (rr, c) = superellipse_params(100.0, 60.0, 12.0)
+  assert_eq(num(rr), "15")
+  assert_true(c > 3.5 && c < 3.6)
+  let p = superellipse_rect_path(0.0, 0.0, 100.0, 60.0, 12.0)
+  assert_true(p.starts_with("M15 0H85C"))
+  assert_true(p.ends_with("Z"))
+}

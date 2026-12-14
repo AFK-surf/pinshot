@@ -1,4 +1,4 @@
-struct RecMp4Sample {
+val struct RecMp4Sample {
   pts : Int64
   at : Double
   size : Int
@@ -20,58 +20,96 @@ struct RecPlayClock {
   going : Bool
 }
 
-let rec_play_clock : signals::Signal[RecPlayClock] = signals::signal_ref(RecPlayClock::{ pos: 0.0, at: 0.0, going: false })
 
-let rec_player_ready : signals::Signal[Bool] = signals::signal(false)
+struct RecTimeline {
+  ms : signals::Signal[Int]
+  start : signals::Signal[Int]
+  end : signals::Signal[Int]
+  at : signals::Signal[Int]
+  playing : signals::Signal[Bool]
+  drag : signals::Signal[Int]
+}
 
-let rec_player_has_frame : signals::Signal[Bool] = signals::signal(false)
+let timeline : RecTimeline = RecTimeline::{
+  ms: signals::signal(0),
+  start: signals::signal(0),
+  end: signals::signal(0),
+  at: signals::signal(0),
+  playing: signals::signal(false),
+  drag: signals::signal(0),
+}
 
-let rec_player_track : signals::Ref[Option[RecMp4Track]] = signals::ref_new(None)
+fn trim_bounds(total : Int, start : Int, end : Int) -> (Int, Int) {
+  if total <= 0 { return (0, 0) }
+  let s = clampi(start, 0, total)
+  let e = if end <= 0 || end > total { total } else { end }
+  if e > s { (s, e) } else { (0, total) }
+}
 
-let rec_player_stream : signals::Ref[Option[ui::Stream]] = signals::ref_new(None)
+fn rec_trim_bounds() -> (Int, Int) {
+  trim_bounds(timeline.ms.get(), timeline.start.get(), timeline.end.get())
+}
 
-let rec_player_next : signals::Ref[Int] = signals::ref_new(0)
+fn RecTimeline::bounds(self : RecTimeline) -> (Int, Int) {
+  trim_bounds(self.ms.untracked(), self.start.untracked(), self.end.untracked())
+}
 
-let rec_player_shown_k : signals::Ref[Int] = signals::ref_new(-1)
+struct RecPlayer {
+  clock : signals::Signal[RecPlayClock]
+  ready : signals::Signal[Bool]
+  has_frame : signals::Signal[Bool]
+  mut track : Option[RecMp4Track]
+  mut stream : Option[ui::Stream]
+  mut next : Int
+  mut shown_k : Int
+  mut drained : Bool
+  mut waiting : Double
+  mut waited_at : Double
+  mut scrub_frames : Int
+  mut scrub_frame_ms : Double
+  mut scrub_no_drain : Bool
+  mut warm : Double
+  mut warm_pos : Double
+  mut warm_since : Double
+  in_flight : Array[Double]
+  mut in_flight_at : Double
+  mut stalled : Bool
+  mut later : Option[Double]
+  mut step_to : Option[Double]
+  mut due : () -> Unit
+  mut rest : () -> Unit
+  mut watchdog : () -> Unit
+  mut retry : () -> Unit
+  mut root : Option[view::View]
+}
 
-let rec_player_drained : signals::Ref[Bool] = signals::ref_new(true)
-
-let rec_player_waiting : signals::Ref[Double] = signals::ref_new(-1.0)
-
-let rec_player_waited_at : signals::Ref[Double] = signals::ref_new(0.0)
-
-let rec_player_scrub_at : signals::Ref[Double] = signals::ref_new(-1.0)
-
-let rec_player_scrub_frames : signals::Ref[Int] = signals::ref_new(0)
-
-let rec_player_scrub_frame_ms : signals::Ref[Double] = signals::ref_new(0.8)
-
-let rec_player_scrub_no_drain : signals::Ref[Bool] = signals::ref_new(true)
-
-let rec_player_warm : signals::Ref[Double] = signals::ref_new(-1.0)
-
-let rec_player_warm_pos : signals::Ref[Double] = signals::ref_new(0.0)
-
-let rec_player_warm_since : signals::Ref[Double] = signals::ref_new(0.0)
-
-let rec_player_in_flight : Array[Double] = []
-
-let rec_player_in_flight_at : signals::Ref[Double] = signals::ref_new(0.0)
-
-let rec_player_stalled : signals::Ref[Bool] = signals::ref_new(false)
-
-let rec_player_later : signals::Ref[Option[Double]] = signals::ref_new(None)
-
-let rec_player_step_to : signals::Ref[Option[Double]] = signals::ref_new(None)
-
-let rec_player_due : signals::Ref[() -> Unit] = signals::ref_new(fn() {  })
-
-let rec_player_rest : signals::Ref[() -> Unit] = signals::ref_new(fn() {  })
-
-let rec_player_watchdog : signals::Ref[() -> Unit] = signals::ref_new(fn() {  })
-
-fn rp_now_ms() -> Double {
-  hostapi::now()
+let player : RecPlayer = RecPlayer::{
+  clock: signals::signal_ref(RecPlayClock::{ pos: 0.0, at: 0.0, going: false }),
+  ready: signals::signal(false),
+  has_frame: signals::signal(false),
+  track: None,
+  stream: None,
+  next: 0,
+  shown_k: -1,
+  drained: true,
+  waiting: -1.0,
+  waited_at: 0.0,
+  scrub_frames: 0,
+  scrub_frame_ms: 0.8,
+  scrub_no_drain: true,
+  warm: -1.0,
+  warm_pos: 0.0,
+  warm_since: 0.0,
+  in_flight: [],
+  in_flight_at: 0.0,
+  stalled: false,
+  later: None,
+  step_to: None,
+  due: fn() {},
+  rest: fn() {},
+  watchdog: fn() {},
+  retry: fn() {},
+  root: None,
 }
 
 fn rp_be16(b : Bytes, i : Int) -> Int {
@@ -94,298 +132,201 @@ fn rp_be64(b : Bytes, i : Int) -> Int64 {
   (rp_be32(b, i) << 32) | rp_be32(b, i + 4)
 }
 
-fn rp_four(b : Bytes, i : Int) -> String {
-  let s = StringBuilder::new()
-  for k in 0..<4 {
-    s.write_char(int_to_char(b[i + k].to_int()))
-  }
-  s.to_string()
+fn rp_box(b : Bytes, at : Int, limit : Int64) -> Option[(String, Int, Int64)] {
+  if at < 0 || limit < 8L || b.length() - at < 8 { return None }
+  let size = rp_be32(b, at)
+  let header = if size == 1L { 16 } else { 8 }
+  if b.length() - at < header { return None }
+  let n = if size == 1L { rp_be64(b, at + 8) } else if size == 0L { limit } else { size }
+  if n < header.to_int64() || n > limit { return None }
+  Some((b.slice(at + 4, at + 8).to_string(), header, n))
 }
 
-fn rp_bytes_slice(b : Bytes, s : Int, e : Int) -> Bytes {
-  if e <= s || s < 0 || e > b.length() {
-    return "".to_bytes()
-  }
-  let sb = StringBuilder::new()
-  for i in s..<e {
-    sb.write_byte(b[i])
-  }
-  sb.to_string().to_bytes()
-}
-
-fn rp_mp4_boxes(b : Bytes, start : Int, end : Int) -> Array[(String, Int, Int)] {
-  let out : Array[(String, Int, Int)] = []
+fn rp_find(b : Bytes, start : Int, end : Int, path : Array[String]) -> Option[(Int, Int)] {
+  if start < 0 || end > b.length() { return None }
   let mut i = start
-  while i + 8 <= end {
-    let size = rp_be32(b, i)
-    let kind = rp_four(b, i + 4)
-    let (head, whole) = if size == 1L && i + 16 <= end {
-      (16, rp_be64(b, i + 8))
-    } else if size == 0L {
-      (8, (end - i).to_int64())
-    } else {
-      (8, size)
+  let mut stop = end
+  for name in path {
+    while true {
+      guard rp_box(b, i, (stop - i).to_int64()) is Some((kind, head, n)) else { return None }
+      if kind == name {
+        stop = i + n.to_int()
+        i += head
+        break
+      }
+      i += n.to_int()
     }
-    if whole < head.to_int64() || i.to_int64() + whole > end.to_int64() {
-      break
-    }
-    out.push((kind, i + head, i + whole.to_int()))
-    i = i + whole.to_int()
   }
-  out
+  Some((i, stop))
 }
 
-fn rp_mp4_find(b : Bytes, start : Int, end : Int, path : Array[String], depth : Int) -> Option[(Int, Int)] {
-  for box in rp_mp4_boxes(b, start, end) {
-    let (kind, s, e) = box
-    if kind == path[depth] {
-      if depth + 1 == path.length() {
-        return Some((s, e))
-      }
-      match rp_mp4_find(b, s, e, path, depth + 1) {
-        Some(r) => return Some(r)
-        None => ()
-      }
-    }
-  }
-  None
-}
-
-fn rp_mp4_moov() -> Option[Bytes] {
-  let total = ps_rec_master_size()
-  if total < 16.0 {
-    return None
-  }
-  let mut at = 0.0
-  while at + 8.0 <= total {
-    let h = ps_rec_master_read(at, 16)
-    if h.length() < 8 {
-      return None
-    }
-    let size = rp_be32(h, 0)
-    let kind = rp_four(h, 4)
-    let (head, whole) = if size == 1L && h.length() >= 16 {
-      (16.0, rp_be64(h, 8).to_double())
-    } else if size == 0L {
-      (8.0, total - at)
-    } else {
-      (8.0, size.to_double())
-    }
-    if whole < head || at + whole > total {
-      return None
-    }
+// Sample offsets address the master, not the bounded moov buffer.
+fn rp_mp4_video_track(total : Int64, read : (Double, Int) -> Bytes) -> Option[RecMp4Track] {
+  let mut at = 0L
+  for _ in 0..<65536 {
+    if total - at < 8L { return None }
+    let h = read(at.to_double(), 16)
+    guard rp_box(h, 0, total - at) is Some((kind, header, size)) else { return None }
     if kind == "moov" {
-      let len = (whole - head).to_int()
-      if len <= 0 || len > 32 * 1024 * 1024 {
-        return None
-      }
-      let b = ps_rec_master_read(at + head, len)
-      return if b.length() == len { Some(b) } else { None }
+      let len = size - header.to_int64()
+      if len <= 0L || len > 33554432L { return None }
+      let b = read(at.to_double() + header.to_double(), len.to_int())
+      if b.length() != len.to_int() { return None }
+      return rp_video_track(b, total)
     }
-    at = at + whole
+    at += size
   }
   None
 }
 
-fn rp_mp4_video_track() -> Option[RecMp4Track] {
-  let b = match rp_mp4_moov() {
-    Some(v) => v
-    None => return None
-  }
-  let n = b.length()
-  let movie_scale = match rp_mp4_find(b, 0, n, ["mvhd"], 0) {
-    Some((s, _)) => (if b[s].to_int() == 1 { rp_be32(b, s + 20) } else { rp_be32(b, s + 12) }).to_int()
-    None => 1000
-  }
-  for box in rp_mp4_boxes(b, 0, n) {
-    let (kind, s, e) = box
-    if kind != "trak" {
-      continue
-    }
-    let hkind = match rp_mp4_find(b, s, e, ["mdia", "hdlr"], 0) {
-      Some((hs, _)) => rp_four(b, hs + 8)
-      None => ""
-    }
-    if hkind != "vide" {
-      continue
-    }
-    let timescale = match rp_mp4_find(b, s, e, ["mdia", "mdhd"], 0) {
-      Some((ms, _)) => (if b[ms].to_int() == 1 { rp_be32(b, ms + 20) } else { rp_be32(b, ms + 12) }).to_int()
-      None => 0
-    }
-    if timescale <= 0 {
-      continue
-    }
-    let (ts, te) = match rp_mp4_find(b, s, e, ["mdia", "minf", "stbl"], 0) {
-      Some(v) => v
-      None => continue
-    }
-    let (ds, de) = match rp_mp4_find(b, ts, te, ["stsd"], 0) {
-      Some(v) => v
-      None => continue
-    }
+fn rp_timescale(b : Bytes, box : Option[(Int, Int)]) -> Int {
+  guard box is Some((s, e)) && e > s else { return 0 }
+  let at = s + (if b[s].to_int() == 1 { 20 } else { 12 })
+  if at + 4 <= e { rp_be32(b, at).to_int() } else { 0 }
+}
+
+fn rp_table_count(b : Bytes, s : Int, e : Int, stride : Int) -> Int {
+  if e - s < 8 { return -1 }
+  let count = rp_be32(b, s + 4)
+  if count > ((e - s - 8) / stride).to_int64() { -1 } else { count.to_int() }
+}
+
+fn rp_video_track(b : Bytes, total : Int64) -> Option[RecMp4Track] {
+  let movie_scale = rp_timescale(b, rp_find(b, 0, b.length(), ["mvhd"]))
+  let mut next = 0
+  while next < b.length() {
+    guard rp_find(b, next, b.length(), ["trak"]) is Some((s, e)) else { return None }
+    next = e
+    guard rp_find(b, s, e, ["mdia", "hdlr"]) is Some((hs, he)) && he - hs >= 12 else { continue }
+    if b.slice(hs + 8, hs + 12).to_string() != "vide" { continue }
+    let timescale = rp_timescale(b, rp_find(b, s, e, ["mdia", "mdhd"]))
+    if timescale <= 0 { return None }
+    guard rp_find(b, s, e, ["mdia", "minf", "stbl"]) is Some((ts, te)) else { return None }
+    let table = fn(name : String) { rp_find(b, ts, te, [name]) }
+    guard table("stsd") is Some((ds, de)) && de - ds >= 8 && rp_be32(b, ds + 4) > 0L else { return None }
     let entry = ds + 8
-    if entry + 8 + 78 > de {
-      continue
+    guard rp_box(b, entry, (de - entry).to_int64()) is Some((codec, head, size)) else { return None }
+    let start = entry + head
+    let end = entry + size.to_int()
+    if end - start < 78 { return None }
+    let width = rp_be16(b, start + 24)
+    let height = rp_be16(b, start + 26)
+    if width == 0 || height == 0 { return None }
+    let config_name = match codec {
+      "avc1" | "avc3" => "avcC"
+      "hvc1" | "hev1" => "hvcC"
+      "av01" => "av1C"
+      _ => return None
     }
-    let entry_end = entry + rp_be32(b, entry).to_int()
-    if entry_end > de {
-      continue
-    }
-    let codec = rp_four(b, entry + 4)
-    let width = rp_be16(b, entry + 8 + 24)
-    let height = rp_be16(b, entry + 8 + 26)
-    let rec_name = if codec.starts_with("hv") || codec.starts_with("he") {
-      "hvcC"
-    } else if codec == "av01" {
-      "av1C"
-    } else {
-      "avcC"
-    }
-    let config = match rp_mp4_find(b, entry + 8 + 78, entry_end, [rec_name], 0) {
-      Some((cs, ce)) => rp_bytes_slice(b, cs, ce)
-      None => "".to_bytes()
-    }
-    if config.length() == 0 {
-      continue
-    }
-    let (zs, _) = match rp_mp4_find(b, ts, te, ["stsz"], 0) {
-      Some(v) => v
-      None => continue
-    }
-    let fixed = rp_be32(b, zs + 4).to_int()
-    let count = rp_be32(b, zs + 8).to_int()
-    if count <= 0 {
-      continue
-    }
-    let size_of = fn(i : Int) { if fixed != 0 { fixed } else { rp_be32(b, zs + 12 + i * 4).to_int() } }
-    let dts = Array::make(count, 0L)
-    match rp_mp4_find(b, ts, te, ["stts"], 0) {
-      Some((ss, _)) => {
-        let entries = rp_be32(b, ss + 4).to_int()
-        let mut i = 0
-        let mut t = 0L
-        for k in 0..<entries {
-          let c = rp_be32(b, ss + 8 + k * 8).to_int()
-          let d = rp_be32(b, ss + 12 + k * 8)
-          for _ in 0..<c {
-            if i < count {
-              dts[i] = t
-              i = i + 1
-            }
-            t = t + d
-          }
-        }
-      }
-      None => continue
-    }
-    let pts = dts.copy()
-    match rp_mp4_find(b, ts, te, ["ctts"], 0) {
-      Some((cs, _)) => {
-        let signed = b[cs].to_int() == 1
-        let entries = rp_be32(b, cs + 4).to_int()
-        let mut i = 0
-        for k in 0..<entries {
-          let c = rp_be32(b, cs + 8 + k * 8).to_int()
-          let o = if signed { rp_be32s(b, cs + 12 + k * 8) } else { rp_be32(b, cs + 12 + k * 8) }
-          for _ in 0..<c {
-            if i < count {
-              pts[i] = dts[i] + o
-              i = i + 1
-            }
-          }
-        }
-      }
-      None => ()
-    }
-    let keys = Array::make(count, true)
-    match rp_mp4_find(b, ts, te, ["stss"], 0) {
-      Some((ks, _)) => {
-        for fi in 0..<keys.length() {
-          keys[fi] = false
-        }
-        let entries = rp_be32(b, ks + 4).to_int()
-        for k in 0..<entries {
-          let idx = rp_be32(b, ks + 8 + k * 4).to_int() - 1
-          if idx >= 0 && idx < count {
-            keys[idx] = true
-          }
-        }
-      }
-      None => ()
-    }
-    let chunks : Array[Double] = []
-    match rp_mp4_find(b, ts, te, ["stco"], 0) {
-      Some((cs, _)) => {
-        for k in 0..<rp_be32(b, cs + 4).to_int() {
-          chunks.push(rp_be32(b, cs + 8 + k * 4).to_double())
-        }
-      }
-      None =>
-        match rp_mp4_find(b, ts, te, ["co64"], 0) {
-          Some((cs, _)) => {
-            for k in 0..<rp_be32(b, cs + 4).to_int() {
-              chunks.push(rp_be64(b, cs + 8 + k * 8).to_double())
-            }
-          }
-          None => continue
-        }
-    }
-    let (sc, _) = match rp_mp4_find(b, ts, te, ["stsc"], 0) {
-      Some(v) => v
-      None => continue
-    }
-    let runs = rp_be32(b, sc + 4).to_int()
-    let offsets = Array::make(count, 0.0)
-    let mut si = 0
-    for r in 0..<runs {
-      let first = rp_be32(b, sc + 8 + r * 12).to_int() - 1
-      let per = rp_be32(b, sc + 12 + r * 12).to_int()
-      let last = if r + 1 < runs { rp_be32(b, sc + 8 + (r + 1) * 12).to_int() - 1 } else { chunks.length() }
-      let lim = if last < chunks.length() { last } else { chunks.length() }
-      for c in first..<lim {
-        let mut place = chunks[c]
-        for _ in 0..<per {
-          if si < count {
-            offsets[si] = place
-            place = place + size_of(si).to_double()
-            si = si + 1
-          }
-        }
-      }
-    }
+    guard rp_find(b, start + 78, end, [config_name]) is Some((cs, ce)) && cs < ce else { return None }
+    let config = b.slice(cs, ce)
     let mut shift = 0L
-    match rp_mp4_find(b, s, e, ["edts", "elst"], 0) {
-      Some((es, _)) => {
-        let v1 = b[es].to_int() == 1
-        let entries = rp_be32(b, es + 4).to_int()
-        let step = if v1 { 20 } else { 12 }
-        let mut k = 0
-        let mut done = false
-        while k < entries && !done {
-          let o = es + 8 + k * step
-          let dur = if v1 { rp_be64(b, o) } else { rp_be32(b, o) }
-          let media = if v1 { rp_be64(b, o + 8) } else { rp_be32s(b, o + 4) }
-          if media == -1L {
-            if movie_scale > 0 {
-              shift = shift + dur * timescale.to_int64() / movie_scale.to_int64()
-            }
-          } else {
-            shift = shift - media
-            done = true
-          }
-          k = k + 1
+    if rp_find(b, s, e, ["edts", "elst"]) is Some((es, ee)) {
+      if ee - es < 8 { return None }
+      let v1 = b[es].to_int() == 1
+      let step = if v1 { 20 } else { 12 }
+      let entries = rp_table_count(b, es, ee, step)
+      if entries < 0 { return None }
+      for k in 0..<entries {
+        let o = es + 8 + k * step
+        let media = if v1 { rp_be64(b, o + 8) } else { rp_be32s(b, o + 4) }
+        if media != -1L {
+          shift -= media
+          break
         }
+        let dur = if v1 { rp_be64(b, o) } else { rp_be32(b, o) }
+        if movie_scale <= 0 || dur < 0L || dur > 9223372036854775807L / timescale.to_int64() { return None }
+        shift += dur * timescale.to_int64() / movie_scale.to_int64()
       }
-      None => ()
     }
-    let samples : Array[RecMp4Sample] = []
-    for k in 0..<count {
-      samples.push(RecMp4Sample::{ pts: pts[k] + shift, at: offsets[k], size: size_of(k), key: keys[k] })
-    }
+    guard rp_samples(b, table, total, shift) is Some(samples) else { return None }
     return Some(RecMp4Track::{ codec, timescale, width, height, config, samples })
   }
   None
+}
+
+fn rp_samples(
+  b : Bytes,
+  table : (String) -> Option[(Int, Int)],
+  total : Int64,
+  shift : Int64,
+) -> Option[Array[RecMp4Sample]] {
+  guard table("stsz") is Some((zs, ze)) && ze - zs >= 12 else { return None }
+  let fixed = rp_be32(b, zs + 4).to_int()
+  let count = rp_be32(b, zs + 8).to_int()
+  if count <= 0 || count > 4194304 || fixed < 0 || (fixed == 0 && count > (ze - zs - 12) / 4) { return None }
+  guard table("stsc") is Some((sc, se)) else { return None }
+  let runs = rp_table_count(b, sc, se, 12)
+  if runs <= 0 || rp_be32(b, sc + 8) != 1L { return None }
+  let (co, end, stride) = match table("stco") {
+    Some((s, e)) => (s, e, 4)
+    None => match table("co64") {
+      Some((s, e)) => (s, e, 8)
+      None => return None
+    }
+  }
+  let chunks = rp_table_count(b, co, end, stride)
+  if chunks < runs || chunks > count { return None }
+  let samples : Array[RecMp4Sample] = []
+  let sync = table("stss")
+  for r in 0..<runs {
+    let row = sc + 8 + r * 12
+    let first = rp_be32(b, row).to_int() - 1
+    let last = if r + 1 < runs { rp_be32(b, row + 12).to_int() - 1 } else { chunks }
+    let per = rp_be32(b, row + 4).to_int()
+    if first < 0 || last > chunks || last <= first || per <= 0 || per > (count - samples.length()) / (last - first) { return None }
+    for chunk in first..<last {
+      let i = co + 8 + chunk * stride
+      let mut offset = if stride == 8 { rp_be64(b, i) } else { rp_be32(b, i) }
+      for _ in 0..<per {
+        let size = if fixed != 0 { fixed } else { rp_be32(b, zs + 12 + samples.length() * 4).to_int() }
+        if size <= 0 || size > 33554432 || offset < 0L || offset > total - size.to_int64() { return None }
+        samples.push(RecMp4Sample::{ pts: shift, at: offset.to_double(), size, key: sync.is_none() })
+        offset += size.to_int64()
+      }
+    }
+  }
+  if samples.length() != count { return None }
+  for name in ["stts", "ctts"] {
+    guard table(name) is Some((s, e)) else {
+      if name == "stts" { return None }
+      continue
+    }
+    let entries = rp_table_count(b, s, e, 8)
+    let decoding = name == "stts"
+    if entries <= 0 || entries > count { return None }
+    let mut i = 0
+    let mut dts = shift
+    for j in 0..<entries {
+      let row = s + 8 + j * 8
+      let n = rp_be32(b, row).to_int()
+      if n <= 0 || n > count - i { return None }
+      let dt = if !decoding && b[s].to_int() == 1 { rp_be32s(b, row + 4) } else { rp_be32(b, row + 4) }
+      for _ in 0..<n {
+        let x = samples[i]
+        let pts = if decoding { dts } else { x.pts + dt }
+        samples[i] = RecMp4Sample::{ ..x, pts }
+        dts += dt
+        i += 1
+      }
+    }
+    if i != count { return None }
+  }
+  if sync is Some((s, e)) {
+    let n = rp_table_count(b, s, e, 4)
+    if n <= 0 || n > count { return None }
+    for j in 0..<n {
+      let idx = rp_be32(b, s + 8 + j * 4).to_int() - 1
+      if idx < 0 || idx >= count { return None }
+      samples[idx] = RecMp4Sample::{ ..samples[idx], key: true }
+    }
+  }
+  if !samples[0].key { return None }
+  // Binary search requires presentation order. Reordered masters use native frame extraction.
+  for i in 1..<count {
+    if samples[i].pts < samples[i - 1].pts { return None }
+  }
+  Some(samples)
 }
 
 fn rp_sample_ms(t : RecMp4Track, k : Int) -> Double {
@@ -418,31 +359,33 @@ fn rp_sample_at(t : RecMp4Track, ms : Double) -> Int {
 }
 
 fn rec_player_cancel_timers() -> Unit {
-  (rec_player_due.v)()
-  rec_player_due.v = fn() {  }
-  (rec_player_rest.v)()
-  rec_player_rest.v = fn() {  }
-  (rec_player_watchdog.v)()
-  rec_player_watchdog.v = fn() {  }
+  (player.retry)()
+  player.retry = fn() {}
+  (player.due)()
+  player.due = fn() {}
+  (player.rest)()
+  player.rest = fn() {}
+  (player.watchdog)()
+  player.watchdog = fn() {}
 }
 
 fn rec_player_arm_watchdog(w : Double, frames : Int) -> Unit {
-  (rec_player_watchdog.v)()
-  rec_player_watchdog.v = fn() {  }
-  match rec_root.v {
+  (player.watchdog)()
+  player.watchdog = fn() {}
+  match player.root {
     Some(r) => {
       let patience = dmax(120.0, frames.to_double() * 5.0)
-      rec_player_watchdog.v = r.at_moment(
-        rp_now_ms() + patience,
+      player.watchdog = r.at_moment(
+        dmax(r.cause_at(), hostapi::now()) + patience,
         fn() {
-          rec_player_watchdog.v = fn() {  }
-          if rec_player_waiting.v == w && !rec_player_drained.v {
-            rec_player_scrub_no_drain.v = false
-            match rec_player_stream.v {
+          player.watchdog = fn() {}
+          if player.waiting == w && !player.drained {
+            player.scrub_no_drain = false
+            match player.stream {
               Some(s) => s.flush(drain=true)
               None => ()
             }
-            rec_player_drained.v = true
+            player.drained = true
           }
         },
         later=true,
@@ -456,32 +399,36 @@ fn rec_player_hand(s : ui::Stream, t : RecMp4Track, k : Int, show~ : Bool = true
   let x = t.samples[k]
   let ts = (rp_sample_ms(t, k) * 1000.0).round()
   let data = ps_rec_master_read(x.at, x.size)
-  rec_player_in_flight.push(ts)
-  rec_player_in_flight_at.v = rp_now_ms()
+  player.in_flight.push(ts)
+  player.in_flight_at = hostapi::now()
   s.frame(data, x.key, ts, show=show)
   if show {
-    rec_player_shown_k.v = k
+    player.shown_k = k
   }
   ts
 }
 
 fn rec_player_pos_now() -> Double {
-  let c = rec_play_clock.untracked()
-  let total = dmax(1.0, rec_ms.untracked().to_double())
+  let c = player.clock.untracked()
+  let total = dmax(1.0, timeline.ms.untracked().to_double())
   if c.going {
-    clamp(c.pos + (rp_now_ms() - c.at), 0.0, total)
+    clamp(c.pos + (hostapi::now() - c.at), 0.0, total)
   } else {
     clamp(c.pos, 0.0, total)
   }
 }
 
+fn rec_position_ms() -> Int {
+  if player.ready.untracked() { rec_player_pos_now().round().to_int() } else { timeline.at.untracked() }
+}
+
 fn rec_player_pos_drawn(v : view::View) -> Double {
-  let c = rec_play_clock.get()
-  let total = dmax(1.0, rec_ms.get().to_double())
+  let c = player.clock.get()
+  let total = dmax(1.0, timeline.ms.get().to_double())
   if !c.going {
     return clamp(c.pos, 0.0, total)
   }
-  let t = v.drawn_while(fn(_) { rec_play_clock.get().going })
+  let t = v.drawn_while(fn(_) { player.clock.get().going })
   if t > 1.0e300 {
     clamp(c.pos, 0.0, total)
   } else {
@@ -490,67 +437,65 @@ fn rec_player_pos_drawn(v : view::View) -> Double {
 }
 
 fn rec_player_on_shown(ts : Double) -> Unit {
-  if !rec_player_has_frame.untracked() {
-    match rec_player_stream.v {
-      Some(s) if s.shown_at() == Some(ts) => rec_player_has_frame.set(true)
+  if !player.has_frame.untracked() {
+    match player.stream {
+      Some(s) if s.shown_at() == Some(ts) => player.has_frame.set(true)
       _ => ()
     }
   }
-  for i in 0..<rec_player_in_flight.length() {
-    if (rec_player_in_flight[i] - ts).abs() < 1.0 {
-      let left : Array[Double] = []
-      for j in (i + 1)..<rec_player_in_flight.length() {
-        left.push(rec_player_in_flight[j])
+  for i in 0..<player.in_flight.length() {
+    if (player.in_flight[i] - ts).abs() < 1.0 {
+      let left = player.in_flight.length() - i - 1
+      for j in 0..<left {
+        player.in_flight[j] = player.in_flight[i + 1 + j]
       }
-      rec_player_in_flight.clear()
-      for v in left {
-        rec_player_in_flight.push(v)
-      }
-      rec_player_in_flight_at.v = rp_now_ms()
+      player.in_flight.truncate(left)
+      player.in_flight_at = hostapi::now()
       break
     }
   }
-  if ts == rec_player_waiting.v {
-    rec_player_waiting.v = -1.0
-    (rec_player_watchdog.v)()
-    rec_player_watchdog.v = fn() {  }
-    if rec_player_scrub_frames.v >= 4 {
-      let dt = dmax(1.0, rp_now_ms() - rec_player_waited_at.v - 6.0)
-      let per = clamp(dt / rec_player_scrub_frames.v.to_double(), 0.2, 25.0)
-      rec_player_scrub_frame_ms.v = rec_player_scrub_frame_ms.v * 0.7 + per * 0.3
+  if ts == player.waiting {
+    player.waiting = -1.0
+    (player.watchdog)()
+    player.watchdog = fn() {}
+    if player.scrub_frames >= 4 {
+      let dt = dmax(1.0, hostapi::now() - player.waited_at - 6.0)
+      let per = clamp(dt / player.scrub_frames.to_double(), 0.2, 25.0)
+      player.scrub_frame_ms = player.scrub_frame_ms * 0.7 + per * 0.3
     }
-    rec_player_scrub_frames.v = 0
-    match (rec_player_step_to.v, rec_player_later.v) {
+    player.scrub_frames = 0
+    match (player.step_to, player.later) {
       (Some(at), _) => {
-        rec_player_step_to.v = None
+        player.step_to = None
         rec_player_seek(at)
       }
       (None, Some(at)) => {
-        rec_player_later.v = None
+        player.later = None
         rec_player_show_near(at)
       }
       _ => ()
     }
   }
-  if rec_player_warm.v >= 0.0 && (ts - rec_player_warm.v).abs() < 1.0 {
-    rec_player_warm.v = -1.0
-    if rec_trim_playing.untracked() && rec_trim_drag.untracked() == 0 {
-      rec_play_clock.set(RecPlayClock::{ pos: rec_player_warm_pos.v, at: rp_now_ms(), going: true })
+  if player.warm >= 0.0 && (ts - player.warm).abs() < 1.0 {
+    player.warm = -1.0
+    if timeline.playing.untracked() && timeline.drag.untracked() == 0 {
+      player.clock.set(RecPlayClock::{ pos: player.warm_pos, at: hostapi::now(), going: true })
       rec_player_pump()
     }
-  } else if rec_player_stalled.v && rec_player_in_flight.length() < 8 {
-    rec_player_stalled.v = false
+  } else if player.stalled && player.in_flight.length() < 8 {
+    player.stalled = false
     rec_player_pump()
   }
 }
 
-fn rec_player_open(initial_ms : Int) -> Bool {
+fn rec_player_open(root : Option[view::View], initial_ms : Int) -> Bool {
   rec_player_close()
-  let track = match rp_mp4_video_track() {
+  let track = match rp_mp4_video_track(ps_rec_master_size().to_int64(), ps_rec_master_read) {
     Some(t) => t
     None => return false
   }
-  let ok_codec = if track.codec.starts_with("hv") || track.codec.starts_with("he") {
+  let hevc = track.codec == "hvc1" || track.codec == "hev1"
+  let ok_codec = if hevc {
     ui::h265_here()
   } else if track.codec == "av01" {
     ui::av1_here()
@@ -561,91 +506,81 @@ fn rec_player_open(initial_ms : Int) -> Bool {
     return false
   }
   let s = ui::Stream::new(
-    shown=fn(ts) { rec_player_on_shown(ts) },
+    shown=rec_player_on_shown,
     broken=fn() {
-      rec_player_in_flight.clear()
-      rec_player_stalled.v = false
-      rec_player_warm.v = -1.0
+      player.in_flight.clear()
+      player.stalled = false
+      player.warm = -1.0
     },
   )
-  if track.codec.starts_with("hv") || track.codec.starts_with("he") {
+  if hevc {
     s.hevc(track.config, track.width, track.height)
   } else if track.codec == "av01" {
     s.av1(track.config, track.width, track.height)
   } else {
     s.h264(track.config, track.width, track.height)
   }
-  rec_player_track.v = Some(track)
-  rec_player_stream.v = Some(s)
-  rec_player_next.v = 0
-  rec_player_shown_k.v = -1
-  rec_player_drained.v = true
-  rec_player_scrub_no_drain.v = true
-  rec_player_waiting.v = -1.0
-  rec_player_warm.v = -1.0
-  rec_player_in_flight.clear()
-  rec_player_stalled.v = false
-  rec_player_later.v = None
-  rec_player_step_to.v = None
-  rec_player_has_frame.set(false)
-  rec_player_ready.set(true)
+  player.root = root
+  player.track = Some(track)
+  player.stream = Some(s)
+  player.ready.set(true)
   rec_player_seek(initial_ms.to_double())
   true
 }
 
 fn rec_player_close() -> Unit {
   rec_player_cancel_timers()
-  rec_player_has_frame.set(false)
-  rec_player_ready.set(false)
-  rec_play_clock.set(RecPlayClock::{ pos: rec_trim_at.untracked().to_double(), at: rp_now_ms(), going: false })
-  match rec_player_stream.v {
+  player.has_frame.set(false)
+  player.ready.set(false)
+  player.clock.set(RecPlayClock::{ pos: timeline.at.untracked().to_double(), at: 0.0, going: false })
+  match player.stream {
     Some(s) => s.close()
     None => ()
   }
-  rec_player_stream.v = None
-  rec_player_track.v = None
-  rec_player_in_flight.clear()
-  rec_player_waiting.v = -1.0
-  rec_player_warm.v = -1.0
-  rec_player_later.v = None
-  rec_player_step_to.v = None
-  rec_player_shown_k.v = -1
-  rec_player_next.v = 0
+  player.root = None
+  player.stream = None
+  player.track = None
+  player.drained = true
+  player.scrub_no_drain = true
+  player.stalled = false
+  player.scrub_frames = 0
+  player.in_flight.clear()
+  player.waiting = -1.0
+  player.warm = -1.0
+  player.later = None
+  player.step_to = None
+  player.shown_k = -1
+  player.next = 0
 }
 
 fn rec_player_seek(at : Double) -> Unit {
-  (rec_player_due.v)()
-  rec_player_due.v = fn() {  }
-  (rec_player_rest.v)()
-  rec_player_rest.v = fn() {  }
-  (rec_player_watchdog.v)()
-  rec_player_watchdog.v = fn() {  }
-  rec_player_scrub_frames.v = 0
-  rec_player_later.v = None
-  let total = dmax(1.0, rec_ms.untracked().to_double())
+  rec_player_cancel_timers()
+  player.scrub_frames = 0
+  player.later = None
+  let total = dmax(1.0, timeline.ms.untracked().to_double())
   let pos = clamp(at, 0.0, total)
-  let going = rec_trim_playing.untracked() && rec_trim_drag.untracked() == 0
-  rec_play_clock.set(RecPlayClock::{ pos, at: rp_now_ms(), going })
-  rec_trim_at.set(pos.round().to_int())
-  rec_player_step_to.v = None
-  rec_player_scrub_at.v = pos
-  let (s, t) = match (rec_player_stream.v, rec_player_track.v) {
+  let going = timeline.playing.untracked() && timeline.drag.untracked() == 0
+  player.clock.set(RecPlayClock::{ pos, at: hostapi::now(), going })
+  timeline.at.set(pos.round().to_int())
+  player.step_to = None
+  let (s, t) = match (player.stream, player.track) {
     (Some(sv), Some(tv)) => (sv, tv)
     _ => return
   }
-  if !going && rec_player_waiting.v >= 0.0 && rp_now_ms() - rec_player_waited_at.v < 300.0 {
-    rec_player_step_to.v = Some(pos)
-    match rec_root.v {
+  if !going && player.waiting >= 0.0 && hostapi::now() - player.waited_at < 300.0 {
+    player.step_to = Some(pos)
+    match player.root {
       Some(r) => {
-        let w = rec_player_waiting.v
-        let _ = r.at_moment(
-          rec_player_waited_at.v + 300.0,
+        let w = player.waiting
+        player.retry = r.at_moment(
+          player.waited_at + 300.0,
           fn() {
-            if rec_player_waiting.v == w {
-              match rec_player_step_to.v {
+            player.retry = fn() {}
+            if player.waiting == w {
+              match player.step_to {
                 Some(a) => {
-                  rec_player_waiting.v = -1.0
-                  rec_player_step_to.v = None
+                  player.waiting = -1.0
+                  player.step_to = None
                   rec_player_seek(a)
                 }
                 None => ()
@@ -661,32 +596,32 @@ fn rec_player_seek(at : Double) -> Unit {
   }
   let k = rp_sample_at(t, pos + 0.5)
   let key = rp_key_before(t, k)
-  if !going && rec_player_waiting.v < 0.0 && rec_player_shown_k.v == k {
-    rec_player_next.v = k + 1
+  if !going && player.waiting < 0.0 && player.shown_k == k {
+    player.next = k + 1
     return
   }
   s.flush()
-  rec_player_in_flight.clear()
-  rec_player_stalled.v = false
-  rec_player_waiting.v = -1.0
+  player.in_flight.clear()
+  player.stalled = false
+  player.waiting = -1.0
   for j in key..=k {
     let ts = rec_player_hand(s, t, j, show=j == k)
     if j == k && !going {
-      rec_player_waiting.v = ts
-      rec_player_waited_at.v = rp_now_ms()
+      player.waiting = ts
+      player.waited_at = hostapi::now()
     }
   }
   if !going {
     s.flush(drain=true)
   }
-  rec_player_drained.v = !going
-  rec_player_next.v = k + 1
-  rec_player_warm.v = -1.0
+  player.drained = !going
+  player.next = k + 1
+  player.warm = -1.0
   if going && k + 1 < t.samples.length() {
-    rec_player_warm.v = rec_player_hand(s, t, k + 1, show=true)
-    rec_player_warm_pos.v = rp_sample_ms(t, k + 1)
-    rec_player_warm_since.v = rp_now_ms()
-    rec_player_next.v = k + 2
+    player.warm = rec_player_hand(s, t, k + 1, show=true)
+    player.warm_pos = rp_sample_ms(t, k + 1)
+    player.warm_since = hostapi::now()
+    player.next = k + 2
   }
   if going {
     rec_player_pump()
@@ -706,81 +641,82 @@ fn rec_player_pick_scrub_target(k : Int, key : Int, same_gop_shown : Bool, scrub
 }
 
 fn rec_player_show_near(at : Double) -> Unit {
-  let (s, t) = match (rec_player_stream.v, rec_player_track.v) {
+  let (s, t) = match (player.stream, player.track) {
     (Some(sv), Some(tv)) => (sv, tv)
     _ => return
   }
-  let total = dmax(1.0, rec_ms.untracked().to_double())
+  let total = dmax(1.0, timeline.ms.untracked().to_double())
   let pos = clamp(at, 0.0, total)
   let k = rp_sample_at(t, pos + 0.5)
   let key = rp_key_before(t, k)
-  rec_player_scrub_at.v = pos
-  if rec_player_shown_k.v == k {
+  if player.shown_k == k {
     return
   }
-  let same_gop_live = !rec_player_drained.v && rec_player_next.v > 0 && rp_key_before(t, rec_player_next.v - 1) == key
-  let same_gop_shown = rec_player_shown_k.v >= 0 && rp_key_before(t, rec_player_shown_k.v) == key
-  let budget = clampi((32.0 / dmax(0.2, rec_player_scrub_frame_ms.v)).to_int(), 4, 60)
-  if same_gop_live && k >= rec_player_next.v && rec_player_scrub_no_drain.v {
-    let n = k - rec_player_next.v + 1
+  let same_gop_live = !player.drained && player.next > 0 && rp_key_before(t, player.next - 1) == key
+  let same_gop_shown = player.shown_k >= 0 && rp_key_before(t, player.shown_k) == key
+  let budget = clampi((32.0 / dmax(0.2, player.scrub_frame_ms)).to_int(), 4, 60)
+  if same_gop_live && k >= player.next && player.scrub_no_drain {
+    let n = k - player.next + 1
     if n <= budget * 2 {
-      for j in rec_player_next.v..=k {
+      for j in player.next..=k {
         let ts = rec_player_hand(s, t, j, show=j == k)
         if j == k {
-          rec_player_waiting.v = ts
-          rec_player_waited_at.v = rp_now_ms()
+          player.waiting = ts
+          player.waited_at = hostapi::now()
         }
       }
-      rec_player_scrub_frames.v = n
-      rec_player_next.v = k + 1
-      rec_player_arm_watchdog(rec_player_waiting.v, n)
+      player.scrub_frames = n
+      player.next = k + 1
+      rec_player_arm_watchdog(player.waiting, n)
       return
     }
   }
-  let target = rec_player_pick_scrub_target(k, key, same_gop_shown, rec_player_scrub_frame_ms.v)
-  if rec_player_shown_k.v == target {
+  let target = rec_player_pick_scrub_target(k, key, same_gop_shown, player.scrub_frame_ms)
+  if player.shown_k == target {
     return
   }
   s.flush()
-  rec_player_in_flight.clear()
-  rec_player_stalled.v = false
+  player.in_flight.clear()
+  player.stalled = false
   let n = target - key + 1
   for j in key..=target {
     let ts = rec_player_hand(s, t, j, show=j == target)
     if j == target {
-      rec_player_waiting.v = ts
-      rec_player_waited_at.v = rp_now_ms()
+      player.waiting = ts
+      player.waited_at = hostapi::now()
     }
   }
-  rec_player_scrub_frames.v = n
-  rec_player_next.v = target + 1
-  if rec_player_scrub_no_drain.v {
-    rec_player_drained.v = false
-    rec_player_arm_watchdog(rec_player_waiting.v, n)
+  player.scrub_frames = n
+  player.next = target + 1
+  if player.scrub_no_drain {
+    player.drained = false
+    rec_player_arm_watchdog(player.waiting, n)
   } else {
     s.flush(drain=true)
-    rec_player_drained.v = true
+    player.drained = true
   }
 }
 
 fn rec_player_scrub(at : Double) -> Unit {
-  rec_player_step_to.v = None
-  rec_player_warm.v = -1.0
-  rec_player_stalled.v = false
-  (rec_player_due.v)()
-  rec_player_due.v = fn() {  }
-  let total = dmax(1.0, rec_ms.untracked().to_double())
+  (player.retry)()
+  player.retry = fn() {}
+  player.step_to = None
+  player.warm = -1.0
+  player.stalled = false
+  (player.due)()
+  player.due = fn() {}
+  let total = dmax(1.0, timeline.ms.untracked().to_double())
   let pos = clamp(at, 0.0, total)
-  rec_play_clock.set(RecPlayClock::{ pos, at: rp_now_ms(), going: false })
-  (rec_player_rest.v)()
-  rec_player_rest.v = fn() {  }
-  match rec_root.v {
+  player.clock.set(RecPlayClock::{ pos, at: hostapi::now(), going: false })
+  (player.rest)()
+  player.rest = fn() {}
+  match player.root {
     Some(r) =>
-      rec_player_rest.v = r.at_moment(
-        rp_now_ms() + 120.0,
+      player.rest = r.at_moment(
+        dmax(r.cause_at(), hostapi::now()) + 120.0,
         fn() {
-          rec_player_rest.v = fn() {  }
-          if rec_trim_drag.untracked() != 0 {
+          player.rest = fn() {}
+          if timeline.drag.untracked() != 0 {
             rec_player_seek(pos)
           }
         },
@@ -788,111 +724,103 @@ fn rec_player_scrub(at : Double) -> Unit {
       )
     None => ()
   }
-  if rec_player_waiting.v >= 0.0 && rp_now_ms() - rec_player_waited_at.v < 300.0 {
-    rec_player_later.v = Some(pos)
+  if player.waiting >= 0.0 && hostapi::now() - player.waited_at < 300.0 {
+    player.later = Some(pos)
     return
   }
   rec_player_show_near(pos)
 }
 
 fn rec_player_pump() -> Unit {
-  (rec_player_due.v)()
-  rec_player_due.v = fn() {  }
-  if !rec_trim_playing.untracked() || rec_trim_drag.untracked() != 0 || rec_phase.untracked() < 4 || rec_phase.untracked() == 5 {
+  (player.due)()
+  player.due = fn() {}
+  if !timeline.playing.untracked() || timeline.drag.untracked() != 0 {
     return
   }
-  let (s, t) = match (rec_player_stream.v, rec_player_track.v) {
+  let (s, t) = match (player.stream, player.track) {
     (Some(sv), Some(tv)) => (sv, tv)
     _ => return
   }
-  let root = match rec_root.v {
+  let root = match player.root {
     Some(r) => r
     None => return
   }
-  if rec_player_warm.v >= 0.0 {
-    rec_play_clock.set(RecPlayClock::{ pos: rec_player_warm_pos.v, at: rp_now_ms(), going: true })
-    if rp_now_ms() - rec_player_warm_since.v < 400.0 {
-      rec_player_due.v = root.at_moment(rp_now_ms() + 4.0, fn() { rec_player_pump() }, later=true)
+  if player.warm >= 0.0 {
+    player.clock.set(RecPlayClock::{ pos: player.warm_pos, at: hostapi::now(), going: true })
+    if hostapi::now() - player.warm_since < 400.0 {
+      player.due = root.at_moment(dmax(root.cause_at(), hostapi::now()) + 4.0, rec_player_pump, later=true)
       return
     }
-    rec_player_warm.v = -1.0
+    player.warm = -1.0
   }
-  let (st, en) = rec_trim_bounds_now()
+  let (st, en) = timeline.bounds()
   let p = rec_player_pos_now()
   if p >= en.to_double() - 2.0 {
     rec_player_seek(st.to_double())
     return
   }
-  rec_trim_at.set(clampi(p.round().to_int(), st, en))
-  if rec_player_in_flight.length() >= 8 && rp_now_ms() - rec_player_in_flight_at.v > 500.0 {
-    rec_player_in_flight.clear()
+  timeline.at.set(clampi(p.round().to_int(), st, en))
+  if player.in_flight.length() >= 8 && hostapi::now() - player.in_flight_at > 500.0 {
+    player.in_flight.clear()
   }
   let reached = rp_sample_at(t, p + 0.5)
   let n = t.samples.length()
   let mut backed_up = false
-  if reached >= rec_player_next.v {
+  if reached >= player.next {
     let key = rp_key_before(t, reached)
-    if key > rec_player_next.v {
-      if !rec_player_in_flight.is_empty() {
+    if key > player.next {
+      if !player.in_flight.is_empty() {
         s.flush()
-        rec_player_in_flight.clear()
-        rec_player_stalled.v = false
+        player.in_flight.clear()
+        player.stalled = false
       }
       for j in key..=reached {
         let _ = rec_player_hand(s, t, j, show=j == reached)
       }
-      rec_player_next.v = reached + 1
+      player.next = reached + 1
     } else {
-      let room = 8 - rec_player_in_flight.length()
+      let room = 8 - player.in_flight.length()
       if room <= 0 {
         backed_up = true
       } else {
-        let last = if reached < rec_player_next.v + room - 1 { reached } else { rec_player_next.v + room - 1 }
-        for j in rec_player_next.v..=last {
+        let last = if reached < player.next + room - 1 { reached } else { player.next + room - 1 }
+        for j in player.next..=last {
           let _ = rec_player_hand(s, t, j, show=j == last)
         }
-        rec_player_next.v = last + 1
+        player.next = last + 1
         if last < reached {
           backed_up = true
         }
       }
     }
   }
-  if backed_up {
-    rec_player_stalled.v = true
-    rec_player_due.v = root.at_moment(rp_now_ms() + 10.0, fn() { rec_player_pump() }, later=true)
-  } else if rec_player_next.v < n {
-    let next_ms = rp_sample_ms(t, rec_player_next.v)
-    let target_ms = dmin(next_ms, en.to_double())
-    let wait = dmax(1.0, target_ms - p)
-    rec_player_due.v = root.at_moment(rp_now_ms() + wait, fn() { rec_player_pump() }, later=true)
-  } else {
-    let wait = dmax(1.0, en.to_double() - p)
-    rec_player_due.v = root.at_moment(rp_now_ms() + wait, fn() { rec_player_pump() }, later=true)
-  }
+  player.stalled = backed_up
+  let target = if player.next < n { dmin(rp_sample_ms(t, player.next), en.to_double()) } else { en.to_double() }
+  let wait = if backed_up { 10.0 } else { dmax(1.0, target - p) }
+  player.due = root.at_moment(dmax(root.cause_at(), hostapi::now()) + wait, rec_player_pump, later=true)
 }
 
 fn rec_player_set_playing(on : Bool) -> Unit {
-  if !rec_player_ready.untracked() {
+  if !player.ready.untracked() {
     return
   }
-  let (st, en) = rec_trim_bounds_now()
+  let (st, en) = timeline.bounds()
   let mut p = rec_player_pos_now()
   if on {
     if p < st.to_double() || p >= en.to_double() - 40.0 {
       p = st.to_double()
     }
-    rec_play_clock.set(RecPlayClock::{ pos: p, at: rp_now_ms(), going: true })
-    if rec_player_drained.v || rec_player_shown_k.v < 0 {
+    player.clock.set(RecPlayClock::{ pos: p, at: hostapi::now(), going: true })
+    if player.drained || player.shown_k < 0 {
       rec_player_seek(p)
     } else {
       rec_player_pump()
     }
   } else {
-    (rec_player_due.v)()
-    rec_player_due.v = fn() {  }
-    rec_player_warm.v = -1.0
-    rec_play_clock.set(RecPlayClock::{ pos: p, at: rp_now_ms(), going: false })
-    rec_trim_at.set(clampi(p.round().to_int(), st, en))
+    (player.due)()
+    player.due = fn() {}
+    player.warm = -1.0
+    player.clock.set(RecPlayClock::{ pos: p, at: hostapi::now(), going: false })
+    timeline.at.set(clampi(p.round().to_int(), st, en))
   }
 }

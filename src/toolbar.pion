@@ -1,4 +1,3 @@
-import "hostapi"
 import "kit"
 import "motion"
 import "pixels"
@@ -85,7 +84,7 @@ fn tool_label(t : Tool) -> String {
     Line => "直线 · Shift 锁定角度"
     Pen => "画笔"
     Highlighter =>
-      if hostapi::platform() == 0 {
+      if is_mac() {
         "荧光笔 · ⌥ 自由画 · ⇧ 直线"
       } else {
         "荧光笔 · Alt 自由画 · Shift 直线"
@@ -1149,7 +1148,7 @@ fn ps_tip_shortcut(keys : String, mac~ : Bool = ui::keys_system() == 0) -> Strin
   let mut alt = ""
   let mut key = ""
   for raw in keys.split("+") {
-    match trim_ws(raw) {
+    match raw.trim() {
       "Ctrl" => cmd = "⌘"
       "Alt" => alt = "⌥"
       "Shift" => shift = "⇧"

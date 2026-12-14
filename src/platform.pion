@@ -25,14 +25,6 @@ fn take_ps_buf(p : Ptr) -> Bytes {
   b
 }
 
-fn slice_to_str(b : Bytes) -> String {
-  let mut n = b.length()
-  while n > 0 && b[n - 1] == (0 as Byte) {
-    n -= 1
-  }
-  if n == 0 { "" } else { b.slice(0, n).to_string() }
-}
-
 fn parent_dir(path : String) -> String {
   let mut i = path.length() - 1
   while i >= 0 {
@@ -49,87 +41,6 @@ fn parent_dir(path : String) -> String {
     i -= 1
   }
   ""
-}
-
-fn utf8_encode(s : String) -> Bytes {
-  s.to_bytes()
-}
-
-fn cstr(s : String) -> Bytes {
-  let b = s.to_bytes()
-  let sb = StringBuilder::new()
-  let mut i = 0
-  while i < b.length() {
-    sb.write_byte(b[i])
-    i += 1
-  }
-  sb.write_byte(0 as Byte)
-  sb.to_string().to_bytes()
-}
-
-fn text_of(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  let n = b.length()
-  let mut i = 0
-  while i < n {
-    let c0 = b[i].to_int()
-    if c0 < 0x80 {
-      sb.write_char(int_to_char(c0))
-      i += 1
-    } else if (c0 & 0xE0) == 0xC0 && i + 1 < n {
-      let c1 = b[i + 1].to_int()
-      if (c1 & 0xC0) == 0x80 {
-        let cp = ((c0 & 0x1F) << 6) | (c1 & 0x3F)
-        if cp >= 0x80 {
-          sb.write_char(int_to_char(cp))
-          i += 2
-        } else {
-          sb.write_char('\u{FFFD}')
-          i += 1
-        }
-      } else {
-        sb.write_char('\u{FFFD}')
-        i += 1
-      }
-    } else if (c0 & 0xF0) == 0xE0 && i + 2 < n {
-      let c1 = b[i + 1].to_int()
-      let c2 = b[i + 2].to_int()
-      if (c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 {
-        let cp = ((c0 & 0x0F) << 12) | ((c1 & 0x3F) << 6) | (c2 & 0x3F)
-        if cp >= 0x800 && (cp < 0xD800 || cp > 0xDFFF) {
-          sb.write_char(int_to_char(cp))
-          i += 3
-        } else {
-          sb.write_char('\u{FFFD}')
-          i += 1
-        }
-      } else {
-        sb.write_char('\u{FFFD}')
-        i += 1
-      }
-    } else if (c0 & 0xF8) == 0xF0 && i + 3 < n {
-      let c1 = b[i + 1].to_int()
-      let c2 = b[i + 2].to_int()
-      let c3 = b[i + 3].to_int()
-      if (c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 && (c3 & 0xC0) == 0x80 {
-        let cp = ((c0 & 0x07) << 18) | ((c1 & 0x3F) << 12) | ((c2 & 0x3F) << 6) | (c3 & 0x3F)
-        if cp >= 0x10000 && cp <= 0x10FFFF {
-          sb.write_char(int_to_char(cp))
-          i += 4
-        } else {
-          sb.write_char('\u{FFFD}')
-          i += 1
-        }
-      } else {
-        sb.write_char('\u{FFFD}')
-        i += 1
-      }
-    } else {
-      sb.write_char('\u{FFFD}')
-      i += 1
-    }
-  }
-  sb.to_string()
 }
 
 fn int_to_char(cp : Int) -> Char {
@@ -264,7 +175,6 @@ extern "C" fn ps_next_win_clear_active() -> Unit = "ps_next_win_clear_active"
 extern "C" fn ps_rec_input_show(on : Int) -> Unit = "ps_rec_input_show"
 extern "C" fn ps_rec_strip(gen : Int, count : Int, thumb_w : Int, thumb_h : Int) -> Unit = "ps_rec_strip"
 extern "C" fn ps_rec_frame(req_id : Int, ms : Int, max_w : Int, max_h : Int) -> Unit = "ps_rec_frame"
-extern "C" fn ps_rec_trim_close() -> Unit = "ps_rec_trim_close"
 extern "C" fn ps_rec_master_size() -> Double = "ps_rec_master_size"
 extern "C" fn c_ps_rec_master_read(offset : Double, length : Int) -> Ptr = "ps_rec_master_read"
 
@@ -297,12 +207,14 @@ extern "C" fn c_ps_swap_exe(p : Ptr, pl : Int64, s : Ptr, sl : Int64) -> Int = "
 extern "C" fn c_ps_tr_render(id : Int, p : Ptr, pl : Int64, s : Ptr, sl : Int64, zh : Int) -> Int = "ps_tr_render"
 extern "C" fn c_ps_http(id : Int, v : Ptr, vl : Int64, u : Ptr, ul : Int64, h : Ptr, hl : Int64, b : Ptr, bl : Int64, timeout_ms : Int) -> Int = "ps_http"
 
+fn is_mac() -> Bool { hostapi::platform() == 0 }
+fn is_win() -> Bool { hostapi::platform() == 3 }
 fn ps_now_ms() -> Double { clock_monotonic_us().to_double() / 1000.0 }
 fn ps_epoch_s() -> Double { hostapi::wall_ms() / 1000.0 }
 
-fn ps_args() -> Bytes { take_ps_buf(c_ps_args()) }
-fn ps_key_name(vk : Int) -> Bytes { take_ps_buf(c_ps_key_name(vk)) }
-fn ps_capture_info() -> Bytes { take_ps_buf(c_ps_capture_info()) }
+fn ps_args() -> String { take_ps_buf(c_ps_args()).to_string() }
+fn ps_key_name(vk : Int) -> String { take_ps_buf(c_ps_key_name(vk)).to_string() }
+fn ps_capture_info() -> String { take_ps_buf(c_ps_capture_info()).to_string() }
 fn ps_capture_take() -> Bytes {
   let n = c_ps_capture_bmp_len()
   if n > 0 {
@@ -311,35 +223,31 @@ fn ps_capture_take() -> Bytes {
   take_ps_buf(c_ps_capture_take())
 }
 fn ps_capture_crop_rgba(x : Int, y : Int, w : Int, h : Int) -> Bytes { take_ps_buf(c_ps_capture_crop_rgba(x, y, w, h)) }
-fn ps_windows() -> Bytes { take_ps_buf(c_ps_windows()) }
-fn ps_window_rect(wid : Int) -> Bytes { take_ps_buf(c_ps_window_rect(wid)) }
-fn ps_window_label(x : Int, y : Int) -> String { text_of(take_ps_buf(c_ps_window_label(x, y))) }
-fn ps_pointer() -> Bytes { take_ps_buf(c_ps_pointer()) }
-fn ps_memory() -> Bytes { take_ps_buf(c_ps_memory()) }
-fn ps_data_dir() -> Bytes { take_ps_buf(c_ps_data_dir()) }
-fn ps_pictures_dir() -> Bytes { take_ps_buf(c_ps_pictures_dir()) }
-fn ps_wallpaper() -> Bytes { take_ps_buf(c_ps_wallpaper()) }
-fn ps_stamp() -> Bytes { take_ps_buf(c_ps_stamp()) }
+fn ps_windows() -> String { take_ps_buf(c_ps_windows()).to_string() }
+fn ps_window_rect(wid : Int) -> String { take_ps_buf(c_ps_window_rect(wid)).to_string() }
+fn ps_window_label(x : Int, y : Int) -> String { take_ps_buf(c_ps_window_label(x, y)).to_string() }
+fn ps_pointer() -> String { take_ps_buf(c_ps_pointer()).to_string() }
+fn ps_memory() -> String { take_ps_buf(c_ps_memory()).to_string() }
+fn ps_data_dir() -> String { take_ps_buf(c_ps_data_dir()).to_string() }
+fn ps_pictures_dir() -> String { take_ps_buf(c_ps_pictures_dir()).to_string() }
+fn ps_wallpaper() -> String { take_ps_buf(c_ps_wallpaper()).to_string() }
+fn ps_stamp() -> String { take_ps_buf(c_ps_stamp()).to_string() }
 fn ps_clipboard_image() -> Bytes { take_ps_buf(c_ps_clipboard_image()) }
 fn ps_long_preview(w : Int, h : Int, from_row : Int) -> Bytes { take_ps_buf(c_ps_long_preview(w, h, from_row)) }
-fn ps_rec_rect() -> Bytes { take_ps_buf(c_ps_rec_rect()) }
+fn ps_rec_rect() -> String { take_ps_buf(c_ps_rec_rect()).to_string() }
 fn ps_rec_preview() -> Bytes { take_ps_buf(c_ps_rec_preview()) }
 fn ps_rec_master_read(offset : Double, length : Int) -> Bytes { take_ps_buf(c_ps_rec_master_read(offset, length)) }
 
-fn ps_tray_note(title : Bytes, text : Bytes) -> Unit {
-  c_ps_tray_note(bytes_data_ptr(title), title.length().to_int64(), bytes_data_ptr(text), text.length().to_int64())
+fn ps_tray_note(title : String, text : String) -> Unit {
+  c_ps_tray_note(str_data_ptr(title), title.length().to_int64(), str_data_ptr(text), text.length().to_int64())
 }
-fn ps_set_menu(lines : Bytes) -> Unit {
-  c_ps_set_menu(bytes_data_ptr(lines), lines.length().to_int64())
-}
-fn ps_log(line : Bytes) -> Unit {
-  c_ps_log(bytes_data_ptr(line), line.length().to_int64())
+fn ps_set_menu(lines : String) -> Unit {
+  c_ps_set_menu(str_data_ptr(lines), lines.length().to_int64())
 }
 fn log(line : String) -> Unit {
-  ps_log(cstr(line))
+  c_ps_log(str_data_ptr(line), line.length().to_int64())
 }
-fn ps_read_file(path : Bytes) -> Bytes {
-  let p = slice_to_str(path)
+fn ps_read_file(p : String) -> Bytes {
   if p == "" {
     return "".to_bytes()
   }
@@ -363,8 +271,7 @@ fn ps_picture_jpeg(pic : Bytes, quality : Int) -> Bytes {
 fn ps_picture_oriented(pic : Bytes, turns : Int, flipped : Int, shown : Int) -> Bytes {
   take_ps_buf(c_ps_picture_oriented(bytes_data_ptr(pic), pic.length().to_int64(), turns, flipped, shown))
 }
-fn ps_write_file(path : Bytes, data : Bytes) -> Int {
-  let p = slice_to_str(path)
+fn ps_write_file(p : String, data : Bytes) -> Int {
   if p == "" {
     return 0
   }
@@ -382,14 +289,13 @@ fn ps_write_file(path : Bytes, data : Bytes) -> Int {
     Err(_) => 0
   }
 }
-fn ps_save_dialog(wid : Int, dir : Bytes, name : Bytes) -> Bytes {
-  take_ps_buf(c_ps_save_dialog(wid, bytes_data_ptr(dir), dir.length().to_int64(), bytes_data_ptr(name), name.length().to_int64()))
+fn ps_save_dialog(wid : Int, dir : String, name : String) -> String {
+  take_ps_buf(c_ps_save_dialog(wid, str_data_ptr(dir), dir.length().to_int64(), str_data_ptr(name), name.length().to_int64())).to_string()
 }
-fn ps_pick_folder(wid : Int, dir : Bytes) -> Bytes {
-  take_ps_buf(c_ps_pick_folder(wid, bytes_data_ptr(dir), dir.length().to_int64()))
+fn ps_pick_folder(wid : Int, dir : String) -> String {
+  take_ps_buf(c_ps_pick_folder(wid, str_data_ptr(dir), dir.length().to_int64())).to_string()
 }
-fn ps_delete_file(path : Bytes) -> Unit {
-  let p = slice_to_str(path)
+fn ps_delete_file(p : String) -> Unit {
   if p == "" {
     return
   }
@@ -400,76 +306,70 @@ fn ps_delete_file(path : Bytes) -> Unit {
     None => ()
   }
 }
-fn ps_reveal(path : Bytes) -> Unit {
-  c_ps_reveal(bytes_data_ptr(path), path.length().to_int64())
+fn ps_reveal(path : String) -> Unit {
+  c_ps_reveal(str_data_ptr(path), path.length().to_int64())
 }
-fn ps_popup_menu(wid : Int, lines : Bytes) -> Bytes {
-  take_ps_buf(c_ps_popup_menu(wid, bytes_data_ptr(lines), lines.length().to_int64()))
+fn ps_popup_menu(wid : Int, lines : String) -> String {
+  take_ps_buf(c_ps_popup_menu(wid, str_data_ptr(lines), lines.length().to_int64())).to_string()
 }
 fn ps_ocr(id : Int, png : Bytes) -> Int {
   c_ps_ocr(id, bytes_data_ptr(png), png.length().to_int64())
 }
-fn ps_ocr_now(png : Bytes) -> Bytes {
-  take_ps_buf(c_ps_ocr_now(bytes_data_ptr(png), png.length().to_int64()))
+fn ps_ocr_now(png : Bytes) -> String {
+  take_ps_buf(c_ps_ocr_now(bytes_data_ptr(png), png.length().to_int64())).to_string()
 }
-fn ps_rec_export(dest_path : Bytes, fmt : Int, quality : Int, max_side : Int, gif_fps : Int, start_ms : Int, end_ms : Int) -> Int {
-  c_ps_rec_export(bytes_data_ptr(dest_path), dest_path.length().to_int64(), fmt, quality, max_side, gif_fps, start_ms, end_ms)
+fn ps_rec_export(dest_path : String, fmt : Int, quality : Int, max_side : Int, gif_fps : Int, start_ms : Int, end_ms : Int) -> Int {
+  c_ps_rec_export(str_data_ptr(dest_path), dest_path.length().to_int64(), fmt, quality, max_side, gif_fps, start_ms, end_ms)
 }
-fn ps_rec_reuse(src_path : Bytes, dst_path : Bytes) -> Int {
-  c_ps_rec_reuse(bytes_data_ptr(src_path), src_path.length().to_int64(), bytes_data_ptr(dst_path), dst_path.length().to_int64())
+fn ps_rec_reuse(src_path : String, dst_path : String) -> Int {
+  c_ps_rec_reuse(str_data_ptr(src_path), src_path.length().to_int64(), str_data_ptr(dst_path), dst_path.length().to_int64())
 }
-fn ps_rec_copy_file(path : Bytes) -> Int {
-  c_ps_rec_copy_file(bytes_data_ptr(path), path.length().to_int64())
+fn ps_rec_copy_file(path : String) -> Int {
+  c_ps_rec_copy_file(str_data_ptr(path), path.length().to_int64())
 }
-fn ps_update_path(name : Bytes) -> Bytes {
-  take_ps_buf(c_ps_update_path(bytes_data_ptr(name), name.length().to_int64()))
+fn ps_update_path(name : String) -> String {
+  take_ps_buf(c_ps_update_path(str_data_ptr(name), name.length().to_int64())).to_string()
 }
-fn ps_fetch(url : Bytes, path : Bytes, sha256 : Bytes, agent : Bytes) -> Int {
+fn ps_fetch(url : String, path : String, sha256 : String, agent : String) -> Int {
   c_ps_fetch(
-    bytes_data_ptr(url), url.length().to_int64(),
-    bytes_data_ptr(path), path.length().to_int64(),
-    bytes_data_ptr(sha256), sha256.length().to_int64(),
-    bytes_data_ptr(agent), agent.length().to_int64(),
+    str_data_ptr(url), url.length().to_int64(),
+    str_data_ptr(path), path.length().to_int64(),
+    str_data_ptr(sha256), sha256.length().to_int64(),
+    str_data_ptr(agent), agent.length().to_int64(),
   )
 }
-fn ps_release_signed(version : Bytes, setup_sha : Bytes, exe_sha : Bytes, sig : Bytes) -> Int {
+fn ps_release_signed(version : String, setup_sha : String, exe_sha : String, sig : String) -> Int {
   c_ps_release_signed(
-    bytes_data_ptr(version), version.length().to_int64(),
-    bytes_data_ptr(setup_sha), setup_sha.length().to_int64(),
-    bytes_data_ptr(exe_sha), exe_sha.length().to_int64(),
-    bytes_data_ptr(sig), sig.length().to_int64(),
+    str_data_ptr(version), version.length().to_int64(),
+    str_data_ptr(setup_sha), setup_sha.length().to_int64(),
+    str_data_ptr(exe_sha), exe_sha.length().to_int64(),
+    str_data_ptr(sig), sig.length().to_int64(),
   )
 }
-fn ps_install_cli(version : Bytes) -> Int {
-  c_ps_install_cli(bytes_data_ptr(version), version.length().to_int64())
+fn ps_install_cli(version : String) -> Int {
+  c_ps_install_cli(str_data_ptr(version), version.length().to_int64())
 }
-fn ps_install_sync_meta(version : Bytes) -> Unit {
-  c_ps_install_sync_meta(bytes_data_ptr(version), version.length().to_int64())
+fn ps_install_sync_meta(version : String) -> Unit {
+  c_ps_install_sync_meta(str_data_ptr(version), version.length().to_int64())
 }
-fn ps_swap_exe(path : Bytes, sha256 : Bytes) -> Int {
-  c_ps_swap_exe(bytes_data_ptr(path), path.length().to_int64(), bytes_data_ptr(sha256), sha256.length().to_int64())
+fn ps_swap_exe(path : String, sha256 : String) -> Int {
+  c_ps_swap_exe(str_data_ptr(path), path.length().to_int64(), str_data_ptr(sha256), sha256.length().to_int64())
 }
-fn ps_open_url(url : Bytes) -> Unit {
-  let s = slice_to_str(url)
-  if str_has_prefix(s, "https://") {
+fn ps_open_url(s : String) -> Unit {
+  if s.starts_with("https://") {
     let _ = hostapi::open_url(s)
   }
 }
 fn ps_tr_render(id : Int, pic : Bytes, spec : String, zh : Int) -> Int {
-  let s = utf8_encode(spec)
-  c_ps_tr_render(id, bytes_data_ptr(pic), pic.length().to_int64(), bytes_data_ptr(s), s.length().to_int64(), zh)
+  c_ps_tr_render(id, bytes_data_ptr(pic), pic.length().to_int64(), str_data_ptr(spec), spec.length().to_int64(), zh)
 }
 fn ps_http(id : Int, verb : String, url : String, headers : String, body : String, timeout_ms : Int) -> Int {
-  let v = cstr(verb)
-  let u = cstr(url)
-  let h = cstr(headers)
-  let b = utf8_encode(body)
   c_ps_http(
     id,
-    bytes_data_ptr(v), v.length().to_int64(),
-    bytes_data_ptr(u), u.length().to_int64(),
-    bytes_data_ptr(h), h.length().to_int64(),
-    bytes_data_ptr(b), b.length().to_int64(),
+    str_data_ptr(verb), verb.length().to_int64(),
+    str_data_ptr(url), url.length().to_int64(),
+    str_data_ptr(headers), headers.length().to_int64(),
+    str_data_ptr(body), body.length().to_int64(),
     timeout_ms,
   )
 }
@@ -480,7 +380,7 @@ fn close_window(wid : Int) -> Unit {
 }
 
 fn parse_double_or(s : String, fallback : Double) -> Double {
-  let t = trim_ws(s)
+  let t = s.trim()
   if t == "" {
     return fallback
   }
@@ -521,25 +421,10 @@ fn parse_double_or(s : String, fallback : Double) -> Double {
 }
 
 fn parse_int_or(s : String, fallback : Int) -> Int {
-  match trim_ws(s).to_int() {
+  match s.trim().to_int() {
     Some(v) => v
     None => fallback
   }
-}
-
-fn trim_ws(s : String) -> String {
-  let n = s.length()
-  let mut lo = 0
-  while lo < n {
-    let c = s.code_unit_at(lo)
-    if c == 32 || c == 9 || c == 10 || c == 13 { lo += 1 } else { break }
-  }
-  let mut hi = n
-  while hi > lo {
-    let c = s.code_unit_at(hi - 1)
-    if c == 32 || c == 9 || c == 10 || c == 13 { hi -= 1 } else { break }
-  }
-  if lo == 0 && hi == n { s } else { str_slice_bytes(s, lo, hi) }
 }
 
 fn str_slice_bytes(s : String, start : Int, end : Int) -> String {
@@ -567,30 +452,6 @@ fn str_to_ascii_lower(s : String) -> String {
     i += 1
   }
   sb.to_string()
-}
-
-fn str_has_prefix(s : String, pre : String) -> Bool {
-  ui::str_has_prefix(s, pre)
-}
-
-fn str_has_suffix(s : String, suf : String) -> Bool {
-  let n = s.length()
-  let m = suf.length()
-  if m > n {
-    return false
-  }
-  let mut i = 0
-  while i < m {
-    if s.code_unit_at(n - m + i) != suf.code_unit_at(i) {
-      return false
-    }
-    i += 1
-  }
-  true
-}
-
-fn str_contains(s : String, pat : String) -> Bool {
-  ui::str_contains(s, pat)
 }
 
 fn str_replace_all(s : String, old : String, rep : String) -> String {
@@ -703,7 +564,7 @@ fn shortcut_mod() -> Int {
 }
 
 fn file_in(dir : String, name : String) -> String {
-  let sep = if hostapi::platform() == 3 { "\\" } else { "/" }
+  let sep = if is_win() { "\\" } else { "/" }
   let n = dir.length()
   let mut end = n
   while end > 1 {
@@ -723,16 +584,4 @@ fn file_in(dir : String, name : String) -> String {
   } else {
     base + sep + name
   }
-}
-
-fn assert_eq[T](a : T, b : T) -> Unit {
-  debug_assert(a == b, "assert_eq failed")
-}
-
-fn assert_true(b : Bool) -> Unit {
-  debug_assert(b, "assert_true failed")
-}
-
-fn assert_false(b : Bool) -> Unit {
-  debug_assert(!b, "assert_false failed")
 }

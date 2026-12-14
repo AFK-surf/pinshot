@@ -228,7 +228,7 @@ test "prop: tr_join keeps both sides, joining with a space, nothing, or across a
     let a = prop_tokens[r.int(0, prop_tokens.length() - 1)] + (if r.percent(30) { prop_tokens[r.int(0, prop_tokens.length() - 1)] } else { "" })
     let b = prop_tokens[r.int(0, prop_tokens.length() - 1)]
     let j = tr_join(a, b)
-    let dehyph = if str_has_suffix(a, "-") && a.length() > 1 { str_slice_bytes(a, 0, a.length() - 1) + b } else { "" }
+    let dehyph = if a.ends_with("-") && a.length() > 1 { str_slice_bytes(a, 0, a.length() - 1) + b } else { "" }
     if j != a + b && j != a + " " + b && (dehyph == "" || j != dehyph) {
       fail("tr_join('\{a}', '\{b}') = '\{j}'")
     }
@@ -341,7 +341,7 @@ test "prop: settling the translation settings is idempotent and always names a k
       fail("settled to an unknown service or target")
     }
     let h = url_host(s.tr_base)
-    if str_contains(h, "/") || str_contains(h, "@") || str_contains(h, ":") || h != str_to_ascii_lower(h) {
+    if h.contains("/") || h.contains("@") || h.contains(":") || h != str_to_ascii_lower(h) {
       fail("url_host('\{s.tr_base}') = '\{h}'")
     }
   }

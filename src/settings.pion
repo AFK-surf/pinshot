@@ -1,4 +1,3 @@
-import "hostapi"
 import "json"
 import "motion"
 import "signals"
@@ -38,7 +37,7 @@ struct Settings {
   tr_target : String
 }
 
-let key_choices : Array[(String, Int, Int)] = if hostapi::platform() == 0 {
+let key_choices : Array[(String, Int, Int)] = if is_mac() {
   [("⌃⌥A", 3, 0x41), ("⌃1", 2, 0x31), ("F1", 0, 0x70), ("⌃⇧A", 6, 0x41)]
 } else {
   [("Ctrl+Alt+A", 3, 0x41), ("Ctrl+1", 2, 0x31), ("F1", 0, 0x70),
@@ -46,30 +45,30 @@ let key_choices : Array[(String, Int, Int)] = if hostapi::platform() == 0 {
 }
 
 let pin_choices : Array[(String, Int, Int)] = [
-  (if hostapi::platform() == 0 { "⌃2" } else { "Ctrl+2" }, 2, 0x32),
+  (if is_mac() { "⌃2" } else { "Ctrl+2" }, 2, 0x32),
   ("F3", 0, 0x72),
   ("F2", 0, 0x71),
   ("不用快捷键", 0, 0),
 ]
 
 let restore_choices : Array[(String, Int, Int)] = [
-  (if hostapi::platform() == 0 { "⌃3" } else { "Ctrl+3" }, 2, 0x33),
+  (if is_mac() { "⌃3" } else { "Ctrl+3" }, 2, 0x33),
   ("不用快捷键", 0, 0),
 ]
 
 /// The capture to translate: no key unless one is set.
 let translate_choices : Array[(String, Int, Int)] = [
   ("不用快捷键", 0, 0),
-  (if hostapi::platform() == 0 { "⌃⌥T" } else { "Ctrl+Alt+T" }, 3, 0x54),
+  (if is_mac() { "⌃⌥T" } else { "Ctrl+Alt+T" }, 3, 0x54),
 ]
 
 /// The capture to record: no key unless one is set.
 let record_choices : Array[(String, Int, Int)] = [
   ("不用快捷键", 0, 0),
-  (if hostapi::platform() == 0 { "⌃⌥R" } else { "Ctrl+Alt+R" }, 3, 0x52),
+  (if is_mac() { "⌃⌥R" } else { "Ctrl+Alt+R" }, 3, 0x52),
 ]
 
-let confirm_choices : Array[(String, Int, Int)] = if hostapi::platform() == 0 {
+let confirm_choices : Array[(String, Int, Int)] = if is_mac() {
   [("不用快捷键", 0, 0), ("Space", 0, 0x20), ("Tab", 0, 0x09), ("⌘Return", 8, 0x0D)]
 } else {
   [("不用快捷键", 0, 0), ("Space", 0, 0x20), ("Tab", 0, 0x09), ("Ctrl+Enter", 2, 0x0D)]
@@ -78,7 +77,7 @@ let confirm_choices : Array[(String, Int, Int)] = if hostapi::platform() == 0 {
 fn confirm_key_label() -> String {
   let h = settings.get().confirm_key
   if h.vk == 0 {
-    if hostapi::platform() == 0 { "Return" } else { "Enter" }
+    if is_mac() { "Return" } else { "Enter" }
   } else {
     key_words(h, confirm_choices)
   }
@@ -95,7 +94,7 @@ fn hotkey_of(c : (String, Int, Int)) -> Hotkey {
 }
 
 fn keys_pressed_in() -> Bool {
-  hostapi::platform() == 3 || hostapi::platform() == 0
+  is_win() || is_mac()
 }
 
 fn key_words(h : Hotkey, choices : Array[(String, Int, Int)]) -> String {
@@ -107,7 +106,7 @@ fn key_words(h : Hotkey, choices : Array[(String, Int, Int)]) -> String {
       return tr(c.0)
     }
   }
-  if hostapi::platform() == 0 {
+  if is_mac() {
     let sb = StringBuilder::new()
     if (h.mods & 2) != 0 {
       sb.write_string("⌃")
@@ -121,7 +120,7 @@ fn key_words(h : Hotkey, choices : Array[(String, Int, Int)]) -> String {
     if (h.mods & 8) != 0 {
       sb.write_string("⌘")
     }
-    sb.write_string(text_of(ps_key_name(h.vk)))
+    sb.write_string(ps_key_name(h.vk))
     return sb.to_string()
   }
   let parts : Array[String] = []
@@ -137,7 +136,7 @@ fn key_words(h : Hotkey, choices : Array[(String, Int, Int)]) -> String {
   if (h.mods & 8) != 0 {
     parts.push("Win")
   }
-  parts.push(text_of(ps_key_name(h.vk)))
+  parts.push(ps_key_name(h.vk))
   parts.join("+")
 }
 
@@ -185,7 +184,7 @@ fn settings_with(save_dir : String) -> Settings {
 }
 
 fn default_settings() -> Settings {
-  settings_with(text_of(ps_pictures_dir()))
+  settings_with(ps_pictures_dir())
 }
 
 let settings : signals::Signal[Settings] = signals::signal_by(settings_with(""), same=fn(a, b) { a == b })
@@ -203,7 +202,7 @@ let record_key_ok : signals::Signal[Bool] = signals::signal(true)
 let autostart : signals::Signal[Bool] = signals::signal(false)
 
 fn settings_path() -> String {
-  file_in(text_of(ps_data_dir()), "settings.json")
+  file_in(ps_data_dir(), "settings.json")
 }
 
 fn init_key_choices() -> Unit {
@@ -213,13 +212,13 @@ fn init_key_choices() -> Unit {
   restore_choices.clear()
   translate_choices.clear()
   record_choices.clear()
-  restore_choices.push((if hostapi::platform() == 0 { "⌃3" } else { "Ctrl+3" }, 2, 0x33))
+  restore_choices.push((if is_mac() { "⌃3" } else { "Ctrl+3" }, 2, 0x33))
   restore_choices.push(("不用快捷键", 0, 0))
   translate_choices.push(("不用快捷键", 0, 0))
-  translate_choices.push((if hostapi::platform() == 0 { "⌃⌥T" } else { "Ctrl+Alt+T" }, 3, 0x54))
+  translate_choices.push((if is_mac() { "⌃⌥T" } else { "Ctrl+Alt+T" }, 3, 0x54))
   record_choices.push(("不用快捷键", 0, 0))
-  record_choices.push((if hostapi::platform() == 0 { "⌃⌥R" } else { "Ctrl+Alt+R" }, 3, 0x52))
-  if hostapi::platform() == 0 {
+  record_choices.push((if is_mac() { "⌃⌥R" } else { "Ctrl+Alt+R" }, 3, 0x52))
+  if is_mac() {
     for c in [("⌃⌥A", 3, 0x41), ("⌃1", 2, 0x31), ("F1", 0, 0x70), ("⌃⇧A", 6, 0x41)] {
       key_choices.push(c)
     }
@@ -316,18 +315,18 @@ fn rec_settings_from(read : Option[json::Json]) -> Unit {
       let rnum = fn(name : String, dflt : Int) { jnum(o, name, dflt.to_double()).to_int() }
       let rflag = fn(name : String, dflt : Bool) { jbool(o, name, dflt) }
       let rf = rnum("rec_fps", 60)
-      rec_fps.set(if rf == 30 || rf == 60 || rf == 90 || rf == 120 { rf } else { 60 })
-      rec_cursor.set(rflag("rec_cursor", true))
-      rec_audio.set(rflag("rec_audio", false))
-      rec_input.set(rflag("rec_input", false))
-      rec_exp_fmt.set(clampi(rnum("rec_exp_fmt", 0), 0, 3))
-      rec_exp_qual.set(clampi(rnum("rec_exp_qual", 2), 0, 3))
+      rec.fps.set(if rf == 30 || rf == 60 || rf == 90 || rf == 120 { rf } else { 60 })
+      rec.cursor.set(rflag("rec_cursor", true))
+      rec.audio.set(rflag("rec_audio", false))
+      rec.input.set(rflag("rec_input", false))
+      output.fmt.set(clampi(rnum("rec_exp_fmt", 0), 0, 3))
+      output.qual.set(clampi(rnum("rec_exp_qual", 2), 0, 3))
       let rs = rnum("rec_exp_scale", 0)
-      rec_exp_scale.set(if rs == 75 || rs == 50 { rs } else { 0 })
+      output.scale.set(if rs == 75 || rs == 50 { rs } else { 0 })
       let rgs = rnum("rec_exp_gif_scale", 1080)
-      rec_exp_gif_scale.set(if rgs == 0 || rgs == 720 { rgs } else { 1080 })
+      output.gif_scale.set(if rgs == 0 || rgs == 720 { rgs } else { 1080 })
       let rg = rnum("rec_exp_gif_fps", 15)
-      rec_exp_gif_fps.set(if rg == 10 || rg == 20 { rg } else { 15 })
+      output.gif_fps.set(if rg == 10 || rg == 20 { rg } else { 15 })
     }
     _ => ()
   }
@@ -335,7 +334,7 @@ fn rec_settings_from(read : Option[json::Json]) -> Unit {
 
 fn load_settings() -> Unit {
   init_key_choices()
-  let read = json_of(text_of(ps_read_file(cstr(settings_path()))))
+  let read = json_of(ps_read_file(settings_path()).to_string())
   let s = settings_of(read, default_settings())
   rec_settings_from(read)
   settings.set(s)
@@ -382,20 +381,20 @@ fn settings_text(s : Settings) -> String {
   o["tr_model_openrouter"] = json_str(s.tr_model_openrouter)
   o["tr_model_custom"] = json_str(s.tr_model_custom)
   o["tr_target"] = json_str(s.tr_target)
-  o["rec_fps"] = json_num(rec_fps.untracked().to_double())
-  o["rec_cursor"] = json_bool(rec_cursor.untracked())
-  o["rec_audio"] = json_bool(rec_audio.untracked())
-  o["rec_input"] = json_bool(rec_input.untracked())
-  o["rec_exp_fmt"] = json_num(rec_exp_fmt.untracked().to_double())
-  o["rec_exp_qual"] = json_num(rec_exp_qual.untracked().to_double())
-  o["rec_exp_scale"] = json_num(rec_exp_scale.untracked().to_double())
-  o["rec_exp_gif_scale"] = json_num(rec_exp_gif_scale.untracked().to_double())
-  o["rec_exp_gif_fps"] = json_num(rec_exp_gif_fps.untracked().to_double())
+  o["rec_fps"] = json_num(rec.fps.untracked().to_double())
+  o["rec_cursor"] = json_bool(rec.cursor.untracked())
+  o["rec_audio"] = json_bool(rec.audio.untracked())
+  o["rec_input"] = json_bool(rec.input.untracked())
+  o["rec_exp_fmt"] = json_num(output.fmt.untracked().to_double())
+  o["rec_exp_qual"] = json_num(output.qual.untracked().to_double())
+  o["rec_exp_scale"] = json_num(output.scale.untracked().to_double())
+  o["rec_exp_gif_scale"] = json_num(output.gif_scale.untracked().to_double())
+  o["rec_exp_gif_fps"] = json_num(output.gif_fps.untracked().to_double())
   json_stringify(json_obj_map(o))
 }
 
 fn save_settings() -> Unit {
-  let _ = ps_write_file(cstr(settings_path()), utf8_encode(settings_text(settings.untracked())))
+  let _ = ps_write_file(settings_path(), settings_text(settings.untracked()).to_bytes())
 }
 
 fn change_settings(f : (Settings) -> Settings) -> Unit {
@@ -435,8 +434,8 @@ fn apply_keys() -> Unit {
   log("keys: capture \{cw} \{if capture_key_ok.untracked() { "ok" } else { "taken by another program" }}, pin \{pw} \{if pin_key_ok.untracked() { "ok" } else { "taken by another program" }}, reopen \{key_words(s.restore_key, restore_choices)} \{if restore_key_ok.untracked() { "ok" } else { "taken by another program" }}, translate \{key_words(s.translate_key, translate_choices)} \{if translate_key_ok.untracked() { "ok" } else { "taken by another program" }}, record \{key_words(s.record_key, record_choices)} \{if record_key_ok.untracked() { "ok" } else { "taken by another program" }}")
   if !capture_key_ok.untracked() {
     ps_tray_note(
-      cstr(tr("截图快捷键被其他程序占用：") + cw),
-      cstr(tr("点这里更改快捷键，或退出占用它的程序并重新打开 PinShot。")),
+      tr("截图快捷键被其他程序占用：") + cw,
+      tr("点这里更改快捷键，或退出占用它的程序并重新打开 PinShot。"),
     )
   }
   let pin_words = if pv == 0 { tr("贴剪贴板图片") } else { tr("贴剪贴板图片") + "\u{8}" + pw }
@@ -466,7 +465,7 @@ fn apply_keys() -> Unit {
     "\n-\nquit\t" +
     tr("退出 PinShot") +
     "\n"
-  ps_set_menu(utf8_encode(menu))
+  ps_set_menu(menu)
 }
 
 let settings_wid : signals::Ref[Int] = signals::ref_new(0)
@@ -504,12 +503,12 @@ fn open_settings(tab~ : Int = -1) -> Unit {
   ps_center(wid, 680, 450)
 }
 
-let recording : signals::Signal[Int] = signals::signal(0)
+let capturing_hotkey : signals::Signal[Int] = signals::signal(0)
 
 let key_trouble : signals::Signal[(Int, String)] = signals::signal_by((0, ""), same=fn(a, b) { a.0 == b.0 && a.1 == b.1 })
 
 fn record_key(which : Int) -> Unit {
-  let was = recording.untracked()
+  let was = capturing_hotkey.untracked()
   stop_recording()
   key_trouble.set((0, ""))
   if was == which {
@@ -522,7 +521,7 @@ fn record_key(which : Int) -> Unit {
   let _ = ps_hotkey(5, 0, 0)
   let _ = ps_hotkey(6, 0, 0)
   if ps_key_record(1) == 1 {
-    recording.set(which)
+    capturing_hotkey.set(which)
   } else {
     apply_keys()
   }
@@ -556,15 +555,15 @@ fn keys_set_again(before : Settings) -> Unit {
 }
 
 fn stop_recording() -> Unit {
-  if recording.untracked() != 0 {
+  if capturing_hotkey.untracked() != 0 {
     let _ = ps_key_record(0)
-    recording.set(0)
+    capturing_hotkey.set(0)
   }
 }
 
 fn key_pressed(how : String, mods : Int, vk : Int) -> Unit {
-  let which = recording.untracked()
-  recording.set(0)
+  let which = capturing_hotkey.untracked()
+  capturing_hotkey.set(0)
   if which == 0 {
     return
   }
@@ -598,7 +597,7 @@ fn key_pressed(how : String, mods : Int, vk : Int) -> Unit {
   let alone = (vk >= 0x70 && vk <= 0x87) || vk == 0x2C || vk == 0x13 || vk == 0x91
   if (mods & 11) == 0 && !alone {
     trouble(
-      if hostapi::platform() == 0 {
+      if is_mac() {
         tr("要和 Command、Control 或 Option 一起按（F1–F24 可以单独用）")
       } else {
         tr("要和 Ctrl、Alt 或 Win 一起按（F1–F24、PrtSc 可以单独用）")
@@ -672,7 +671,7 @@ fn settings_window(root : view::View) -> Unit {
     ),
   )
   let _ = root.on_action("quit", fn(_) {
-    if recording.untracked() != 0 {
+    if capturing_hotkey.untracked() != 0 {
       return false
     }
     tr_settings_flush()
@@ -680,7 +679,7 @@ fn settings_window(root : view::View) -> Unit {
     true
   })
   let _ = root.on_action("close", fn(_) {
-    if recording.untracked() != 0 {
+    if capturing_hotkey.untracked() != 0 {
       return false
     }
     if settings_wid.v > 0 {
@@ -689,14 +688,14 @@ fn settings_window(root : view::View) -> Unit {
     true
   })
   let _ = root.on_action("tab-prev", fn(_) {
-    if recording.untracked() != 0 {
+    if capturing_hotkey.untracked() != 0 {
       return false
     }
     settings_tab.set((settings_tab.untracked() + settings_tabs.length() - 1) % settings_tabs.length())
     true
   })
   let _ = root.on_action("tab-next", fn(_) {
-    if recording.untracked() != 0 {
+    if capturing_hotkey.untracked() != 0 {
       return false
     }
     settings_tab.set((settings_tab.untracked() + 1) % settings_tabs.length())
@@ -704,7 +703,7 @@ fn settings_window(root : view::View) -> Unit {
   })
   for i in 0..<settings_tabs.length() {
     let _ = root.on_action("tab-\{i}", fn(_) {
-      if recording.untracked() != 0 {
+      if capturing_hotkey.untracked() != 0 {
         return false
       }
       settings_tab.set(i)
@@ -844,7 +843,7 @@ fn general_page(p : view::View) -> Unit {
         })
       },
       note=fn() {
-        if hostapi::platform() == 0 {
+        if is_mac() {
           tr("隐藏后，从聚焦搜索或应用程序再次打开 PinShot 可进入设置")
         } else {
           tr("隐藏后，从开始菜单再次打开 PinShot 可进入设置")
@@ -860,7 +859,7 @@ fn general_page(p : view::View) -> Unit {
         }
       })
     }, note=fn() { tr("复制、保存、贴图时播放") }, note_ink=fn() { set_muted })
-    if hostapi::platform() == 3 {
+    if is_win() {
       set_row(
         g,
         "截屏模式",
@@ -967,7 +966,7 @@ fn keys_page(p : view::View) -> Unit {
     let _ = p.box(fn(b) {
       let _ = b.padding(view::Live::Is((4.0, 0.0, 4.0, 0.0)))
       set_words(b, fn() { tr("点一下快捷键框，再按下想用的组合键；Esc 取消。") }, 12.0, set_muted)
-      set_words(b, fn() { tr(if hostapi::platform() == 0 { "点 × 清空；清空后仍可从菜单栏图标截图。" } else { "点 × 清空；清空后仍可从托盘图标截图。" }) }, 12.0, set_muted)
+      set_words(b, fn() { tr(if is_mac() { "点 × 清空；清空后仍可从菜单栏图标截图。" } else { "点 × 清空；清空后仍可从托盘图标截图。" }) }, 12.0, set_muted)
     })
   }
 }
@@ -986,7 +985,7 @@ fn key_note(which : Int) -> String {
   if row == which {
     why
   } else if which == 3 {
-    if hostapi::platform() == 0 {
+    if is_mac() {
       tr("Return、⌘C 与双击始终可用；这里可额外再绑一个单键（如 Space）或组合键")
     } else {
       tr("Enter、Ctrl+C 与双击始终可用；这里可额外再绑一个单键（如 Space）或组合键")
@@ -1014,10 +1013,10 @@ fn key_box(parent : view::View, which : Int) -> Unit {
     } else {
       s.confirm_key.vk
     }
-    recording.get() != which && vk != 0
+    capturing_hotkey.get() != which && vk != 0
   }
   let words = fn() {
-    if recording.get() == which {
+    if capturing_hotkey.get() == which {
       tr("按下快捷键…")
     } else if which == 1 {
       key_words(settings.get().capture_key, key_choices)
@@ -1053,9 +1052,9 @@ fn key_box(parent : view::View, which : Int) -> Unit {
       .cursor(view::Live::Is(Some(view::Cursor::Hand)))
       .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=words())) }))
       .on_press(fn() { record_key(which) })
-      .edge(view::Live::By(fn() { (1.0, if recording.get() == which { ps_focus } else { 0xFFFFFF24L }) }))
+      .edge(view::Live::By(fn() { (1.0, if capturing_hotkey.get() == which { ps_focus } else { 0xFFFFFF24L }) }))
       .ground(view::Live::By(fn() {
-        if recording.get() == which {
+        if capturing_hotkey.get() == which {
           0x17324FFFL
         } else if b.pointed() {
           0x2B2E36FFL
@@ -1066,7 +1065,7 @@ fn key_box(parent : view::View, which : Int) -> Unit {
       let _ = b.box(fn(t) {
         let _ = t
         .words(view::Live::By(words), look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 500, line: 16.0, wrap: false })
-        .ink(view::Live::By(fn() { if recording.get() == which { ps_highlight } else { set_ink } }))
+        .ink(view::Live::By(fn() { if capturing_hotkey.get() == which { ps_highlight } else { set_ink } }))
       })
     })
     let _ = wrap.box(fn(clr) {
@@ -1126,12 +1125,12 @@ fn capture_page(p : view::View) -> Unit {
       let _ = r.box(fn(btns) {
         let _ = btns.row(view::Live::Is(true)).gap(view::Live::Is(6.0)).shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
         small_button(btns, fn() { tr("更改…") }, fn() {
-          let picked = text_of(ps_pick_folder(settings_wid.v, cstr(settings.untracked().save_dir)))
+          let picked = ps_pick_folder(settings_wid.v, settings.untracked().save_dir)
           if picked != "" {
             change_settings(fn(s) { Settings::{ ..s, save_dir: picked } })
           }
         })
-        small_button(btns, fn() { tr("打开") }, fn() { ps_reveal(cstr(settings.untracked().save_dir)) })
+        small_button(btns, fn() { tr("打开") }, fn() { ps_reveal(settings.untracked().save_dir) })
       })
     })
   })
@@ -1177,7 +1176,7 @@ fn sponsor_card(parent : view::View) -> Unit {
   set_group(parent, "", fn(g) {
     set_row(g, "赞助作者", fn(r) {
       small_button(r, fn() { tr("请喝咖啡") }, fn() {
-        ps_open_url(cstr(site_url + "/support?lang=" + (if english.get() { "en" } else { "zh" })))
+        ps_open_url(site_url + "/support?lang=" + (if english.get() { "en" } else { "zh" }))
       })
     }, note=fn() { tr("PinShot 免费使用，觉得好用可以请我喝杯咖啡") }, note_ink=fn() { set_muted })
   })
@@ -1242,11 +1241,11 @@ fn set_row(
 }
 
 fn startup_label() -> String {
-  if hostapi::platform() == 0 { "登录时启动" } else { "开机时启动" }
+  if is_mac() { "登录时启动" } else { "开机时启动" }
 }
 
 fn tray_label() -> String {
-  if hostapi::platform() == 0 { "显示菜单栏图标" } else { "显示托盘图标" }
+  if is_mac() { "显示菜单栏图标" } else { "显示托盘图标" }
 }
 
 fn switch(parent : view::View, label : String, on : () -> Bool, set : (Bool) -> Unit) -> Unit {

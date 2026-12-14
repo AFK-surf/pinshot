@@ -1,11 +1,10 @@
-import "hostapi"
 import "kit"
 import "signals"
 import "ui"
 import "view"
 
 fn long_shot_here() -> Bool {
-  hostapi::platform() == 3 || hostapi::platform() == 0
+  is_win() || is_mac()
 }
 
 let long_wid : signals::Ref[Int] = signals::ref_new(0)
@@ -131,7 +130,7 @@ fn long_src_per_pt() -> Double {
 }
 
 fn long_can_open() -> Bool {
-  long_shot_here() && exporting.v == "" && long_wid.v == 0 && rec_wid.v == 0
+  long_shot_here() && exporting.v == "" && long_wid.v == 0 && rec_ui.wid == 0
 }
 
 fn long_out() -> Unit {
@@ -572,7 +571,7 @@ fn long_save() -> Unit {
   }
   let s = settings.untracked()
   let path = if s.ask_where {
-    text_of(ps_save_dialog(long_wid.v, cstr(s.save_dir), cstr(file_name())))
+    ps_save_dialog(long_wid.v, s.save_dir, file_name())
   } else {
     file_in(s.save_dir, file_name())
   }

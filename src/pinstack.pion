@@ -1,4 +1,3 @@
-import "hostapi"
 import "json"
 import "pixels"
 import "ui"
@@ -20,10 +19,10 @@ struct Shelved {
 let shelf_most : Int = 50
 
 fn shelf_dir() -> String {
-  let data = text_of(ps_data_dir())
+  let data = ps_data_dir()
   let local = ui::env("LOCALAPPDATA")
   // (on Windows not in the roaming folder: pictures are not to travel with a profile)
-  if hostapi::platform() == 3 && local != "" {
+  if is_win() && local != "" {
     let parts = data.split("\\")
     file_in(file_in(local, parts[parts.length() - 1]), "pins")
   } else {
@@ -94,11 +93,11 @@ fn shelf_text(items : Array[Shelved]) -> String {
 }
 
 fn shelf_read() -> Array[Shelved] {
-  shelf_parse(text_of(ps_read_file(cstr(file_in(shelf_dir(), "stack.json")))))
+  shelf_parse(ps_read_file(file_in(shelf_dir(), "stack.json")).to_string())
 }
 
 fn shelf_write(items : Array[Shelved]) -> Unit {
-  let _ = ps_write_file(cstr(file_in(shelf_dir(), "stack.json")), utf8_encode(shelf_text(items)))
+  let _ = ps_write_file(file_in(shelf_dir(), "stack.json"), shelf_text(items).to_bytes())
 }
 
 fn shelf_free_slot(items : Array[Shelved]) -> Int {
@@ -139,7 +138,7 @@ fn shelf_room(items : Array[Shelved]) -> (Array[Shelved], Int) {
 
 /// `p` kept on `items` (its picture written to a free slot); the stack as it is then.
 fn shelve_into(items : Array[Shelved], p : Pin) -> Array[Shelved] {
-  let r = numbers_of(text_of(ps_window_rect(p.wid.v)))
+  let r = numbers_of(ps_window_rect(p.wid.v))
   if r.length() < 4 {
     return items
   }
@@ -147,7 +146,7 @@ fn shelve_into(items : Array[Shelved], p : Pin) -> Array[Shelved] {
   if slot < 0 {
     return items
   }
-  if ps_write_file(cstr(shelf_png(slot)), p.png) != 1 {
+  if ps_write_file(shelf_png(slot), p.png) != 1 {
     log("pin stack: could not keep the picture")
     return items
   }
@@ -194,14 +193,14 @@ fn restore_pin() -> Unit {
   while items.length() > 0 {
     let s = items[items.length() - 1]
     let _ = items.pop()
-    let file = cstr(shelf_png(s.slot))
+    let file = shelf_png(s.slot)
     let png = ps_read_file(file)
     guard png.length() > 0 && pixels::image_size(png) is Some((w, h)) else { continue }
     // (where it was, or under the pointer where that screen is gone)
     let (x, y) = if ps_rect_shown(s.x, s.y, s.w, s.h) == 1 {
       (s.x, s.y)
     } else {
-      let q = numbers_of(text_of(ps_pointer()))
+      let q = numbers_of(ps_pointer())
       if q.length() == 2 { (q[0].to_int() - s.w / 2, q[1].to_int() - s.h / 2) } else { (100, 100) }
     }
     let already = find_pin_by_png(png).is_some()
@@ -244,26 +243,4 @@ fn restore_pin() -> Unit {
 fn destroy_pin(p : Pin) -> Unit {
   p.shelve.v = false
   close_pin(p.wid.v)
-}
-
-test "pin stack keeps the newest fifty, last closed first" {
-  let one = fn(slot : Int) {
-    Shelved::{ slot, x: slot, y: 2, w: 30, h: 40, zx: 1.5, zy: 1.5, turns: 1, flipped: true, alpha: 204, top: false }
-  }
-  let mut items : Array[Shelved] = []
-  for i in 0..<shelf_most {
-    items = shelf_push(items, one(i))
-  }
-  assert_eq(items.length(), shelf_most)
-  assert_eq(shelf_free_slot(items), -1)
-  items = shelf_push(items, one(0))
-  assert_eq(items.length(), shelf_most)
-  assert_eq(items[0].slot, 1)
-  assert_eq(items[items.length() - 1].slot, 0)
-  let back = shelf_parse(shelf_text(items))
-  assert_eq(back.length(), shelf_most)
-  let last = back[back.length() - 1]
-  assert_true(last.slot == 0 && last.zx == 1.5 && last.turns == 1 && last.flipped && last.alpha == 204 && !last.top)
-  assert_eq(shelf_free_slot([one(0), one(2)]), 1)
-  assert_eq(shelf_parse("not json").length(), 0)
 }

@@ -76,10 +76,15 @@ test "update: no update ticks while automatic updates are off" {
 
 test "update: auxiliary windows delay install" {
   assert_true(update_windows_closed())
-  for w in [toast_wid, welcome_wid, rec_size_wid, rec_fps_wid] {
-    w.v = 987908
+  for set in [
+    fn(w : Int) { toast_wid.v = w },
+    fn(w : Int) { welcome_wid.v = w },
+    fn(w : Int) { rec_ui.size_wid = w },
+    fn(w : Int) { rec_ui.fps_wid = w },
+  ] {
+    set(987908)
     let idle = update_windows_closed()
-    w.v = 0
+    set(0)
     assert_true(!idle)
   }
 }

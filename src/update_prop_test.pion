@@ -76,7 +76,7 @@ test "prop: a plain version or sha has no character that could shift the signed 
     }
     let s = sb.to_string()
     if plain_version(s) {
-      if str_contains(s, "\n") || padded_cmp(s, s) != 0 {
+      if s.contains("\n") || padded_cmp(s, s) != 0 {
         fail("plain version \{s}")
       }
       for p in version_parts(s) {
@@ -85,7 +85,7 @@ test "prop: a plain version or sha has no character that could shift the signed 
         }
       }
     }
-    if plain_sha(s) && (s.length() != 64 || str_contains(s, "\n")) {
+    if plain_sha(s) && (s.length() != 64 || s.contains("\n")) {
       fail("plain sha \{s}")
     }
   }

@@ -190,7 +190,7 @@ fn hl_hover_word_rect(
 fn ocr_parse_boxes(raw : String) -> Array[OcrWord] {
   let out : Array[OcrWord] = []
   for row in raw.split("\n") {
-    let line_str = trim_ws(row)
+    let line_str = row.trim()
     if line_str == "" {
       continue
     }
@@ -227,7 +227,7 @@ fn ocr_parse_boxes(raw : String) -> Array[OcrWord] {
 fn ocr_parse_boxes_v2(raw : String) -> Array[OcrWord] {
   let out : Array[OcrWord] = []
   for row in raw.split("\n") {
-    let line_str = trim_ws(row)
+    let line_str = row.trim()
     if line_str == "" {
       continue
     }
@@ -560,7 +560,7 @@ fn ocr_told(o : json::JsonObject, words : Option[Bytes]) -> Unit {
   let id = jnum(o, "id", -1.0).to_int()
   let str = fn(k : String) { jstr(o, k, "") }
   let raw = match words {
-    Some(b) => text_of(b)
+    Some(b) => b.to_string()
     None => ""
   }
   let why = str("why")
@@ -596,7 +596,7 @@ fn ocr_told(o : json::JsonObject, words : Option[Bytes]) -> Unit {
       p.ocr.set(PinOcr::Ready(ws, full))
     }
   } else {
-    if trim_ws(raw) == "" {
+    if raw.trim() == "" {
       p.ocr.set(PinOcr::Failed("none"))
     } else {
       p.ocr.set(PinOcr::Ready([], raw))
@@ -785,7 +785,6 @@ fn ocr_status_label(bar : view::View, p : Pin) -> Unit {
   })
 }
 
-/// The text bar's width, in points, as it is now (its buttons as they show): its window is made as wide.
 fn ocr_bar_width(p : Pin) -> Double {
   let m = fn(s : String, size : Double) { ui::measure_text_width(tr(s), size, weight=500) }
   let parts : Array[Double] = []
@@ -833,7 +832,6 @@ fn ocr_bar_width(p : Pin) -> Double {
 
 let ocr_err_w : Double = 320.0
 
-/// A translation's failure, as the text bar shows it above itself ("" none).
 fn ocr_bar_error(p : Pin) -> String {
   match p.tr.get() {
     TrError(why) => why
@@ -841,7 +839,6 @@ fn ocr_bar_error(p : Pin) -> String {
   }
 }
 
-/// The error panel's height, `why` wrapped in a panel `w` wide: its lines, its buttons' row, padding and the gap.
 fn ocr_err_height(why : String, w : Double) -> Double {
   if why == "" {
     return 0.0
@@ -851,7 +848,6 @@ fn ocr_err_height(why : String, w : Double) -> Double {
   lines * 18.0 + 22.0 + 10.0 + ps_control_h + 6.0
 }
 
-/// The text bar's window kept beside pin `p` while its words are shown (made, sized to the bar, closed).
 fn ocr_bar_sync(p : Pin, what : String, w : Double) -> Unit {
   if w < 0.0 {
     if p.bar_wid.v > 0 {
@@ -1065,7 +1061,6 @@ fn ocr_floating_bar(root : view::View, p : Pin, pad~ : Double = 6.0) -> Unit {
   let _ = tips.mount(root)
 }
 
-/// The panel telling a translation's failure in full, `wide()` points wide, with a retry and a way to the settings.
 fn ocr_error_box(parent : view::View, p : Pin, wide : () -> Double, to_settings : () -> Unit) -> Unit {
   let warn : pixels::Vector = {
     w: 16.0,
@@ -1149,35 +1144,6 @@ fn ocr_error_box(parent : view::View, p : Pin, wide : () -> Double, to_settings 
   })
 }
 
-test "ocr box parsing, joining and hit-testing" {
-  let sample = "0\t0\t0.10\t0.10\t0.05\t0.08\t你\n0\t0\t0.15\t0.10\t0.05\t0.08\t好\n0\t1\t0.22\t0.10\t0.18\t0.08\tPinShot\n1\t0\t0.10\t0.30\t0.20\t0.08\tLive\n1\t1\t0.33\t0.30\t0.18\t0.08\tText\n"
-  let ws = ocr_parse_boxes(sample)
-  assert_eq(ws.length(), 5)
-  assert_eq(ocr_full_text(ws), "你好 PinShot\nLive Text")
-  assert_eq(ocr_text_range(ws, 2, 0), "你好 PinShot")
-  assert_eq(ocr_text_range(ws, 1, 3), "好 PinShot\nLive")
-  assert_eq(ocr_hit_word(ws, 0.12, 0.14, 400.0, 200.0), 0)
-  assert_eq(ocr_hit_word(ws, 0.21, 0.14, 400.0, 200.0), 1)
-  assert_eq(ocr_hit_word(ws, 0.90, 0.90, 400.0, 200.0), -1)
-  assert_eq(ocr_nearest_word(ws, 0.95, 0.14), 2)
-  assert_eq(ocr_nearest_word(ws, 0.02, 0.34), 3)
-  let r0 = ocr_token_range(ws, 0)
-  assert_true(r0.0 == 0 && r0.1 == 1)
-  let r2 = ocr_token_range(ws, 2)
-  assert_true(r2.0 == 2 && r2.1 == 2)
-  let l0 = ocr_line_range(ws, 0)
-  assert_true(l0.0 == 0 && l0.1 == 2)
-  let l4 = ocr_line_range(ws, 4)
-  assert_true(l4.0 == 3 && l4.1 == 4)
-}
-
-test "ocr hit: a press on the end of a word picks it, not the narrow word touching it" {
-  let ws = ocr_parse_boxes("0\t0\t0.10\t0.10\t0.20\t0.02\tPinShot\n0\t0\t0.30\t0.10\t0.02\t0.02\t截\n")
-  assert_eq(ocr_hit_word(ws, 0.297, 0.11, 1000.0, 1000.0), 0)
-  assert_eq(ocr_hit_word(ws, 0.303, 0.11, 1000.0, 1000.0), 1)
-  assert_eq(ocr_hit_word(ws, 0.323, 0.11, 1000.0, 1000.0), 1)
-}
-
 fn tr_shown(p : Pin) -> Bool {
   p.tr_on.get() && p.tr.get() is TrReady(_)
 }
@@ -1206,8 +1172,6 @@ fn pin_sel_state_get(p : Pin) -> PinOcr {
   p.ocr.get()
 }
 
-/// The lines read, each washed in light as the wave passes it, while their translation is waited for.
-/// The wave's lines, kept for the last pin and size they were made for: (pin, width, height, (line, path) each).
 let tr_wave_lines : signals::Ref[(String, Double, Double, Array[(Int, String)])] = signals::ref_new(("", 0.0, 0.0, []))
 
 fn tr_wave_picture(p : Pin) -> Option[pixels::Vector] {
@@ -1235,7 +1199,6 @@ fn tr_wave_picture(p : Pin) -> Option[pixels::Vector] {
   if layers.length() == 0 { None } else { Some({ w: vw, h: vh, layers }) }
 }
 
-/// Each line read, as the wave washes it: its line and the rounded box around it, `vw` x `vh`.
 fn tr_wave_paths(words : Array[OcrWord], vw : Double, vh : Double) -> Array[(Int, String)] {
   let out : Array[(Int, String)] = []
   let mut i = 0
@@ -1250,14 +1213,11 @@ fn tr_wave_paths(words : Array[OcrWord], vw : Double, vh : Double) -> Array[(Int
   out
 }
 
-/// The 原文 | 译文 switch's width, in points.
 fn tr_segment_width() -> Double {
   let m = fn(k : String) { ui::measure_text_width(tr(k), 12.5, weight=600) }
   (m("原文") + m("译文") + 40.0 + 6.0).ceil()
 }
 
-/// Which of pin `p`'s two layers is shown, original or translated, the shown one under a thumb that slides
-/// to the other; the translated one is asked for when it is first shown, and let go of if it is still being made.
 fn tr_segment(row : view::View, p : Pin) -> Unit {
   ps_segments(row, fn() { if p.tr_on.get() { 1 } else { 0 } }, fn(sg, views) {
     let _ = sg
@@ -1301,19 +1261,15 @@ fn tr_segment(row : view::View, p : Pin) -> Unit {
   }, snap=fn() { if p.tr.get() is TrReady(_) { 1 } else { 0 } })
 }
 
-/// The language button's width, in points, as it shows now.
 fn tr_lang_width() -> Double {
   (ui::measure_text_width(tr_lang_short(), 12.5, weight=500) + 10.0 + 6.0 + 20.0).ceil()
 }
 
-/// The language chosen, as the bar names it.
 fn tr_lang_short() -> String {
   let t = settings.get().tr_target
   if t == "auto" { tr("自动") } else { tr_lang_name(t) }
 }
 
-/// The language pin `p` is translated into, chosen from a menu over window `wid()`; a translation it has
-/// already is made again into the one chosen.
 fn tr_lang_button(row : view::View, p : Pin, wid : () -> Int, tips : kit::TipLayer) -> Unit {
   let _ = row.box(fn(b) {
     let hov = ps_feedback(b)
@@ -1348,7 +1304,6 @@ fn tr_lang_button(row : view::View, p : Pin, wid : () -> Int, tips : kit::TipLay
   })
 }
 
-/// The translate glyph (a character and an A), 18 points square, drawn in black to be tinted.
 fn tr_glyph() -> pixels::Vector {
   let layers : Array[pixels::VectorPath] = []
   for d in ["M2.5 4.2h7.2", "M6.1 2.6v1.6", "M4.2 4.2c.6 2.5 2.3 4.4 4.9 5.4", "M8 4.2c-.6 2.5-2.3 4.4-5.1 5.4", "M9.8 15.6l2.9-7.1 2.9 7.1", "M10.8 13.2h3.8"] {
@@ -1357,7 +1312,6 @@ fn tr_glyph() -> pixels::Vector {
   { w: 18.0, h: 18.0, layers }
 }
 
-/// A ring with a gap turning, at moment `t` (ms), 18 points square: a translation being made.
 fn tr_spinner(t : Double) -> pixels::Vector {
   let a0 = t / 700.0 * 2.0 * 3.141592653589793
   let sb = StringBuilder::new()
@@ -1371,8 +1325,6 @@ fn tr_spinner(t : Double) -> pixels::Vector {
   { w: 18.0, h: 18.0, layers: [stroke_layer(sb.to_string(), 0x000000FFL, 1.8)] }
 }
 
-/// Translate, square, before pin `p` has a translation: pressed, it turns while the translation is made, and
-/// gives way to the Original | Translated switch (and the language) once it is.
 fn tr_button(row : view::View, p : Pin, tips : kit::TipLayer, capture~ : Bool = false) -> Unit {
   let _ = row.box(fn(b) {
     let hov = ps_feedback(b)

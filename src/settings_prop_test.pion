@@ -80,38 +80,38 @@ test "prop: settings saved and loaded again are the same settings" {
 
 test "prop: recording export choices saved and loaded again are the same" {
   let r = rng(92)
-  let keep = (rec_fps.untracked(), rec_cursor.untracked(), rec_audio.untracked(), rec_input.untracked(), rec_exp_fmt.untracked(), rec_exp_qual.untracked(), rec_exp_scale.untracked(), rec_exp_gif_scale.untracked(), rec_exp_gif_fps.untracked())
+  let keep = (rec.fps.untracked(), rec.cursor.untracked(), rec.audio.untracked(), rec.input.untracked(), output.fmt.untracked(), output.qual.untracked(), output.scale.untracked(), output.gif_scale.untracked(), output.gif_fps.untracked())
   let d = default_settings()
   for _ in 0..<500 {
     let want = ([30, 60, 90, 120][r.int(0, 3)], r.percent(50), r.percent(50), r.percent(50), r.int(0, 3), r.int(0, 3), [0, 75, 50][r.int(0, 2)], [0, 720, 1080][r.int(0, 2)], [10, 15, 20][r.int(0, 2)])
-    rec_fps.set(want.0)
-    rec_cursor.set(want.1)
-    rec_audio.set(want.2)
-    rec_input.set(want.3)
-    rec_exp_fmt.set(want.4)
-    rec_exp_qual.set(want.5)
-    rec_exp_scale.set(want.6)
-    rec_exp_gif_scale.set(want.7)
-    rec_exp_gif_fps.set(want.8)
+    rec.fps.set(want.0)
+    rec.cursor.set(want.1)
+    rec.audio.set(want.2)
+    rec.input.set(want.3)
+    output.fmt.set(want.4)
+    output.qual.set(want.5)
+    output.scale.set(want.6)
+    output.gif_scale.set(want.7)
+    output.gif_fps.set(want.8)
     let text = settings_text(d)
-    rec_fps.set(0)
-    rec_exp_fmt.set(-1)
+    rec.fps.set(0)
+    output.fmt.set(-1)
     rec_settings_from(json_of(text))
-    if rec_fps.untracked() != want.0 || rec_cursor.untracked() != want.1 || rec_audio.untracked() != want.2 || rec_input.untracked() != want.3 ||
-    rec_exp_fmt.untracked() != want.4 || rec_exp_qual.untracked() != want.5 || rec_exp_scale.untracked() != want.6 ||
-    rec_exp_gif_scale.untracked() != want.7 || rec_exp_gif_fps.untracked() != want.8 {
+    if rec.fps.untracked() != want.0 || rec.cursor.untracked() != want.1 || rec.audio.untracked() != want.2 || rec.input.untracked() != want.3 ||
+    output.fmt.untracked() != want.4 || output.qual.untracked() != want.5 || output.scale.untracked() != want.6 ||
+    output.gif_scale.untracked() != want.7 || output.gif_fps.untracked() != want.8 {
       fail("recording choices changed through settings.json: \{text}")
     }
   }
-  rec_fps.set(keep.0)
-  rec_cursor.set(keep.1)
-  rec_audio.set(keep.2)
-  rec_input.set(keep.3)
-  rec_exp_fmt.set(keep.4)
-  rec_exp_qual.set(keep.5)
-  rec_exp_scale.set(keep.6)
-  rec_exp_gif_scale.set(keep.7)
-  rec_exp_gif_fps.set(keep.8)
+  rec.fps.set(keep.0)
+  rec.cursor.set(keep.1)
+  rec.audio.set(keep.2)
+  rec.input.set(keep.3)
+  output.fmt.set(keep.4)
+  output.qual.set(keep.5)
+  output.scale.set(keep.6)
+  output.gif_scale.set(keep.7)
+  output.gif_fps.set(keep.8)
 }
 
 test "prop: any settings.json, however damaged, loads as settings in range that can be saved again" {
@@ -120,7 +120,7 @@ test "prop: any settings.json, however damaged, loads as settings in range that 
   let bases = [
     settings_text(gen_settings(r)),
     settings_text(d),
-    "{\"capture_key\":{\"mods\":-1,\"vk\":1e300},\"pin_key\":{\"mods\":99999,\"vk\":-5},\"pin_alpha\":1e999,\"save_format\":\"gif\",\"language\":\"fr\",\"tr_provider\":\"bing\",\"tr_llm\":7,\"tr_target\":\"xx\",\"save_dir\":\"\",\"rec_fps\":-1}",
+    "{\"capture_key\":{\"mods\":-1,\"vk\":1e300},\"pin_key\":{\"mods\":99999,\"vk\":-5},\"pin_alpha\":1e999,\"save_format\":\"gif\",\"language\":\"fr\",\"tr_provider\":\"bing\",\"tr_llm\":7,\"tr_target\":\"xx\",\"save_dir\":\"\",\"rec.fps\":-1}",
     "{\"capture_keys\":\"F1\",\"pin_keys\":\"nope\",\"confirm_key\":[],\"restore_key\":null,\"tr_base\":\"https://example.com\",\"tr_key_openai\":\"k\",\"tr_provider\":\"openai\"}",
     "[1,2,3]",
     "",
@@ -136,8 +136,8 @@ test "prop: any settings.json, however damaged, loads as settings in range that 
       fail("loaded settings cannot be saved: \{text}")
     }
     rec_settings_from(json_of(text))
-    let f = rec_fps.untracked()
-    if !(f == 30 || f == 60 || f == 90 || f == 120) || rec_exp_fmt.untracked() < 0 || rec_exp_fmt.untracked() > 3 {
+    let f = rec.fps.untracked()
+    if !(f == 30 || f == 60 || f == 90 || f == 120) || output.fmt.untracked() < 0 || output.fmt.untracked() > 3 {
       fail("out of range recording choices from: \{text}")
     }
   }

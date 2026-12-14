@@ -68,7 +68,7 @@ test "tilted translate: tr_blocks merges aligned tilted lines and splits mismatc
   assert_true(blocks[1].angle.abs() < 0.01)
 
   let spec = tr_spec([TrBlock::{ ..blocks[0], text: "西地那非口服果冻 100mg" }])
-  let cols = trim_ws(spec).split("\t")
+  let cols = spec.trim().split("\t")
   assert_eq(cols.length(), 8)
   assert_true((parse_double_or(cols[5], 0.0) - ang).abs() < 0.01)
 }
@@ -79,5 +79,5 @@ test "tilted translate: tr_parse_words v2 keeps word angles and ocr_span_path dr
   assert_eq(ws.length(), 1)
   assert_true((ws[0].angle - -18.0).abs() < 0.01)
   let p = ocr_span_path(ws, 0, 0, 1000.0, 1000.0, 0.1, 0.1, 0.2)
-  assert_true(str_has_prefix(p, "M") && str_has_suffix(p, "Z") && str_contains(p, "L"))
+  assert_true(p.starts_with("M") && p.ends_with("Z") && p.contains("L"))
 }

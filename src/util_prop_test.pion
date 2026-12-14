@@ -87,7 +87,7 @@ test "prop: num prints at most two decimals that read back within 0.005, never a
   for i in 0..<20000 {
     let v = if i % 3 == 0 { r.int(-2000000, 2000000).to_double() / 100.0 } else { r.double(-1000000.0, 1000000.0) }
     let s = num(v)
-    if str_contains(s, "e") || str_contains(s, "n") || str_contains(s, "i") {
+    if s.contains("e") || s.contains("n") || s.contains("i") {
       fail("num(\{v}) = \{s}")
     }
     let dot = s.split(".")
