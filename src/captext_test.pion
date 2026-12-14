@@ -21,3 +21,170 @@ test "capture translate: only the capture opening within 3 s of the key translat
   }
   capture_translating.set(false)
 }
+
+test "capture translate: pressing translate hotkey during an open capture switches or translates immediately" {
+  let saved_capturing = capturing.untracked()
+  let saved_tr = capture_translating.untracked()
+  let saved_rec = capture_recording.untracked()
+  let saved_sel = sel.untracked()
+  let saved_hand = hand.untracked()
+  let saved_exp = exporting.v
+  let saved_warm = warming.v
+  let saved_mon = mon.v
+  let saved_work = mon_work.v
+  let saved_scale = mon_scale.untracked()
+  let saved_frozen = frozen_key.untracked()
+
+  mon.v = Rect::{ x: 0, y: 0, w: 800, h: 600 }
+  mon_work.v = Rect::{ x: 0, y: 0, w: 800, h: 600 }
+  mon_scale.set(1.0)
+  warming.v = false
+  exporting.v = ""
+  reset_marks()
+  tool.set(Move)
+
+  // 1. Normal capture with no selection -> switches to translate mode (clears record mode); second press closes.
+  capturing.set(true)
+  capture_translating.set(false)
+  capture_recording.set(true)
+  sel.set(None)
+  hand.set(Free)
+  capture_to_translate()
+  if !capturing.untracked() || !capture_translating.untracked() || capture_recording.untracked() {
+    panic("translate hotkey during capture without selection must switch into capture-to-translate")
+  }
+  capture_to_translate()
+  if capturing.untracked() || capture_translating.untracked() {
+    panic("second translate hotkey while already in capture-to-translate must close capture")
+  }
+
+  // 2. While exporting is busy, translate hotkey is ignored.
+  capturing.set(true)
+  capture_translating.set(false)
+  sel.set(None)
+  exporting.v = "copy"
+  capture_to_translate()
+  if !capturing.untracked() || capture_translating.untracked() {
+    panic("translate hotkey while exporting must be ignored")
+  }
+  exporting.v = ""
+
+  // 3. In-flight plain OCR crop is upgraded to translate; pressing again while translate crop is in flight closes.
+  capturing.set(true)
+  capture_translating.set(false)
+  sel.set(Some(Rect::{ x: 40, y: 40, w: 200, h: 120 }))
+  cap_text_asked.v = true
+  cap_text_tr_asked.v = false
+  capture_to_translate()
+  if !capturing.untracked() || !cap_text_asked.v || !cap_text_tr_asked.v {
+    panic("translate hotkey during plain OCR crop must upgrade it to translate")
+  }
+  capture_to_translate()
+  if capturing.untracked() || cap_text_asked.v || cap_text_tr_asked.v {
+    panic("second translate hotkey during in-flight translate crop must close capture")
+  }
+
+  // 4. Already in OCR text mode (Ctrl+O, capture_translating=false): starts or shows translation, then closes if active.
+  let p1 = new_pin(tiny_png(), 200, 120)
+  p1.ocr_on.set(true)
+  p1.ocr.set(PinOcr::Reading)
+  capturing.set(true)
+  capture_translating.set(false)
+  sel.set(Some(Rect::{ x: 40, y: 40, w: 200, h: 120 }))
+  cap_text.set(Some(p1))
+  capture_to_translate()
+  if !capturing.untracked() || !capture_translating.untracked() || !p1.tr_wanted.untracked() {
+    panic("translate hotkey in capture OCR Reading state must arm translation")
+  }
+  close_capture()
+
+  let p2 = new_pin(tiny_png(), 200, 120)
+  p2.ocr_on.set(true)
+  p2.tr.set(TrReady(TrShown::{ key: "tr:test", pic: tiny_png(), words: [], full: "ok" }))
+  p2.tr_on.set(false)
+  capturing.set(true)
+  capture_translating.set(false)
+  sel.set(Some(Rect::{ x: 40, y: 40, w: 200, h: 120 }))
+  cap_text.set(Some(p2))
+  capture_to_translate()
+  if !capturing.untracked() || !capture_translating.untracked() || !p2.tr_on.untracked() {
+    panic("translate hotkey in capture OCR with hidden translation must show translation")
+  }
+  close_capture()
+
+  let p3 = new_pin(tiny_png(), 200, 120)
+  p3.ocr_on.set(true)
+  p3.tr.set(TrWorking)
+  p3.tr_on.set(true)
+  capturing.set(true)
+  capture_translating.set(false)
+  sel.set(Some(Rect::{ x: 40, y: 40, w: 200, h: 120 }))
+  cap_text.set(Some(p3))
+  capture_to_translate()
+  if capturing.untracked() || cap_text.untracked().is_some() {
+    panic("translate hotkey while capture translation is already active must close capture")
+  }
+
+  // 5. Normal capture with selection already picked: starts OCR + translate immediately without hiding the visible bar.
+  let img_key = "mem:captext-test-frozen"
+  ui::add_image(img_key, tiny_png())
+  frozen_key.set(img_key)
+  let t = ui::Tester::tree(overlay_window, w=800.0, h=600.0, scale=1.0, transitions_only=false)
+  t.motion_unjudged(true)
+  capturing.set(true)
+  capture_translating.set(false)
+  capture_recording.set(false)
+  sel.set(Some(Rect::{ x: 40, y: 40, w: 200, h: 120 }))
+  hand.set(Free)
+  t.frame(ms=16.0)
+  if !bar_shown() {
+    panic("expected main toolbar to be visible before pressing translate hotkey")
+  }
+  capture_to_translate()
+  if !cap_text_asked.v || !cap_text_tr_asked.v {
+    panic("translate hotkey with existing selection must start OCR + translate crop")
+  }
+  if !bar_shown() {
+    panic("visible main toolbar must not vanish while cropping for translation")
+  }
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  match cap_text.untracked() {
+    Some(p) =>
+      if !capture_translating.untracked() || !(p.tr_wanted.untracked() || p.tr.untracked() is TrWorking || p.tr.untracked() is TrError(_)) {
+        panic("translate crop did not enter capture translation state")
+      }
+    None => panic("translate crop did not populate cap_text")
+  }
+  close_capture()
+
+  // 6. Normal capture with selection picked while toolbar is hidden (e.g. Sizing): snaps directly to text bar.
+  capturing.set(true)
+  capture_translating.set(false)
+  let r = Rect::{ x: 40, y: 40, w: 200, h: 120 }
+  sel.set(Some(r))
+  hand.set(Sizing(1, 1, r))
+  cap_bar_snap.v = false
+  capture_to_translate()
+  if !capture_translating.untracked() || !cap_bar_snap.v || !cap_text_asked.v || !cap_text_tr_asked.v {
+    panic("translate hotkey during Sizing must snap directly into capture translation")
+  }
+  close_capture()
+
+  ui::forget_image(img_key)
+  overlay_root.v = None
+  t.dispose()
+
+  mon.v = saved_mon
+  mon_work.v = saved_work
+  mon_scale.set(saved_scale)
+  frozen_key.set(saved_frozen)
+  capturing.set(saved_capturing)
+  capture_translating.set(saved_tr)
+  capture_recording.set(saved_rec)
+  sel.set(saved_sel)
+  hand.set(saved_hand)
+  exporting.v = saved_exp
+  warming.v = saved_warm
+  cap_bar_snap.v = false
+}
