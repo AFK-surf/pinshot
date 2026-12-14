@@ -63,7 +63,7 @@ fn rec_compact_fold(t : ui::Tester) -> Unit {
   t.frame(ms=400.0)
 }
 
-test "record: an export running past 600ms folds into a 360x60 bar and stays so when done; a quick one never folds" {
+test "record: an export running past 600ms folds into a 416x60 bar and stays so when done; a quick one never folds" {
   let saved = rec_compact_test_setup()
   let t = ui::Tester::tree(rec_window, w=1400.0, h=900.0)
   t.frames_unjudged(true)
@@ -82,7 +82,7 @@ test "record: an export running past 600ms folds into a 360x60 bar and stays so 
   rec_exp_pct.set(42)
   t.frame(ms=400.0)
   if rec_compact_card(t).is_none() {
-    panic("no 360x60 bar with 14pt corners is drawn while folded")
+    panic("no 416x60 bar with 14pt corners is drawn while folded")
   }
   if t.find("正在导出 MP4").is_none() || t.find("42%").is_none() {
     panic("the folded bar does not say what it exports and how far it has got")
@@ -91,7 +91,7 @@ test "record: an export running past 600ms folds into a 360x60 bar and stays so 
     panic("the folded bar offers no cancel or no way back to the editor")
   }
   for wd in t.words() {
-    if wd.0 == "MP4" || wd.0 == "GIF" || wd.0 == "复制" {
+    if wd.0 == "MP4" || wd.0 == "GIF" || wd.0 == "导出" {
       panic("the folded bar still draws the editor's \"\{wd.0}\"")
     }
   }
@@ -103,9 +103,16 @@ test "record: an export running past 600ms folds into a 360x60 bar and stays so 
   if !rec_compact.untracked() || rec_compact_card(t).is_none() {
     panic("a folded export opened the editor back up once done")
   }
-  if t.find("已复制").is_none() || t.query(view::Role::Button, label=tr("完成")).is_none() || t.query(view::Role::Button, label=tr("显示")).is_none() {
-    panic("the folded done bar does not say it is copied or offer Show and Done")
+  if t.find("已导出").is_none() || t.query(view::Role::Button, label=tr("复制")).is_none() || t.query(view::Role::Button, label=tr("显示")).is_none() || t.query(view::Role::Button, label=tr("完成")).is_none() {
+    panic("the folded done bar does not say it is exported or offer Copy, Show and Done")
   }
+  rec_copied_note.set(true)
+  t.frame(ms=16.0)
+  if t.find("已复制").is_none() {
+    panic("the folded done bar did not show Copied feedback after copying")
+  }
+  rec_copied_note.set(false)
+  t.frame(ms=16.0)
   if rec_enter_does(6) != "close" {
     panic("Enter on the folded done bar does \{rec_enter_does(6)}, want close")
   }

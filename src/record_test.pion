@@ -912,9 +912,10 @@ test "record: export options open from the summary chip, pick without closing, a
   rec_exp_scale.set(saved.3)
 }
 
-test "record: an earlier export shows as copied again only while the clipboard still holds it" {
+test "record: primary button exports without copying; exported state offers Copy, Show and Done and restores cached combos" {
   let saved = (rec_part.v, rec_exp_fmt.untracked(), rec_exp_qual.untracked(), rec_exp_scale.untracked(), rec_exp_gif_fps.untracked(), rec_exp_gif_scale.untracked())
   rec_test_reset_editor()
+  english.set(false)
   rec_part.v = Rect::{ x: 0, y: 0, w: 1920, h: 1080 }
   rec_ms.set(8000)
   rec_trim_start.set(0)
@@ -924,10 +925,44 @@ test "record: an earlier export shows as copied again only while the clipboard s
   rec_exp_scale.set(0)
   rec_exp_gif_fps.set(15)
   rec_exp_gif_scale.set(1080)
+  rec_phase.set(4)
+  let t = ui::Tester::tree(rec_window, w=1000.0, h=800.0)
+  t.frames_unjudged(true)
+  t.frame(ms=16.0)
+  t.frame(ms=400.0)
+  if t.query(view::Role::Button, label=tr("导出")).is_none() || t.query(view::Role::Button, label=tr("复制")).is_some() {
+    panic("phase 4 should show Export, not Copy")
+  }
+  english.set(true)
+  t.frame(ms=16.0)
+  if t.query(view::Role::Button, label="Export").is_none() || t.query(view::Role::Button, label="Copy").is_some() {
+    panic("English phase 4 should show Export, not Copy")
+  }
+  english.set(false)
+  let saved_settings = settings.untracked()
+  settings.set(Settings::{ ..saved_settings, sound: false })
   let mp4 = rec_current_key()
-  rec_exports[mp4] = ("C:/x/a.mp4", 1048576.0)
-  rec_last_copied_key.v = mp4
-  rec_phase.set(6)
+  rec_exporting_key.v = mp4
+  rec_copy_after_export.v = false
+  rec_wid.v = 99
+  rec_told("exported", 8000, 0, 1048576.0, 2097152.0, 100, 1, "H.264", "C:/x/a.mp4", "")
+  rec_wid.v = 0
+  settings.set(saved_settings)
+  t.frame(ms=16.0)
+  t.frame(ms=400.0)
+  if rec_phase.untracked() != 6 || rec_last_copied_key.v != "" || rec_copied_note.untracked() {
+    panic("exporting alone should not mark clipboard copied: phase=\{rec_phase.untracked()} key=\{rec_last_copied_key.v} note=\{rec_copied_note.untracked()}")
+  }
+  if t.find("已导出").is_none() || t.query(view::Role::Button, label=tr("复制")).is_none() || t.query(view::Role::Button, label=tr("显示")).is_none() || t.query(view::Role::Button, label=tr("完成")).is_none() {
+    panic("phase 6 should show Exported status and Copy / Show / Done buttons")
+  }
+  rec_copied_note.set(true)
+  t.frame(ms=16.0)
+  if t.find("已复制").is_none() {
+    panic("phase 6 did not show Copied status while rec_copied_note is true")
+  }
+  rec_copied_note.set(false)
+  t.frame(ms=16.0)
   rec_exp_fmt.set(2)
   rec_sync_combo_state()
   if rec_phase.untracked() != 4 {
@@ -935,33 +970,32 @@ test "record: an earlier export shows as copied again only while the clipboard s
   }
   rec_exp_fmt.set(1)
   rec_sync_combo_state()
-  if rec_phase.untracked() != 6 {
-    panic("back on the MP4 still on the clipboard: phase \{rec_phase.untracked()}, want 6")
+  if rec_phase.untracked() != 6 || rec_path.untracked() != "C:/x/a.mp4" || rec_copied_note.untracked() {
+    panic("back on exported MP4: phase=\{rec_phase.untracked()} path=\{rec_path.untracked()}")
   }
   rec_exp_fmt.set(2)
   rec_sync_combo_state()
   let gif = rec_current_key()
   rec_exports[gif] = ("C:/x/a.gif", 524288.0)
-  rec_last_copied_key.v = gif
   rec_phase.set(6)
   rec_exp_fmt.set(1)
   rec_sync_combo_state()
-  if rec_phase.untracked() != 4 {
-    panic("back on the MP4 after the GIF took the clipboard: phase \{rec_phase.untracked()}, want 4 (Copy)")
-  }
-  rec_exp_fmt.set(2)
-  rec_sync_combo_state()
-  if rec_phase.untracked() != 6 || rec_path.untracked() != "C:/x/a.gif" {
-    panic("back on the GIF still on the clipboard: phase \{rec_phase.untracked()} path \{rec_path.untracked()}")
+  if rec_phase.untracked() != 6 || rec_path.untracked() != "C:/x/a.mp4" {
+    panic("back on exported MP4 after exporting GIF: phase=\{rec_phase.untracked()} path=\{rec_path.untracked()}")
   }
   rec_clear_exports()
-  if rec_last_copied_key.v != "" {
-    panic("clearing the exports kept the copied key")
+  if rec_last_copied_key.v != "" || rec_copy_after_export.v {
+    panic("clearing exports kept copy flags")
   }
   rec_phase.set(0)
   rec_ms.set(0)
   rec_trim_end.set(0)
   rec_path.set("")
+  t.frame(ms=16.0)
+  rec_root.v = None
+  rec_content.v = None
+  t.frames_unjudged(false)
+  t.dispose()
   rec_part.v = saved.0
   rec_exp_fmt.set(saved.1)
   rec_exp_qual.set(saved.2)
