@@ -146,6 +146,7 @@ jobs:
           key: pion-macos-arm64-a20749c6b64ad76055f22342d538af343caa7961-mt15.0
 
       - name: Check no MoonBit bridge
+        timeout-minutes: 1
         run: bash pinshot/scripts/check-no-moonbit-bridge.sh
 
       - name: Build PinShot.app

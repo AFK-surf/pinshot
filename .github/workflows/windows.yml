@@ -137,6 +137,7 @@ jobs:
           key: pion-windows-x86_64-a20749c6b64ad76055f22342d538af343caa7961
 
       - name: Check no MoonBit bridge
+        timeout-minutes: 1
         shell: bash
         run: bash pinshot/scripts/check-no-moonbit-bridge.sh
 
