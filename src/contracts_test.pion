@@ -1,0 +1,161 @@
+test "translation context excludes window titles from both APIs" {
+  let source = "Editor\tPrivate.docx"
+  assert_eq(llm_request("https://example.org", "m", "", "abc", "en", source~).body, llm_request("https://example.org", "m", "", "abc", "en", source="Editor").body)
+  assert_eq(responses_request("https://example.org", "m", "", "abc", "en", source~).body, responses_request("https://example.org", "m", "", "abc", "en", source="Editor").body)
+  assert_eq(llm_prompt("en", 1, source="\tPrivate"), llm_prompt("en", 1))
+  assert_true(llm_prompt("en", 1, source=source) != llm_prompt("en", 1))
+}
+
+test "update failures and platform labels have English translations" {
+  for k in ["检查更新失败，请检查网络", "下载更新失败，请检查网络", "登录时启动", "退出提取文字"] {
+    assert_true(en_words.get(k).is_some())
+  }
+}
+
+test "network update failures render in English" {
+  let was = english.untracked()
+  let saved = update.untracked()
+  english.set(true)
+  for head in ["检查更新失败", "下载更新失败"] {
+    fetch_failed(jobj("{\"error\":\"timeout\"}"), head)
+    match update.untracked() {
+      Failed(why) => {
+        assert_eq(why, head + "，请检查网络")
+        assert_true(tr(why) != why)
+      }
+      _ => fail("missing update failure")
+    }
+  }
+  english.set(was)
+  update.set(saved)
+}
+
+test "capture OCR keeps progress visible" {
+  let p = new_pin(tiny_png(), 400, 200)
+  p.ocr.set(Reading)
+  let t = ui::Tester::tree(fn(root) { cap_text_bar(root, p) }, w=660.0, h=48.0)
+  t.motion_unjudged(true)
+  t.frame(ms=16.0)
+  assert_true(t.find(tr("识别中…")).is_some())
+  p.tr.set(TrWorking)
+  p.ocr.set(PinOcr::Ready([], "text"))
+  t.run_shown(300.0)
+  assert_true(t.find(tr("翻译中…")).is_some())
+  t.dispose()
+}
+
+test "motion and toolbar tips respect system settings and expansion direction" {
+  assert_true(motion_duration(145.0, true) == 0.0)
+  match motion_tween(150.0) {
+    motion::Spec::Tween(ms, _, _) => assert_true(ms == motion_duration(150.0, reduce_motion()))
+    _ => fail("expected tween")
+  }
+  assert_true(bar_tip_side(false, false) is Top)
+  assert_true(bar_tip_side(false, true) is Bottom)
+  assert_true(bar_tip_side(true, false) is Bottom)
+  assert_true(bar_tip_side(true, true) is Top)
+}
+
+test "platform shortcuts and settings text" {
+  assert_eq(ps_tip_shortcut("Ctrl+Z", mac=true), "⌘Z")
+  assert_eq(ps_tip_shortcut("Ctrl+Shift+R", mac=true), "⇧⌘R")
+  assert_eq(ps_tip_shortcut("Enter", mac=true), "Return")
+  assert_eq(ps_tip_shortcut("Ctrl+Z", mac=false), "Ctrl+Z")
+  let was = english.untracked()
+  let tab = settings_tab.untracked()
+  english.set(true)
+  settings_tab.set(0)
+  for platform in [0, 3] {
+    let t = ui::Tester::tree(settings_window, w=680.0, h=450.0, platform=platform)
+    t.frame()
+    assert_true(t.find(if platform == 0 { "Start at login" } else { "Start with Windows" }).is_some())
+    assert_true(t.find(if platform == 0 { "Show menu bar icon" } else { "Show tray icon" }).is_some())
+    t.dispose()
+  }
+  settings_tab.set(tab)
+  english.set(was)
+}
+
+test "toast wraps a long notification inside the window" {
+  let saved = toast_text.untracked()
+  toast_text.set("The screenshot shortcut is already in use by another application. Choose another shortcut in Settings.")
+  let t = ui::Tester::tree(toast_window, w=toast_w, h=toast_h)
+  t.frame()
+  let mut found = false
+  for b in t.boxes_held() {
+    if b.bg == ps_panel_bg {
+      assert_true(b.h >= 52.0 && b.y + b.h <= toast_h && b.w <= toast_w - 2.0 * toast_pad_x)
+      found = true
+    }
+  }
+  assert_true(found)
+  t.dispose()
+  toast_text.set(saved)
+}
+
+test "toolbar tips point away from open style controls above and below" {
+  for up in [false, true] {
+    let t = overlay_tester()
+    sel.set(Some(Rect::{ x: 300, y: if up { 1280 } else { 300 }, w: 1600, h: 860 }))
+    tool.set(Pen)
+    t.run_shown(450.0)
+    let (x, y, w, h) = t.get(view::Role::Button, label=tr("保存截图")).rect
+    t.move_to(x + w / 2.0, y + h / 2.0)
+    t.run_shown(650.0)
+    match t.find(tr("保存截图")) {
+      Some((_, ty)) => assert_true(if up { ty > y + h } else { ty < y })
+      None => fail("missing save tip")
+    }
+    overlay_tester_done(t)
+  }
+}
+
+test "translation settings center the unlabeled test row" {
+  let saved = settings.untracked()
+  let tab = settings_tab.untracked()
+  let was = english.untracked()
+  settings.set(Settings::{ ..default_settings(), tr_provider: "openai", tr_llm: "openai" })
+  settings_tab.set(3)
+  for en in [false, true] {
+    english.set(en)
+    let t = ui::Tester::tree(settings_window, w=680.0, h=450.0)
+    t.frame()
+    match (t.find(tr("用一句话试试 Key 和模型能不能用")), t.find(tr("测试一下"))) {
+      (Some((_, y)), Some((_, cy))) => assert_true((y - cy).abs() < 1.0)
+      _ => fail("missing translation test row")
+    }
+    t.dispose()
+  }
+  settings.set(saved)
+  settings_tab.set(tab)
+  english.set(was)
+}
+
+test "pinned OCR reserves space for the controls, error and shadows" {
+  let was = english.untracked()
+  let p = new_pin(tiny_png(), 400, 200)
+  p.ocr_on.set(true)
+  p.ocr.set(PinOcr::Ready([ow(0, 0, false, 0.1, 0.1, 0.2, 0.1, "one")], "one"))
+  for en in [false, true] {
+    english.set(en)
+    for why in ["", tr("Google 的免费网页接口暂时把你限流了（429）。过一会儿再试，或在翻译设置里换成大模型。")] {
+      p.tr.set(if why == "" { TrIdle } else { TrError(why) })
+      let t = ui::Tester::tree(fn(root) { ocr_floating_bar(root, p, pad=ocr_bar_pad) }, w=640.0, h=440.0)
+      t.frame()
+      let w = if why == "" { ocr_bar_width(p) } else { dmax(ocr_err_w, ocr_bar_width(p)) }
+      let h = bar_height + ocr_err_height(why, w)
+      t.resize(w + 2.0 * ocr_bar_pad, h + 2.0 * ocr_bar_pad)
+      t.frame()
+      t.assert_shadow_clip(sigma=3.0, label="OCR")
+      let (x, _, bw, bh) = t.get(view::Role::Button, label=tr("退出提取文字")).rect
+      assert_true(x + bw <= ocr_bar_pad + w && bh == bar_button)
+      for b in t.boxes_held() {
+        if b.bg == ps_panel_bg {
+          assert_true(b.x >= ocr_bar_pad - 1.0 && b.y >= ocr_bar_pad - 1.0 && b.radius == ps_panel_r)
+        }
+      }
+      t.dispose()
+    }
+  }
+  english.set(was)
+}

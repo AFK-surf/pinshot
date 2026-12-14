@@ -6,17 +6,17 @@ import "signals"
 import "ui"
 import "view"
 
-let bar_button : Double = 32.0
+let bar_button : Double = ps_control_h
 
 let bar_pad : Double = 4.0
 
-let bar_corner : Double = 15.0
+let bar_corner : Double = ps_panel_r
 
-let bar_btn_corner : Double = 11.0
+let bar_btn_corner : Double = ps_control_r
 
-let style_corner : Double = 13.0
+let style_corner : Double = ps_panel_r
 
-let style_btn_corner : Double = 9.0
+let style_btn_corner : Double = ps_control_r
 
 let bar_rule : Double = 7.0
 
@@ -80,20 +80,20 @@ fn tool_label(t : Tool) -> String {
     Move => "选择（V）"
     Box => "矩形"
     Oval => "椭圆"
-    Focus => "聚焦（框出重点，其余变暗）"
-    Arrow => "箭头（按住 Shift 水平、垂直或 45°）"
-    Line => "直线（按住 Shift 水平、垂直或 45°）"
+    Focus => "聚焦"
+    Arrow => "箭头 · Shift 锁定角度"
+    Line => "直线 · Shift 锁定角度"
     Pen => "画笔"
     Highlighter =>
       if hostapi::platform() == 0 {
-        "荧光笔（按住 ⌥ 自由涂抹 · ⇧ 直线）"
+        "荧光笔 · ⌥ 自由画 · ⇧ 直线"
       } else {
-        "荧光笔（按住 Alt 自由涂抹 · Shift 直线）"
+        "荧光笔 · Alt 自由画 · Shift 直线"
       }
-    Eraser => "橡皮擦（涂抹擦除画笔）"
-    Mosaic => "像素马赛克（框选打码）"
-    MosaicBrush => "涂抹马赛克（按住涂抹打码）"
-    Blur => "模糊遮罩（平滑柔化打码）"
+    Eraser => "橡皮擦 · 擦除画笔和荧光笔"
+    Mosaic => "框选马赛克"
+    MosaicBrush => "涂抹马赛克"
+    Blur => "模糊"
     Number => "序号"
     Words => "文字"
   }
@@ -112,6 +112,15 @@ let pen_tool : signals::Signal[Tool] = signals::signal(Pen)
 let mosaic_variants : Array[Tool] = [Mosaic, MosaicBrush, Blur]
 
 fn bar_width() -> Double {
+  bar_base_width() + (if bar_has_redo() { bar_button + bar_gap } else { 0.0 })
+}
+
+fn bar_has_redo() -> Bool {
+  let (x, _, right, _) = work_pt()
+  right - x >= bar_base_width() + bar_button + bar_gap + 16.0
+}
+
+fn bar_base_width() -> Double {
   let n = 14.0 + (if long_shot_here() { 1.0 } else { 0.0 }) + (if rec_here() { 1.0 } else { 0.0 })
   bar_pad * 2.0 + bar_button * n + bar_rule * 2.0 + bar_gap * (n + 1.0)
 }
@@ -226,7 +235,7 @@ fn toolbar(stage : view::View) -> Unit {
       let bar_in = motion::NodeWay::new(if signals::untracked(bar_shown) { 1.0 } else { 0.0 })
       col.reacts(bar_shown, at_start=false, fn(on) {
         if on {
-          bar_in.go_from(col, 0.0, 1.0, motion::tween(130.0, ease=ui::Ease::Out))
+          bar_in.go_from(col, 0.0, 1.0, motion_tween(130.0, ease=ui::Ease::Out))
         } else {
           bar_in.put(0.0)
         }
@@ -241,10 +250,10 @@ fn toolbar(stage : view::View) -> Unit {
       .alpha(view::Live::By(fn() { bar_in.shown(col) }))
       .drawn_off(view::Live::By(fn() { (0.0, 4.0 * (1.0 - bar_in.shown(col))) }))
       .laid_nowhere(view::Live::By(fn() { !bar_shown() }))
-      col.show(fn() { is_up() && beauty_on.get() && !cap_text_on() }, leave=115.0, fn(slot) {
+      col.show(fn() { is_up() && beauty_on.get() && !cap_text_on() }, leave=motion_duration(115.0, reduce_motion()), fn(slot) {
         dropdown_unfold(slot, style_height, beauty_row, upward=true)
       })
-      col.show(fn() { is_up() && styling() && !cap_text_on() }, leave=115.0, fn(slot) {
+      col.show(fn() { is_up() && styling() && !cap_text_on() }, leave=motion_duration(115.0, reduce_motion()), fn(slot) {
         dropdown_unfold(slot, style_height, style_row, upward=true)
       })
       cap_text_error(col, is_up, true)
@@ -253,7 +262,7 @@ fn toolbar(stage : view::View) -> Unit {
         toolbar_main_view.v = Some(bar)
         let _ = bar.owns(fn() { toolbar_main_view.v = None })
         bar_panel(bar, bar_corner, bare=true)
-        let _ = bar.row(view::Live::Is(true)).gap(view::Live::Is(bar_gap)).width(view::Live::Is(Some(bar_width())))
+        let _ = bar.row(view::Live::Is(true)).gap(view::Live::Is(bar_gap)).width(view::Live::By(fn() { Some(bar_width()) }))
         let _ = bar.box(fn(tg) {
           let _ = tg.row(view::Live::Is(true)).gap(view::Live::Is(bar_gap)).lines_up(view::Live::Is(Some(view::Along::Middle)))
           let tool_views : Map[Int, view::View] = Map::new()
@@ -295,6 +304,7 @@ fn toolbar(stage : view::View) -> Unit {
                 tool.set(shape_tool.untracked())
               }
             },
+            grouped=true,
             slot_views=Some((1, tool_views)),
           )
           tool_group_button(
@@ -318,6 +328,7 @@ fn toolbar(stage : view::View) -> Unit {
                 tool.set(line_tool.untracked())
               }
             },
+            grouped=true,
             slot_views=Some((2, tool_views)),
           )
           tool_group_button(
@@ -342,6 +353,7 @@ fn toolbar(stage : view::View) -> Unit {
                 tool.set(pen_tool.untracked())
               }
             },
+            grouped=true,
             slot_views=Some((3, tool_views)),
           )
           tool_group_button(
@@ -365,6 +377,7 @@ fn toolbar(stage : view::View) -> Unit {
                 tool.set(mosaic_tool.untracked())
               }
             },
+            grouped=true,
             slot_views=Some((4, tool_views)),
           )
           for idx, which in bar_rest_tools {
@@ -384,6 +397,10 @@ fn toolbar(stage : view::View) -> Unit {
           let _ = marks.get()
           done_before.v.length() == 0
         }, keys=fn() { "Ctrl+Z" })
+        tool_button(bar, "redo", "重做", fn() { false }, fn() { let _ = redo() }, dim=fn() {
+          let _ = marks.get()
+          undone.v.length() == 0
+        }, keys=fn() { "Ctrl+Shift+Z" }, visible=bar_has_redo)
         bar_rule_node(bar)
         tool_button(bar, "ocr", "提取文字 / 翻译", fn() { false }, fn() { ocr_out() }, keys=fn() { "Ctrl+O" })
         if long_shot_here() {
@@ -399,10 +416,10 @@ fn toolbar(stage : view::View) -> Unit {
       })
       })
       cap_text_error(col, is_up, false)
-      col.show(fn() { !is_up() && styling() && !cap_text_on() }, leave=115.0, fn(slot) {
+      col.show(fn() { !is_up() && styling() && !cap_text_on() }, leave=motion_duration(115.0, reduce_motion()), fn(slot) {
         dropdown_unfold(slot, style_height, style_row)
       })
-      col.show(fn() { !is_up() && beauty_on.get() && !cap_text_on() }, leave=115.0, fn(slot) {
+      col.show(fn() { !is_up() && beauty_on.get() && !cap_text_on() }, leave=motion_duration(115.0, reduce_motion()), fn(slot) {
         dropdown_unfold(slot, style_height, beauty_row)
       })
     })
@@ -415,9 +432,9 @@ fn toolbar(stage : view::View) -> Unit {
 fn bar_panel(b : view::View, rad : Double, bare~ : Bool = false) -> Unit {
   if !bare {
     let _ = b
-    .ground(view::Live::Is(0x18191DF7L))
-    .edge(view::Live::Is((1.0, 0xFFFFFF2EL)))
-    .shadow(view::Live::Is((18.0, 4.0, 0x00000073L)))
+    .ground(view::Live::Is(ps_panel_bg))
+    .edge(view::Live::Is((1.0, ps_panel_edge)))
+    .shadow(view::Live::Is(ps_panel_shadow))
   }
   let _ = b
   .pad(view::Live::Is(bar_pad))
@@ -450,9 +467,10 @@ fn tool_button(
   tip~ : Bool = true,
   tips~ : kit::TipLayer = bar_tips,
   keys~ : () -> String  = fn() { "" },
+  visible~ : () -> Bool = fn() { true },
   slot_views~ : Option[(Int, Map[Int, view::View])] = None,
 ) -> Unit {
-  tool_group_button(bar, fn() { glyph_name }, fn() { label }, on, press, dim=dim, strong=strong, tip=tip, tips=tips, keys=keys, slot_views=slot_views)
+  tool_group_button(bar, fn() { glyph_name }, fn() { label }, on, press, dim=dim, strong=strong, tip=tip, tips=tips, keys=keys, slot_views=slot_views, visible=visible)
 }
 
 fn tool_group_button(
@@ -461,14 +479,17 @@ fn tool_group_button(
   label_fn : () -> String,
   on : () -> Bool,
   press : () -> Unit,
+  grouped~ : Bool = false,
   dim~ : () -> Bool  = fn() { false },
   strong~ : Bool = false,
   tip~ : Bool = true,
   tips~ : kit::TipLayer = bar_tips,
   keys~ : () -> String  = fn() { "" },
+  visible~ : () -> Bool = fn() { true },
   slot_views~ : Option[(Int, Map[Int, view::View])] = None,
 ) -> Unit {
   let _ = bar.box(fn(b) {
+    let _ = b.laid_nowhere(view::Live::By(fn() { !visible() }))
     let has_slider = match slot_views {
       Some((idx, views)) => {
         views[idx] = b
@@ -478,7 +499,7 @@ fn tool_group_button(
     }
     let live = fn() { !dim() }
     let hov = smooth_hover(b, live=live, ms=100.0)
-    let act = motion::eased_on(b, on, motion::tween(120.0, ease=ui::Ease::Out))
+    let act = motion::eased_on(b, on, motion_tween(120.0, ease=ui::Ease::Out))
     tactile_press(b, live=live, sink_px=1.0)
     let _ = b
     .width(view::Live::Is(Some(bar_button)))
@@ -508,7 +529,7 @@ fn tool_group_button(
       }
     }))
     if tip {
-      ps_tip_follow(tips, b, label_fn, view::Side::Top, keys=keys)
+      bar_tip_follow(tips, b, label_fn, keys=keys)
     }
     let _ = b.box(fn(g) {
       let _ = g
@@ -519,12 +540,23 @@ fn tool_group_button(
         if dim() {
           0xFFFFFF66L
         } else if strong {
-          0x4CC38AFFL
+          ps_success
         } else {
           mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, dmax(act.shown(g), hov() * 0.6))
         }
       }))
     })
+    if grouped {
+      let _ = b.box(fn(dot) {
+        let _ = dot.over(view::Live::Is(true))
+        .width(view::Live::Is(Some(3.0)))
+        .height(view::Live::Is(Some(3.0)))
+        .offset(view::Live::Is((25.0, 25.0)))
+        .radius(view::Live::Is(1.5))
+        .ground(view::Live::Is(0xFFFFFF99L))
+        .presses(view::Live::Is(false))
+      })
+    }
   })
 }
 
@@ -635,12 +667,12 @@ fn sub_tool_strip(left_slot : view::View, shown_grp : signals::Signal[Int]) -> U
             mix_rgba(0L, 0xFFFFFF20L, hov())
           }
         }))
-        tip_follows(b, fn() {
+        bar_tip_follow(bar_tips, b, fn() {
           match sub_tool_of(shown_grp.get(), i) {
             Some(w) => tool_label(w)
             None => ""
           }
-        }, view::Bottom)
+        }, sub=true)
         let _ = b.box(fn(g) {
           let _ = g
           .width(view::Live::Is(Some(17.0)))
@@ -773,9 +805,9 @@ fn style_row(row : view::View) -> Unit {
     .width(view::Live::By(fn() { Some(pill_w.shown(shell)) }))
     .height(view::Live::Is(Some(style_height)))
     .radius(view::Live::Is(style_corner))
-    .ground(view::Live::Is(0x18191DF7L))
-    .edge(view::Live::Is((1.0, 0xFFFFFF2EL)))
-    .shadow(view::Live::Is((18.0, 4.0, 0x00000073L)))
+    .ground(view::Live::Is(ps_panel_bg))
+    .edge(view::Live::Is((1.0, ps_panel_edge)))
+    .shadow(view::Live::Is(ps_panel_shadow))
     .presses(view::Live::Is(true))
     .cursor(view::Live::Is(Some(view::Cursor::Arrow)))
 
@@ -837,7 +869,7 @@ fn style_row(row : view::View) -> Unit {
               restyle_selected(s=s)
             })
             .ground(view::Live::By(fn() { if size_now.get() == s { 0L } else { mix_rgba(0L, 0xFFFFFF20L, hov()) } }))
-            tip_follows(b, fn() { ["细", "中", "粗"][s] }, view::Bottom)
+            bar_tip_follow(bar_tips, b, fn() { ["细", "中", "粗"][s] }, sub=true)
             let d = [4.0, 7.0, 11.0][s]
             let _ = b.box(fn(dot) {
               let _ = dot.width(view::Live::Is(Some(d))).height(view::Live::Is(Some(d))).radius(view::Live::Is(d / 2.0)).ground(view::Live::Is(0xF0F2F6FFL))
@@ -895,7 +927,7 @@ fn style_row(row : view::View) -> Unit {
                 let c = if use_hl { hl_colors[ci] } else { colors[ci] }
                 if use_hl { hl_color_now.get() == c } else { color_now.get() == c }
               }
-              let on_c = motion::eased_on(sw, is_on, motion::tween(120.0, ease=ui::Ease::Out))
+              let on_c = motion::eased_on(sw, is_on, motion_tween(120.0, ease=ui::Ease::Out))
               let _ = sw
               .width(view::Live::Is(Some(16.0)))
               .height(view::Live::Is(Some(16.0)))
@@ -921,7 +953,7 @@ fn style_row(row : view::View) -> Unit {
     shown_grp.set(grp)
     shown_col.set(col_on)
     shown_hl.set(hl_on)
-    let morph_spec = motion::tween(185.0, ease=ui::Ease::Out)
+    let morph_spec = motion_tween(185.0, ease=ui::Ease::Out)
     match shell_ref.v {
       Some(sh) if sh.alive() => pill_w.go(sh, style_pill_width(grp, col_on), morph_spec)
       _ => ()
@@ -932,7 +964,7 @@ fn style_row(row : view::View) -> Unit {
     }
     match csec_ref.v {
       Some(cs) if cs.alive() =>
-        color_a.go(cs, if col_on { 1.0 } else { 0.0 }, motion::tween(if col_on { 155.0 } else { 115.0 }, ease=ui::Ease::Out))
+        color_a.go(cs, if col_on { 1.0 } else { 0.0 }, motion_tween(if col_on { 155.0 } else { 115.0 }, ease=ui::Ease::Out))
       _ => ()
     }
   })
@@ -1027,6 +1059,8 @@ fn glyph(name : String) -> pixels::Vector {
     "close" => lines(["M4.5 4.5l9 9", "M13.5 4.5l-9 9"])
     "back" => lines(["M11 4L6 9l5 5"])
     "check" => pixels::Vector::{ w: 18.0, h: 18.0, layers: [stroke_layer("M3.5 9.5 7.3 13.2 14.5 5", 0x000000FFL, 2.0)] }
+    "up" => lines(["M9 15V3", "M4 8l5-5 5 5"])
+    "down" => lines(["M9 3v12", "M4 10l5 5 5-5"])
     "chevron-down" => pixels::Vector::{ w: 18.0, h: 18.0, layers: [stroke_layer("M4.5 6.8 9 11.3 13.5 6.8", 0x000000FFL, 2.0)] }
     "copy" => lines(["M6.5 6.5h8v8h-8z", "M11.5 6.5V3.5h-8v8h3"])
     "long" => lines(["M4 2.5h10v13h-10z", "M9 5.5v7", "M6.5 10 9 12.5 11.5 10"])
@@ -1108,34 +1142,22 @@ fn ps_tip_look() -> kit::TipLook {
   }
 }
 
-fn ps_tip_shortcut(keys : String) -> String {
-  if hostapi::platform() != 0 || keys == "" {
-    return keys
-  }
-  let parts = keys.split("+")
-  let out : Array[String] = []
-  for raw in parts {
-    let s = trim_ws(raw)
-    if s == "Ctrl" {
-      out.push("⌘")
-    } else if s == "Alt" {
-      out.push("⌥")
-    } else if s == "Shift" {
-      out.push("⇧")
-    } else if s == "Enter" {
-      out.push("Return")
-    } else if s != "" {
-      out.push(s)
+fn ps_tip_shortcut(keys : String, mac~ : Bool = ui::keys_system() == 0) -> String {
+  if !mac { return keys }
+  let mut cmd = ""
+  let mut shift = ""
+  let mut alt = ""
+  let mut key = ""
+  for raw in keys.split("+") {
+    match trim_ws(raw) {
+      "Ctrl" => cmd = "⌘"
+      "Alt" => alt = "⌥"
+      "Shift" => shift = "⇧"
+      "Enter" => key = "Return"
+      k => key = k
     }
   }
-  let sb = StringBuilder::new()
-  for i, p in out {
-    if i > 0 {
-      sb.write_char('+')
-    }
-    sb.write_string(p)
-  }
-  sb.to_string()
+  alt + shift + cmd + key
 }
 
 fn ps_tip_follow(
@@ -1149,7 +1171,7 @@ fn ps_tip_follow(
   let _ = kit::tip_node(
     tips,
     b,
-    fn() { tr(label()) },
+    fn() { if live() { tr(label()) } else { "" } },
     side=side,
     gap=6.0,
     edge_pad=4.0,
@@ -1163,8 +1185,23 @@ fn tip_off() -> Unit {
   bar_tips.dismiss()
 }
 
-fn tip_follows(b : view::View, label : () -> String, side : view::Side, keys~ : () -> String  = fn() { "" }) -> Unit {
-  ps_tip_follow(bar_tips, b, label, side, keys=keys)
+fn bar_tip_side(up : Bool, sub : Bool) -> view::Side {
+  if up == sub { view::Side::Top } else { view::Side::Bottom }
+}
+
+fn bar_tip_follow(
+  tips : kit::TipLayer,
+  b : view::View,
+  label : () -> String,
+  sub~ : Bool = false,
+  keys~ : () -> String = fn() { "" },
+) -> Unit {
+  // Invar fixes the side at registration. Only track placement while this anchor can show a tip.
+  for up in [false, true] {
+    ps_tip_follow(tips, b, label, bar_tip_side(up, sub), keys=keys, live=fn() {
+      (b.pointed() || b.focus_shown()) && bar_anchor(b).2 == up
+    })
+  }
 }
 
 fn bar_tip_node(o : view::View) -> Unit {

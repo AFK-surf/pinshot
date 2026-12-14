@@ -1584,6 +1584,8 @@ uint8_t *ps_key_name(int32_t vk) {
 
 // A window kept beside another (a pin's text bar beside the pin): below it, its right edge on the other's; above
 // it where the screen ends below; inside its foot where neither has room. Moved, shown and hidden with it.
+void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b);
+
 static void follow_place(HWND child) {
   HWND parent = (HWND)GetPropW(child, L"PinShot.FollowOf");
   if (!parent || !IsWindow(parent)) return;
@@ -1604,7 +1606,9 @@ static void follow_place(HWND child) {
   if (y + ch > a.bottom) y = pr.top - gap - ch;
   if (y < a.top) y = pr.bottom - ch;
   BOOL shown = IsWindowVisible(parent);
-  SetWindowPos(child, NULL, x, y, cw, ch, SWP_NOACTIVATE | SWP_NOZORDER | (shown ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+  int pad = MulDiv((int)(INT_PTR)GetPropW(child, L"PinShot.FollowHalo"), (int)dpi, 96);
+  ps_hit_inset((int32_t)(INT_PTR)GetPropW(child, L"PinShot.Wid"), pad, pad, pad, pad);
+  SetWindowPos(child, NULL, x - pad, y - pad, cw + 2 * pad, ch + 2 * pad, SWP_NOACTIVATE | SWP_NOZORDER | (shown ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
 }
 
 // Pin `wid` drawn again every 16 ms for `n` more frames (0: stopped), each frame a "tick" told: what moves in it
@@ -1623,7 +1627,7 @@ void ps_pin_frames(int32_t wid, int32_t n) {
 
 void mb_render_set_clear(int wid, int on);
 
-void ps_follow(int32_t child_wid, int32_t parent_wid, int32_t w, int32_t h) {
+void ps_follow(int32_t child_wid, int32_t parent_wid, int32_t w, int32_t h, int32_t halo) {
   HWND child = own_window(child_wid);
   if (!child) return;
   mb_render_set_clear(child_wid, 1);
@@ -1635,6 +1639,7 @@ void ps_follow(int32_t child_wid, int32_t parent_wid, int32_t w, int32_t h) {
     return;
   }
   SetPropW(child, L"PinShot.FollowOf", parent);
+  SetPropW(child, L"PinShot.FollowHalo", (HANDLE)(INT_PTR)halo);
   SetPropW(child, L"PinShot.FollowW", (HANDLE)(INT_PTR)w);
   SetPropW(child, L"PinShot.FollowH", (HANDLE)(INT_PTR)h);
   SetPropW(parent, L"PinShot.Follower", child);
@@ -1829,6 +1834,7 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
       RemovePropW(h, L"PinShot.Closing");
       RemovePropW(h, L"PinShot.Clear");
       RemovePropW(h, L"PinShot.Cloaked");
+      RemovePropW(h, L"PinShot.FollowHalo");
       RemovePropW(h, L"PinShot.Wid");
       RemovePropW(h, L"PinShot.Own");
       RemovePropW(h, L"PinShot.Pin");
@@ -2084,8 +2090,6 @@ void ps_opacity(int32_t wid, int32_t alpha) {
   SetLayeredWindowAttributes(h, 0, (BYTE)(alpha < 20 ? 20 : alpha), LWA_ALPHA);
 }
 
-// The program and title of the window (not PinShot's) at screen point x, y, as "program\ttitle": what a capture
-// there was taken of, said to a translation as where its words come from.
 typedef struct {
   POINT at;
   DWORD self;
@@ -2111,8 +2115,7 @@ uint8_t *ps_window_label(int32_t x, int32_t y) {
   LabelFind f = {{x, y}, GetCurrentProcessId(), NULL};
   EnumWindows(label_each, (LPARAM)&f);
   if (!f.found) return ps_buf_empty();
-  wchar_t title[256] = {0}, exe[MAX_PATH] = {0};
-  GetWindowTextW(f.found, title, 255);
+  wchar_t exe[MAX_PATH] = {0};
   DWORD pid = 0;
   GetWindowThreadProcessId(f.found, &pid);
   HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
@@ -2123,12 +2126,7 @@ uint8_t *ps_window_label(int32_t x, int32_t y) {
   }
   const wchar_t *base = wcsrchr(exe, L'\\');
   base = base ? base + 1 : exe;
-  wchar_t both[400];
-  _snwprintf(both, 399, L"%ls\t%ls", base, title);
-  both[399] = 0;
-  for (wchar_t *c = both; *c; c++)
-    if (*c == L'\n' || *c == L'\r') *c = L' ';
-  return ps_utf8_bytes(both);
+  return ps_utf8_bytes(base);
 }
 
 uint8_t *ps_window_rect(int32_t wid) {

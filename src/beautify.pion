@@ -81,7 +81,7 @@ fn beauty_toggle() -> Unit {
     match overlay_root.v {
       Some(root) => {
         beauty_fade.put(0.0)
-        beauty_fade.go(1.0, shown_spring, at=root.cause_at())
+        beauty_fade.go(1.0, motion_tween(140.0), at=root.cause_at())
       }
       None => ()
     }
@@ -360,9 +360,9 @@ fn beauty_row(row : view::View) -> Unit {
             mix_rgba(0L, 0xFFFFFF20L, hov())
           }
         }))
-        tip_follows(b, fn() { name }, view::Bottom)
+        bar_tip_follow(bar_tips, b, fn() { name }, sub=true)
         let _ = b.box(fn(sw) {
-          let on_bg = motion::eased_on(sw, fn() { beauty.get().back == i }, motion::tween(120.0, ease=ui::Ease::Out))
+          let on_bg = motion::eased_on(sw, fn() { beauty.get().back == i }, motion_tween(120.0, ease=ui::Ease::Out))
           let _ = sw
           .width(view::Live::Is(Some(18.0)))
           .height(view::Live::Is(Some(18.0)))
@@ -434,7 +434,7 @@ fn beauty_word_button(
       None => false
     }
     let hov = smooth_hover(b, ms=100.0)
-    let act = motion::eased_on(b, on, motion::tween(120.0, ease=ui::Ease::Out))
+    let act = motion::eased_on(b, on, motion_tween(120.0, ease=ui::Ease::Out))
     tactile_press(b, sink_px=0.9)
     let _ = b
     .height(view::Live::Is(Some(28.0)))

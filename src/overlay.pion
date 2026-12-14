@@ -14,7 +14,7 @@ fn now() -> Double {
   }
 }
 
-let accent : Int64 = 0x2F9BFFFFL
+let accent : Int64 = ps_focus
 
 fn to_px(x : Double, y : Double) -> (Double, Double) {
   let k = mon_scale.untracked()
@@ -166,7 +166,7 @@ fn chrome_picture(c : view::View) -> Option[pixels::Vector] {
           "M\{num(fx1 - bl)} \{num(fy1)}L\{num(fx1)} \{num(fy1)}L\{num(fx1)} \{num(fy1 - bl)}"
         let bw = dmax(2.0, (2.4 * k).round())
         layers.push(stroke_layer(crn, 0x00000066L, bw + dmax(2.0, (2.0 * k).round())))
-        layers.push(stroke_layer(crn, 0x9ED8FFFFL, bw))
+        layers.push(stroke_layer(crn, ps_highlight, bw))
       } else {
         layers.push(stroke_layer(frame_r, 0x00000078L, casing_w))
         layers.push(stroke_layer(frame_r, 0xFFFFFFF2L, line))
@@ -591,7 +591,7 @@ fn size_label(stage : view::View) -> Unit {
       let badge_in = motion::NodeWay::new(if signals::untracked(fn() { clear_part().is_some() }) { 1.0 } else { 0.0 })
       l.reacts(fn() { clear_part().is_some() }, at_start=false, fn(on) {
         if on {
-          badge_in.go_from(l, 0.0, 1.0, motion::tween(110.0, ease=ui::Ease::Out))
+          badge_in.go_from(l, 0.0, 1.0, motion_tween(110.0, ease=ui::Ease::Out))
         } else {
           badge_in.put(0.0)
         }
@@ -601,10 +601,10 @@ fn size_label(stage : view::View) -> Unit {
       .gap(view::Live::Is(5.0))
       .height(view::Live::Is(Some(24.0)))
       .padding(view::Live::By(fn() { if sel.get().is_some() && !cap_text_on() && !capture_recording.get() { (8.0, 0.0, 5.0, 0.0) } else { (9.0, 0.0, 9.0, 0.0) } }))
-      .radius(view::Live::Is(7.5))
-      .ground(view::Live::Is(0x18191DF2L))
-      .edge(view::Live::Is((1.0, 0xFFFFFF2AL)))
-      .shadow(view::Live::Is((10.0, 3.0, 0x00000060L)))
+      .radius(view::Live::Is(ps_control_r))
+      .ground(view::Live::Is(ps_badge_bg))
+      .edge(view::Live::Is((1.0, ps_badge_edge)))
+      .shadow(view::Live::Is(ps_badge_shadow))
       .alpha(view::Live::By(fn() { badge_in.shown(l) }))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .laid_nowhere(view::Live::By(fn() { clear_part().is_none() }))
@@ -638,7 +638,7 @@ fn size_label(stage : view::View) -> Unit {
             _ => ""
           }
         }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
-        .ink(view::Live::Is(0xF5F6F8FFL))
+        .ink(view::Live::Is(set_ink))
       })
       aspect_badge_controls(l)
     })
@@ -652,7 +652,7 @@ fn size_label(stage : view::View) -> Unit {
       let discard_in = motion::NodeWay::new(if signals::untracked(fn() { overlay_confirm_discard.get() != "" }) { 1.0 } else { 0.0 })
       dc.reacts(fn() { overlay_confirm_discard.get() != "" }, at_start=false, fn(on) {
         if on {
-          discard_in.go_from(dc, 0.0, 1.0, motion::tween(120.0, ease=ui::Ease::Out))
+          discard_in.go_from(dc, 0.0, 1.0, motion_tween(120.0, ease=ui::Ease::Out))
         } else {
           discard_in.put(0.0)
         }
@@ -720,7 +720,7 @@ fn size_label(stage : view::View) -> Unit {
           w: 16.0,
           h: 16.0,
           layers: [
-            stroke_layer("M8 2.2 14.2 13H1.8L8 2.2Z", 0xFECACAFFL, 1.5),
+            stroke_layer("M8 2.2 14.2 13H1.8L8 2.2Z", ps_danger, 1.5),
             stroke_layer("M8 6.1v3.2", 0xFFF5F5FFL, 1.6),
             fill_layer(circle_path(8.0, 11.2, 0.9), 0xFFF5F5FFL),
           ],

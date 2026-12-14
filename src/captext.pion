@@ -116,6 +116,9 @@ fn cap_copy_text(p : Pin) -> Unit {
   }
   log("capture text copied: \{str_chars(text).length()} chars")
   close_capture()
+  if test_to == "" {
+    toast(tr("已复制"))
+  }
 }
 
 /// The picture copied as it shows (translated, while the translation is shown), and the capture done with.
@@ -282,8 +285,7 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
     .height(view::Live::Is(Some(bar_height)))
     .says(view::Live::By(fn() { Some(view::said(view::Role::Toolbar, label=tr("文字"))) }))
     let ghost = fn(b : view::View, act : () -> Unit, label : () -> String) {
-      let hov = smooth_hover(b, ms=100.0)
-      tactile_press(b, sink_px=1.0)
+      let hov = ps_feedback(b)
       let _ = b
       .height(view::Live::Is(Some(bar_button)))
       .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
@@ -308,30 +310,15 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
     }
     tool_button(bar, "back", "返回标注", fn() { false }, cap_text_back, keys=fn() { "Ctrl+O" })
     bar_rule_node(bar)
-    let _ = bar.box(fn(st) {
-      let _ = st
-      .padding(view::Live::Is((4.0, 0.0, 4.0, 0.0)))
-      .lines_up(view::Live::Is(Some(view::Along::Middle)))
-      .laid_nowhere(view::Live::By(fn() { !(p.ocr.get() is Failed(_)) }))
-      let _ = st.box(fn(t) {
-        let _ = t
-        .words(view::Live::By(fn() {
-          match p.ocr.get() {
-            Failed(why) => ocr_failed_short(why)
-            _ => ""
-          }
-        }), look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 500, line: 16.0, wrap: false })
-        .ink(view::Live::Is(0xF2B8B5FFL))
-      })
-    })
+    ocr_status_label(bar, p)
     let _ = bar.box(fn(b) {
       let hov = ghost(b, fn() { pin_retry_ocr(p) }, fn() { tr("重试") })
       let _ = b.laid_nowhere(view::Live::By(fn() { !(p.ocr.get() is Failed(_)) }))
       words(b, fn() { tr("重试") }, fn() { mix_rgba(0xEDEEF0FFL, 0xFFFFFFFFL, hov()) })
     })
-    tr_button(bar, p, bar_button, tips=true)
-    tr_segment(bar, p, bar_button)
-    tr_lang_button(bar, p, bar_button, fn() { 0 })
+    tr_button(bar, p, bar_tips, capture=true)
+    tr_segment(bar, p)
+    tr_lang_button(bar, p, fn() { 0 }, bar_tips)
     bar_rule_node(bar)
     let busy = fn() { p.ocr.get() is Reading || p.ocr.get() is Idle || p.ocr.get() is Failed(_) || p.tr.get() is TrWorking }
     tool_group_button(
@@ -401,9 +388,9 @@ fn bar_swap(col : view::View, main : (view::View) -> Unit) -> Unit {
     .height(view::Live::Is(Some(bar_height)))
     .shrink(view::Live::Is(0.0))
     .radius(view::Live::Is(bar_corner))
-    .ground(view::Live::Is(0x18191DF7L))
-    .edge(view::Live::Is((1.0, 0xFFFFFF2EL)))
-    .shadow(view::Live::Is((18.0, 4.0, 0x00000073L)))
+    .ground(view::Live::Is(ps_panel_bg))
+    .edge(view::Live::Is((1.0, ps_panel_edge)))
+    .shadow(view::Live::Is(ps_panel_shadow))
     .clips(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::End)))
     .lies_along(view::Live::Is(view::Lies::Middle))
@@ -417,7 +404,7 @@ fn bar_swap(col : view::View, main : (view::View) -> Unit) -> Unit {
       .laid_nowhere(view::Live::By(fn() { tw.shown(m) >= 0.999 }))
       main(m)
     })
-    swap.show(cap_text_on, leave=170.0 * motion_slow(), fn(slot) {
+    swap.show(cap_text_on, leave=motion_duration(170.0, reduce_motion()), fn(slot) {
       let _ = slot
       .over(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::End)))
@@ -498,7 +485,7 @@ fn cap_text_error(col : view::View, up : () -> Bool, here_up : Bool) -> Unit {
       Some(p) => ocr_bar_error(p) != "" && up() == here_up
       None => false
     }
-  }, leave=115.0, fn(slot) {
+  }, leave=motion_duration(115.0, reduce_motion()), fn(slot) {
     let _ = slot.lines_up(view::Live::Is(Some(view::Along::End))).width(view::Live::By(fn() { Some(bar_width()) }))
     enter_reveal(slot, dy=if here_up { 4.0 } else { -4.0 })
     slot.pick(cap_text_shown_key, fn(b, _) {
@@ -595,17 +582,17 @@ fn capture_translate_hint(stage : view::View) -> Unit {
       .padding(view::Live::Is((14.0, 0.0, 14.0, 0.0)))
       .gap(view::Live::Is(8.0))
       .row(view::Live::Is(true))
-      .radius(view::Live::Is(17.0))
+      .radius(view::Live::Is(ps_panel_r))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
-      .ground(view::Live::Is(0x18191DF0L))
-      .edge(view::Live::Is((1.0, 0xFFFFFF2EL)))
-      .shadow(view::Live::Is((18.0, 4.0, 0x00000073L)))
+      .ground(view::Live::Is(ps_badge_bg))
+      .edge(view::Live::Is((1.0, ps_badge_edge)))
+      .shadow(view::Live::Is(ps_badge_shadow))
       let _ = pill.box(fn(g) {
         let _ = g
         .width(view::Live::Is(Some(18.0)))
         .height(view::Live::Is(Some(18.0)))
         .picture(view::Live::Is(Some(tr_glyph())))
-        .tint(view::Live::Is(0x8EC2FFFFL))
+        .tint(view::Live::Is(ps_highlight))
       })
       let _ = pill.box(fn(t) {
         let _ = t

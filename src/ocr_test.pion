@@ -449,7 +449,7 @@ test "ocr: the text bar's buttons take presses" {
   let t = ui::Tester::tree(fn(root) {
     root.tree.hand_over_presses(false)
     ocr_floating_bar(root, p, pad=ocr_bar_pad)
-  }, w=360.0, h=60.0)
+  }, w=360.0 + 2.0 * ocr_bar_pad, h=bar_height + 2.0 * ocr_bar_pad)
   t.frame(ms=300.0)
   t.tap_text("全选")
   t.frame(ms=50.0)
@@ -704,7 +704,7 @@ test "ocr: reading leaves room for the close button without Translate" {
   let t = ui::Tester::tree(fn(root) { ocr_floating_bar(root, p) }, w=width, h=60.0)
   t.frame()
   assert_true(t.query(view::Role::Button, label=tr("翻译")).is_none())
-  let close = t.get(view::Role::Button, label=tr("退出选字"))
+  let close = t.get(view::Role::Button, label=tr("退出提取文字"))
   assert_true(close.rect.0 >= 0.0 && close.rect.0 + close.rect.2 <= width && close.rect.2 >= 27.0)
   t.dispose()
 }

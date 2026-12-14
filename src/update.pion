@@ -295,7 +295,7 @@ fn fetch_failed(o : json::JsonObject, head : String) -> Unit {
         "checksum" => "下载的文件校验失败"
         "cannot write" => "无法写入程序所在的文件夹"
         s if str_has_prefix(s, "http ") => head
-        _ => head + "，请检查网络"
+        _ => if head == "下载更新失败" { "下载更新失败，请检查网络" } else { "检查更新失败，请检查网络" }
       },
     ),
   )
@@ -401,7 +401,7 @@ fn install_when_idle() -> Unit {
   if !ready_noted.v && ps_epoch_s() - ready_at.v >= day_s {
     ready_noted.v = true
     ps_tray_note(
-      cstr(tr("PinShot ") + v + tr(" 已下载")),
+      cstr("PinShot " + v + tr(" 已下载")),
       cstr(tr("关闭全部贴图后会自动更新；也可以点这里在设置里立即更新。")),
     )
   }
@@ -474,14 +474,14 @@ fn update_settings(g : view::View) -> Unit {
     }
   }, note=update_note, note_ink=fn() {
     if update.get() is Failed(_) {
-      0xE5A545FFL
+      ps_warning
     } else {
       set_muted
     }
   })
   if updates_here() {
     set_row(g, "自动更新", fn(r) {
-      switch(r, fn() { settings.get().auto_update }, fn(on) {
+      switch(r, "自动更新", fn() { settings.get().auto_update }, fn(on) {
         change_settings(fn(s) { Settings::{ ..s, auto_update: on } })
         update_ticks_now()
         if on {
