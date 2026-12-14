@@ -538,7 +538,7 @@ fn rec_sync_hit_inset(win_w : Int, win_h : Int, cw : Double, ch : Double) -> Uni
 }
 
 fn rec_fit_window(focus : Bool, allow_shrink~ : Bool = false) -> Unit {
-  if rec_ui.wid == 0 || rec_ui.compact.untracked() {
+  if rec_ui.wid == 0 {
     return
   }
   let content = match rec_ui.content {
@@ -645,15 +645,19 @@ fn rec_moved_to(win : (Int, Int), from : (Double, Double), now : (Double, Double
   (rec_clamp_x(nx, w), rec_clamp_y(ny, h))
 }
 
+fn rec_move_reset() -> Unit {
+  rec_ui.moving.set(false)
+  rec_ui.move_ptr = None
+}
+
 // macOS only supports native window dragging during mouseDown, before we can distinguish a drag from a click.
 fn rec_move_drag(d : view::Drag, on_tap : () -> Unit) -> Unit {
   match d.kind {
     view::DragIs::Down => {
       rec_ui.opts_open.set(false)
       rec_disarm_discard()
-      rec_ui.moving.set(false)
+      rec_move_reset()
       rec_ui.move_from = (d.wx, d.wy)
-      rec_ui.move_ptr = None
       if rec_ui.wid != 0 {
         let q = numbers_of(ps_pointer())
         let r = numbers_of(ps_window_rect(rec_ui.wid))
@@ -684,31 +688,12 @@ fn rec_move_drag(d : view::Drag, on_tap : () -> Unit) -> Unit {
     }
     view::DragIs::Up => {
       let moved = rec_ui.moving.untracked()
-      rec_ui.moving.set(false)
-      rec_ui.move_ptr = None
+      rec_move_reset()
       if !moved {
         on_tap()
       }
-      rec_compact_after_move()
     }
-    view::DragIs::Off => {
-      rec_ui.moving.set(false)
-      rec_ui.move_ptr = None
-      rec_compact_after_move()
-    }
-  }
-}
-
-fn rec_compact_after_move() -> Unit {
-  if rec_ui.compact_fold_due {
-    rec_ui.compact_fold_due = false
-    if rec.phase.untracked() == RecPhase::Exporting {
-      rec_set_compact(true)
-    }
-  }
-  if rec_ui.compact_shrink_due {
-    rec_ui.compact_shrink_due = false
-    rec_compact_shrink_window()
+    view::DragIs::Off => rec_move_reset()
   }
 }
 
@@ -722,163 +707,6 @@ fn rec_fit_line(s : String, size : Double, weight : Int, max_w : Double) -> Stri
     n -= 1
   }
   chars_to_string(cs, 0, n) + "…"
-}
-
-fn rec_compact_done_words_w() -> Double {
-  let acts_w = if output.path.get() != "" { 28.0 + 6.0 + 28.0 + 6.0 + 28.0 } else { 28.0 }
-  rec_compact_w - 8.0 - 12.0 - 78.0 - 10.0 - 10.0 - acts_w - 1.0
-}
-
-fn rec_compact_shown() -> Bool {
-  let ph = rec.phase.get()
-  rec_ui.compact.get() && (ph == RecPhase::Exporting || ph == RecPhase::Saved)
-}
-
-fn rec_compact_disarm() -> Unit {
-  rec_ui.compact_gen += 1
-  rec_ui.compact_fold_due = false
-  (rec_ui.compact_cancel)()
-  rec_ui.compact_cancel = fn() {}
-}
-
-fn rec_compact_arm() -> Unit {
-  rec_compact_disarm()
-  if rec_ui.compact.untracked() {
-    return
-  }
-  let gen = rec_ui.compact_gen
-  match rec_ui.root {
-    Some(root) =>
-      rec_ui.compact_cancel = root.at_moment(
-        root.cause_at() + rec_compact_after_ms,
-        fn() {
-          rec_ui.compact_cancel = fn() {}
-          if gen == rec_ui.compact_gen && rec.phase.untracked() == RecPhase::Exporting {
-            if rec_ui.moving.untracked() {
-              rec_ui.compact_fold_due = true
-            } else {
-              rec_set_compact(true)
-            }
-          }
-        },
-        later=true,
-      )
-    None => ()
-  }
-}
-
-fn rec_compact_hit_inset(win_w : Int, win_h : Int) -> Unit {
-  if rec_ui.wid == 0 {
-    return
-  }
-  let k = rec.scale
-  ps_hit_inset(
-    rec_ui.wid,
-    clampi(win_w - ((rec_compact_w + rec_pad_r) * k).round().to_int(), 0, win_w),
-    clampi(win_h - ((rec_compact_h + rec_pad_b) * k).round().to_int(), 0, win_h),
-    (rec_pad_r * k).round().to_int(),
-    (rec_pad_b * k).round().to_int(),
-  )
-}
-
-// Both ways the window keeps its bottom-right corner, where the bar sits: folding, the card first shrinks into it
-// inside the window it had, then the window to the bar; unfolding, the window first takes the editor's size.
-fn rec_compact_place(on : Bool) -> Unit {
-  (rec_ui.compact_place_cancel)()
-  rec_ui.compact_place_cancel = fn() {}
-  if rec_ui.wid == 0 {
-    return
-  }
-  let r = numbers_of(ps_window_rect(rec_ui.wid))
-  if r.length() < 4 || r[2] <= 0.0 || r[3] <= 0.0 {
-    return
-  }
-  let k = if rec.scale > 0.0 { rec.scale } else { 1.0 }
-  let right = (r[0] + r[2]).round().to_int()
-  let bottom = (r[1] + r[3]).round().to_int()
-  if on {
-    rec_compact_hit_inset(r[2].round().to_int(), r[3].round().to_int())
-    match rec_ui.root {
-      Some(root) =>
-        rec_ui.compact_place_cancel = root.at_moment(
-          root.cause_at() + 215.0,
-          fn() {
-            rec_ui.compact_place_cancel = fn() {}
-            if rec_ui.moving.untracked() {
-              rec_ui.compact_shrink_due = true
-            } else {
-              rec_compact_shrink_window()
-            }
-          },
-          later=true,
-        )
-      None => ()
-    }
-  } else {
-    let (ew, eh) = rec_ui.compact_editor_size
-    let (w, h) = if ew > 0 && eh > 0 {
-      (ew, eh)
-    } else {
-      let (cw, ch) = rec_card_dims(rec_ui.vid_w.untracked(), rec_ui.vid_h.untracked())
-      (((cw + rec_pad_l + rec_pad_r) * k).ceil().to_int(), ((ch + rec_pad_t + rec_pad_b) * k).ceil().to_int())
-    }
-    rec_ui.placed_size = (w, h)
-    ps_place(rec_ui.wid, rec_clamp_x(right - w, w), rec_clamp_y(bottom - h, h), w, h, 1, 0)
-    ps_hit_inset(
-      rec_ui.wid,
-      (rec_pad_l * k).round().to_int(),
-      (rec_pad_t * k).round().to_int(),
-      (rec_pad_r * k).round().to_int(),
-      (rec_pad_b * k).round().to_int(),
-    )
-  }
-}
-
-fn rec_compact_shrink_window() -> Unit {
-  if rec_ui.wid == 0 || !rec_ui.compact.untracked() {
-    return
-  }
-  let r = numbers_of(ps_window_rect(rec_ui.wid))
-  if r.length() < 4 || r[2] <= 0.0 || r[3] <= 0.0 {
-    return
-  }
-  let k = if rec.scale > 0.0 { rec.scale } else { 1.0 }
-  let right = (r[0] + r[2]).round().to_int()
-  let bottom = (r[1] + r[3]).round().to_int()
-  let w = ((rec_compact_w + rec_pad_l + rec_pad_r) * k).ceil().to_int()
-  let h = ((rec_compact_h + rec_pad_t + rec_pad_b) * k).ceil().to_int()
-  rec_ui.placed_size = (w, h)
-  ps_place(rec_ui.wid, rec_clamp_x(right - w, w), rec_clamp_y(bottom - h, h), w, h, 1, 0)
-  rec_compact_hit_inset(w, h)
-}
-
-fn rec_set_compact(on : Bool) -> Unit {
-  if rec_ui.compact.untracked() == on {
-    return
-  }
-  if on {
-    rec_ui.compact_editor_size = rec_ui.placed_size
-    rec_trim_set_playing(false)
-    rec_ui.opts_open.set(false)
-    rec_ui.tips.dismiss()
-    rec_ui.compact.set(true)
-    rec_compact_place(true)
-  } else {
-    rec_compact_place(false)
-    rec_ui.tips.dismiss()
-    rec_ui.compact.set(false)
-  }
-}
-
-fn rec_compact_reset() -> Unit {
-  rec_compact_disarm()
-  (rec_ui.compact_place_cancel)()
-  rec_ui.compact_place_cancel = fn() {}
-  rec_ui.compact_shrink_due = false
-  rec_ui.compact_editor_size = (0, 0)
-  rec_ui.compact.set(false)
-  rec_ui.moving.set(false)
-  rec_ui.move_ptr = None
 }
 
 fn rec_binding(code : Int, action : String, mods : Int) -> view::Binding {
@@ -944,9 +772,6 @@ fn rec_bind_keys(root : view::View) -> Unit {
     true
   })
   let _ = root.on_action("space", fn(_) {
-    if rec_ui.compact.untracked() {
-      return true
-    }
     match rec.phase.untracked() {
       Ready => rec_start_now()
       Recording | Paused => rec_toggle_pause()
@@ -957,7 +782,7 @@ fn rec_bind_keys(root : view::View) -> Unit {
   })
   let _ = root.on_action("trim-in", fn(_) {
     let ph = rec.phase.untracked()
-    if !ph.can_edit() || rec_ui.compact.untracked() {
+    if !ph.can_edit() {
       return false
     }
     let (_, e) = timeline.bounds()
@@ -972,7 +797,7 @@ fn rec_bind_keys(root : view::View) -> Unit {
   })
   let _ = root.on_action("trim-out", fn(_) {
     let ph = rec.phase.untracked()
-    if !ph.can_edit() || rec_ui.compact.untracked() {
+    if !ph.can_edit() {
       return false
     }
     let total = timeline.ms.untracked()
@@ -1020,7 +845,7 @@ fn rec_bind_keys(root : view::View) -> Unit {
   })
   let step_trim = fn(delta_ms : Int) -> Bool {
     let ph = rec.phase.untracked()
-    if !ph.can_edit() || rec_ui.compact.untracked() {
+    if !ph.can_edit() {
       return false
     }
     rec_trim_set_playing(false)
@@ -1041,9 +866,6 @@ fn rec_watch_window(root : view::View) -> Unit {
   root.reacts(fn() { rec.phase.get() == RecPhase::Exporting }, fn(b) {
     if b {
       rec_ui.opts_open.set(false)
-      rec_compact_arm()
-    } else {
-      rec_compact_disarm()
     }
   })
 
@@ -1053,15 +875,12 @@ fn rec_watch_window(root : view::View) -> Unit {
     }
   })
 
-  root.reacts(fn() { rec.phase.get() }, at_start=false, fn(ph) {
+  root.reacts(fn() { rec.phase.get() }, at_start=false, fn(_) {
     rec_ui.tips.dismiss()
     rec_ui.fps_open.set(false)
     rec_ui.fps_up.set(false)
     rec_ui.aspect_open.set(false)
     rec_disarm_discard()
-    if ph != RecPhase::Exporting && ph != RecPhase::Saved && rec_ui.compact.untracked() {
-      rec_set_compact(false)
-    }
   })
 
   root.reacts(fn() { (rec.phase.get(), rec_ui.fps_open.get(), rec_ui.fps_up.get()) }, at_start=false, fn(_) {
@@ -1086,7 +905,6 @@ fn rec_watch_window(root : view::View) -> Unit {
       output.exports_ver.get(),
       output.copied_note.get(),
       output.path.get(),
-      rec_ui.compact.get(),
       english.get(),
     )
   }, fn(_) { rec_schedule_fit(false) })
@@ -1152,9 +970,9 @@ fn rec_window(root : view::View) -> Unit {
     let _ = page
     .over(view::Live::Is(true))
     .lines_up(view::Live::By(fn() {
-      Some(if rec.phase.get().has_master() && !rec_compact_shown() { view::Along::Middle } else { view::Along::End })
+      Some(if rec.phase.get().has_master() { view::Along::Middle } else { view::Along::End })
     }))
-    .lies_along(view::Live::By(fn() { if rec_compact_shown() { view::Lies::End } else { view::Lies::Start } }))
+    .lies_along(view::Live::Is(view::Lies::Start))
 
     let _ = page.box(fn(content) {
       rec_ui.content = Some(content)
@@ -1190,7 +1008,7 @@ fn rec_window(root : view::View) -> Unit {
             None
           }
         }))
-        .radius(view::Live::By(fn() { if rec_compact_shown() { 14.0 } else if is_exp() { 18.0 } else { bar_corner } }))
+        .radius(view::Live::By(fn() { if is_exp() { 18.0 } else { bar_corner } }))
         .ground(view::Live::By(fn() { mix_rgba(0x18191DF7L, 0x141519F8L, exp_p.shown(shell)) }))
         .edge(view::Live::By(fn() { (1.0, mix_rgba(0xFFFFFF2EL, 0xFFFFFF28L, exp_p.shown(shell))) }))
         .shadow(view::Live::By(fn() { if is_exp() { (11.0, 4.0, 0x0000007AL) } else { (9.0, 3.0, 0x00000058L) } }))
@@ -1204,7 +1022,6 @@ fn rec_window(root : view::View) -> Unit {
         })
 
         rec_hud(shell, track_part)
-        rec_compact_bar(shell)
         rec_editor(shell)
 
         let rec_moves = motion::moves_for(
@@ -1217,7 +1034,7 @@ fn rec_window(root : view::View) -> Unit {
               Paused => 3
               Finishing => 4
               CaptureFailed => 5
-              _ => if rec_compact_shown() { 7 } else { 6 }
+              _ => 6
             }
           },
           spec=motion_tween(185.0),

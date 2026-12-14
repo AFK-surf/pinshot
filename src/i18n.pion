@@ -149,8 +149,6 @@ fn make_en_words() -> Map[String, String] {
   m["导出"] = "Export"
   m["导出到文件夹"] = "Export to folder"
   m["复制并关闭"] = "Copy & close"
-  m["正在导出"] = "Exporting"
-  m["展开编辑器"] = "Open the editor"
   m["导出参数"] = "Export options"
   m["还原裁剪"] = "Reset trim"
   m["H.264 兼容性最好；H.265 / AV1 体积更小"] = "H.264 plays everywhere; H.265 / AV1 are smaller"
