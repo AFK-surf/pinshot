@@ -28,6 +28,7 @@ fn cap_text_back() -> Unit {
 fn cap_text_drop() -> Unit {
   cap_text_asked.v = false
   cap_text_tr_asked.v = false
+  cap_bar_snap.v = false
   cap_bar_w.set(0.0)
   guard cap_text.untracked() is Some(p) else { return }
   cap_text.set(None)
@@ -65,7 +66,10 @@ fn ocr_out(translate~ : Bool = false) -> Unit {
   let m = mon.v
   let source = ps_window_label(m.x + r.x + r.w / 2, m.y + r.y + r.h / 2)
   picture_of_part(framed=false, fn(png) {
-    if !cap_text_asked.v || !capturing.untracked() {
+    if !cap_text_asked.v || !capturing.untracked() || sel.untracked().is_none() {
+      cap_text_asked.v = false
+      cap_text_tr_asked.v = false
+      cap_bar_snap.v = false
       return
     }
     let want_tr = cap_text_tr_asked.v

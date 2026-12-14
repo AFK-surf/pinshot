@@ -125,6 +125,21 @@ test "capture translate: pressing translate hotkey during an open capture switch
     panic("translate hotkey while capture translation is already active must close capture")
   }
 
+  let p4 = new_pin(tiny_png(), 200, 120)
+  p4.ocr_on.set(true)
+  p4.ocr.set(PinOcr::Reading)
+  p4.tr.set(TrError("prev"))
+  p4.tr_on.set(false)
+  capturing.set(true)
+  capture_translating.set(false)
+  sel.set(Some(Rect::{ x: 40, y: 40, w: 200, h: 120 }))
+  cap_text.set(Some(p4))
+  capture_to_translate()
+  if !capturing.untracked() || !capture_translating.untracked() || !p4.tr_wanted.untracked() {
+    panic("translate hotkey in capture OCR TrError state must retry translation")
+  }
+  close_capture()
+
   // 5. Normal capture with selection already picked: starts OCR + translate immediately without hiding the visible bar.
   let img_key = "mem:captext-test-frozen"
   ui::add_image(img_key, tiny_png())
@@ -158,7 +173,8 @@ test "capture translate: pressing translate hotkey during an open capture switch
   }
   close_capture()
 
-  // 6. Normal capture with selection picked while toolbar is hidden (e.g. Sizing): snaps directly to text bar.
+  // 6. Normal capture with selection picked while toolbar is hidden (e.g. Sizing): snaps directly to text bar,
+  // and closing before crop completes resets cap_bar_snap cleanly.
   capturing.set(true)
   capture_translating.set(false)
   let r = Rect::{ x: 40, y: 40, w: 200, h: 120 }
@@ -170,6 +186,9 @@ test "capture translate: pressing translate hotkey during an open capture switch
     panic("translate hotkey during Sizing must snap directly into capture translation")
   }
   close_capture()
+  if cap_bar_snap.v {
+    panic("close_capture/cap_text_drop must reset cap_bar_snap")
+  }
 
   ui::forget_image(img_key)
   overlay_root.v = None
