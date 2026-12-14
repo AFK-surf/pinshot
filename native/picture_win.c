@@ -5,18 +5,14 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include "moonbit.h"
+#include "ps_buf.h"
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
 
-static moonbit_bytes_t pic_none(void) { return moonbit_make_bytes(0, 0); }
+static uint8_t *pic_none(void) { return ps_buf_empty(); }
 
-static moonbit_bytes_t pic_bytes(const void *p, size_t n) {
-  moonbit_bytes_t b = moonbit_make_bytes((int32_t)n, 0);
-  if (n) memcpy(b, p, n);
-  return b;
-}
+static uint8_t *pic_bytes(const void *p, size_t n) { return ps_buf_from_bytes(p, n); }
 
 static int is_png_or_jpeg(const uint8_t *b, size_t n) {
   if (n >= 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return 1;
@@ -54,8 +50,8 @@ static int decoded(const uint8_t *b, size_t n, Decoded *d) {
          SUCCEEDED(IWICBitmapDecoder_GetFrame(d->dec, 0, &d->frame));
 }
 
-static moonbit_bytes_t encoded(IWICImagingFactory *f, IWICBitmapSource *src, const GUID *container, int q) {
-  moonbit_bytes_t out = pic_none();
+static uint8_t *encoded(IWICImagingFactory *f, IWICBitmapSource *src, const GUID *container, int q) {
+  uint8_t *out = NULL;
   IStream *st = NULL;
   IWICBitmapEncoder *enc = NULL;
   IWICBitmapFrameEncode *fr = NULL;
@@ -101,7 +97,7 @@ static moonbit_bytes_t encoded(IWICImagingFactory *f, IWICBitmapSource *src, con
   if (fr) IWICBitmapFrameEncode_Release(fr);
   if (enc) IWICBitmapEncoder_Release(enc);
   if (st) IStream_Release(st);
-  return out;
+  return out ? out : pic_none();
 }
 
 static IWICBitmapSource *converted(IWICImagingFactory *f, IWICBitmapSource *src, REFWICPixelFormatGUID fmt) {
@@ -114,10 +110,10 @@ static IWICBitmapSource *converted(IWICImagingFactory *f, IWICBitmapSource *src,
   return (IWICBitmapSource *)c;
 }
 
-moonbit_bytes_t ps_picture_jpeg(moonbit_bytes_t pic, int32_t quality) {
+uint8_t *ps_picture_jpeg(const uint8_t *pic, int64_t pic_len, int32_t quality) {
   Decoded d;
-  moonbit_bytes_t out = pic_none();
-  if (decoded((const uint8_t *)pic, (size_t)Moonbit_array_length(pic), &d)) {
+  uint8_t *out = NULL;
+  if (pic && pic_len > 0 && decoded(pic, (size_t)pic_len, &d)) {
     IWICBitmapSource *bgr = converted(d.f, (IWICBitmapSource *)d.frame, &GUID_WICPixelFormat24bppBGR);
     if (bgr) {
       out = encoded(d.f, bgr, &GUID_ContainerFormatJpeg, quality < 1 ? 1 : (quality > 100 ? 100 : quality));
@@ -125,16 +121,16 @@ moonbit_bytes_t ps_picture_jpeg(moonbit_bytes_t pic, int32_t quality) {
     }
   }
   decoded_let_go(&d);
-  return out;
+  return out ? out : pic_none();
 }
 
-moonbit_bytes_t ps_picture_oriented(moonbit_bytes_t pic, int32_t turns, int32_t flipped, int32_t shown) {
+uint8_t *ps_picture_oriented(const uint8_t *pic, int64_t pic_len, int32_t turns, int32_t flipped, int32_t shown) {
   Decoded d;
-  moonbit_bytes_t out = pic_none();
+  uint8_t *out = NULL;
   IWICBitmapFlipRotator *rot = NULL;
   IWICBitmapSource *bgra = NULL;
   uint8_t *px = NULL;
-  if (!decoded((const uint8_t *)pic, (size_t)Moonbit_array_length(pic), &d)) goto done;
+  if (!pic || pic_len <= 0 || !decoded(pic, (size_t)pic_len, &d)) goto done;
   turns = ((turns % 4) + 4) % 4;
   int wic_turns = turns;
   static const WICBitmapTransformOptions rots[4] = {WICBitmapTransformRotate0, WICBitmapTransformRotate90,
@@ -182,5 +178,5 @@ done:
   if (rot) IWICBitmapFlipRotator_Release(rot);
   if (bgra) IWICBitmapSource_Release(bgra);
   decoded_let_go(&d);
-  return out;
+  return out ? out : pic_none();
 }

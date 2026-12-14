@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "moonbit.h"
+#include "ps_buf.h"
 
 extern void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen);
 
@@ -166,22 +166,29 @@ done:;
   return 0;
 }
 
-int32_t ps_http(int32_t id, moonbit_bytes_t verb, moonbit_bytes_t url, moonbit_bytes_t headers, moonbit_bytes_t body,
+int32_t ps_http(int32_t id, const uint8_t *verb, int64_t verb_len, const uint8_t *url, int64_t url_len,
+                const uint8_t *headers, int64_t headers_len, const uint8_t *body, int64_t body_len,
                 int32_t timeout_ms) {
   Ask *a = (Ask *)calloc(1, sizeof(Ask));
   if (!a) return 0;
   a->id = id;
   a->timeout = timeout_ms > 0 ? timeout_ms : 15000;
-  a->verb = wide_of((const char *)verb);
-  a->url = wide_of((const char *)url);
-  a->headers = wide_of((const char *)headers);
-  a->body_n = (DWORD)Moonbit_array_length(body);
+  char *vs = ps_cstr_copy(verb, verb_len);
+  char *us = ps_cstr_copy(url, url_len);
+  char *hs = ps_cstr_copy(headers, headers_len);
+  a->verb = vs ? wide_of(vs) : NULL;
+  a->url = us ? wide_of(us) : NULL;
+  a->headers = hs ? wide_of(hs) : NULL;
+  free(vs);
+  free(us);
+  free(hs);
+  a->body_n = (body && body_len > 0 && body_len <= 0x7FFFFFFF) ? (DWORD)body_len : 0;
   a->body = (char *)malloc(a->body_n + 1);
   if (!a->verb || !a->url || !a->headers || !a->body) {
     ask_free(a);
     return 0;
   }
-  memcpy(a->body, body, a->body_n);
+  if (a->body_n > 0) memcpy(a->body, body, a->body_n);
   HANDLE t = CreateThread(NULL, 0, ask_work, a, 0, NULL);
   if (!t) {
     ask_free(a);

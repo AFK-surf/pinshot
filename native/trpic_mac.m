@@ -338,11 +338,12 @@ static void trRun(int32_t id, NSData *pic, NSString *spec, int zh) {
   mb_post("ps", json.bytes, json.length, png.bytes, png.length);
 }
 
-int32_t ps_tr_render(int32_t id, moonbit_bytes_t pic, moonbit_bytes_t spec, int32_t zh) {
-  int32_t n = (int32_t)Moonbit_array_length(pic);
-  if (n <= 0) return 0;
-  NSData *data = [NSData dataWithBytes:pic length:n];
-  NSString *s = [[NSString alloc] initWithBytes:spec length:Moonbit_array_length(spec) encoding:NSUTF8StringEncoding] ?: @"";
+int32_t ps_tr_render(int32_t id, const uint8_t *pic, int64_t pic_len, const uint8_t *spec, int64_t spec_len, int32_t zh) {
+  if (!pic || pic_len <= 0 || pic_len > 0x7FFFFFFF) return 0;
+  NSData *data = [NSData dataWithBytes:pic length:(NSUInteger)pic_len];
+  NSString *s = (spec && spec_len > 0)
+                    ? ([[NSString alloc] initWithBytes:spec length:(NSUInteger)spec_len encoding:NSUTF8StringEncoding] ?: @"")
+                    : @"";
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     @autoreleasepool {
       trRun(id, data, s, zh);

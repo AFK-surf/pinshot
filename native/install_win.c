@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
-#include "moonbit.h"
+#include "ps_buf.h"
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
@@ -471,12 +471,16 @@ static int do_uninstall(const wchar_t *self_exe, int silent) {
 
 int ps_wgc_shot_cli(void);
 
-int32_t ps_install_cli(moonbit_bytes_t version_bytes) {
+int32_t ps_install_cli(const uint8_t *version_bytes, int64_t version_len) {
   if (ps_wgc_shot_cli()) return 1;
   if (ps_packaged()) return 0;
 
   wchar_t version[64] = {0};
-  inst_wide((const char *)version_bytes, version, 64);
+  char *vs = ps_cstr_copy(version_bytes, version_len);
+  if (vs) {
+    inst_wide(vs, version, 64);
+    free(vs);
+  }
 
   wchar_t self_exe[INST_PATH_CAP] = {0};
   if (GetModuleFileNameW(NULL, self_exe, INST_PATH_CAP) == 0) return 0;
@@ -524,7 +528,7 @@ int32_t ps_install_cli(moonbit_bytes_t version_bytes) {
   return 0;
 }
 
-void ps_install_sync_meta(moonbit_bytes_t version_bytes) {
+void ps_install_sync_meta(const uint8_t *version_bytes, int64_t version_len) {
   if (ps_packaged()) return;
   wchar_t self_exe[INST_PATH_CAP] = {0}, dir[INST_PATH_CAP] = {0}, target[INST_PATH_CAP + 32] = {0};
   if (GetModuleFileNameW(NULL, self_exe, INST_PATH_CAP) == 0) return;
@@ -542,7 +546,11 @@ void ps_install_sync_meta(moonbit_bytes_t version_bytes) {
   if (!has_new && !has_old) return;
 
   wchar_t version[64] = {0};
-  inst_wide((const char *)version_bytes, version, 64);
+  char *vs = ps_cstr_copy(version_bytes, version_len);
+  if (vs) {
+    inst_wide(vs, version, 64);
+    free(vs);
+  }
   if (has_old) remove_legacy_inno(dir);
   write_uninstall_entry(dir, target, version);
   wchar_t lnk[INST_PATH_CAP] = {0};

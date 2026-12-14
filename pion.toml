@@ -19,7 +19,6 @@ json = { path = "../pion-packages/packages/json" }
 
 [link.windows]
 c_sources = [
-  "native/pion_ps_bridge.c",
   "native/platform_win.c",
   "native/capture_wgc.cpp",
   "native/startup_task.cpp",
@@ -78,7 +77,6 @@ flags = [
 
 [link.macos]
 c_sources = [
-  "native/pion_ps_bridge.c",
   "native/platform_mac.m",
   "native/capture_mac.m",
   "native/ocr_mac.m",

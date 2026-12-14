@@ -18,8 +18,6 @@ extern void mb_post(const char *, const char *, size_t, const uint8_t *, size_t)
 
 static BOOL testing(void) { return getenv("PINSHOT_TEST") != NULL; }
 
-static NSString *str(moonbit_bytes_t s) { return [NSString stringWithUTF8String:(const char *)s] ?: @""; }
-
 static void tell(NSString *json, NSData *body) {
   NSData *j = [json dataUsingEncoding:NSUTF8StringEncoding];
   dispatch_async(dispatch_get_main_queue(), ^{
@@ -93,13 +91,11 @@ void ps_update_cleanup(void) {
   if (app) [fm removeItemAtPath:stagingFor(app) error:nil];
 }
 
-moonbit_bytes_t ps_update_path(moonbit_bytes_t name) {
-  NSString *n = str(name);
+uint8_t *ps_update_path(const uint8_t *name, int64_t name_len) {
+  NSString *n = ps_nsstr(name, name_len);
   if (!n.length || [n containsString:@"/"] || [n containsString:@".."] || [n hasPrefix:@"."]) return ps_data(nil);
   return ps_string([updateDir() URLByAppendingPathComponent:n].path);
 }
-
-double ps_epoch_s(void) { return NSDate.date.timeIntervalSince1970; }
 
 int32_t ps_idle_ms(void) {
   double s = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType);
@@ -167,16 +163,21 @@ static void derInt(NSMutableData *out, const uint8_t *v) {
 // Whether `sig` (hex, r then s) is the release key's signature of "pinshot-update\n<version>\n<setup_sha256>\n
 // <exe_sha256>\n", as update_win.c checks it. A test run may name a key of its own (PINSHOT_TEST_RELEASE_KEY, hex of
 // 04 || x || y): its runs are the tester's, started with what environment it chose.
-int32_t ps_release_signed(moonbit_bytes_t version, moonbit_bytes_t setup_sha, moonbit_bytes_t exe_sha, moonbit_bytes_t sig) {
+int32_t ps_release_signed(const uint8_t *version, int64_t version_len, const uint8_t *setup_sha, int64_t setup_sha_len,
+                          const uint8_t *exe_sha, int64_t exe_sha_len, const uint8_t *sig, int64_t sig_len) {
   uint8_t rs[64], test_key[65];
-  if (!fromHex((const char *)sig, rs, 64)) return 0;
+  char *sig_s = ps_cstr_copy(sig, sig_len);
+  int hex_ok = sig_s && fromHex(sig_s, rs, 64);
+  free(sig_s);
+  if (!hex_ok) return 0;
   const uint8_t *key_bytes = release_key;
   const char *t = testing() ? getenv("PINSHOT_TEST_RELEASE_KEY") : NULL;
   if (t) {
     if (!fromHex(t, test_key, 65)) return 0;
     key_bytes = test_key;
   }
-  NSString *msg = [NSString stringWithFormat:@"pinshot-update\n%@\n%@\n%@\n", str(version), str(setup_sha), str(exe_sha)];
+  NSString *msg = [NSString stringWithFormat:@"pinshot-update\n%@\n%@\n%@\n", ps_nsstr(version, version_len),
+                                             ps_nsstr(setup_sha, setup_sha_len), ps_nsstr(exe_sha, exe_sha_len)];
   NSMutableData *body = [NSMutableData data];
   derInt(body, rs);
   derInt(body, rs + 32);
@@ -318,21 +319,27 @@ static BOOL urlAllowed(NSURL *u) {
   return testing() && [u.scheme isEqualToString:@"http"] && [u.host isEqualToString:@"127.0.0.1"];
 }
 
-int32_t ps_fetch(moonbit_bytes_t url, moonbit_bytes_t path, moonbit_bytes_t sha256, moonbit_bytes_t agent) {
+int32_t ps_fetch(const uint8_t *url, int64_t url_len, const uint8_t *path, int64_t path_len,
+                 const uint8_t *sha256, int64_t sha256_len, const uint8_t *agent, int64_t agent_len) {
   uint8_t sha_bytes[32];
-  NSString *p = str(path);
-  if (p.length && !fromHex((const char *)sha256, sha_bytes, 32)) return 0;
-  NSURL *u = [NSURL URLWithString:str(url)];
+  NSString *p = ps_nsstr(path, path_len);
+  if (p.length) {
+    char *sha_s = ps_cstr_copy(sha256, sha256_len);
+    int ok = sha_s && fromHex(sha_s, sha_bytes, 32);
+    free(sha_s);
+    if (!ok) return 0;
+  }
+  NSURL *u = [NSURL URLWithString:ps_nsstr(url, url_len)];
   if (!u || !urlAllowed(u)) return 0;
   int idle = 0;
   if (!atomic_compare_exchange_strong(&fetch_busy, &idle, 1)) return 0;
   PSFetch *f = [PSFetch new];
   f.path = p.length ? p : nil;
-  f.sha = str(sha256);
+  f.sha = ps_nsstr(sha256, sha256_len);
   NSURLSessionConfiguration *c = NSURLSessionConfiguration.ephemeralSessionConfiguration;
   c.timeoutIntervalForRequest = 30;
   c.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-  c.HTTPAdditionalHeaders = @{@"User-Agent" : str(agent)};
+  c.HTTPAdditionalHeaders = @{@"User-Agent" : ps_nsstr(agent, agent_len)};
   NSOperationQueue *q = [NSOperationQueue new];
   q.maxConcurrentOperationCount = 1;
   NSURLSession *s = [NSURLSession sessionWithConfiguration:c delegate:f delegateQueue:q];
@@ -353,11 +360,11 @@ static int runTool(NSString *tool, NSArray<NSString *> *args) {
 
 // Puts the release at `path` (a zip: PinShot.app) in the installed app's place, and ends this run for it: 1 done (not
 // returned: this run has ended), -1 not the release signed (its SHA-256, or its app's code signature), 0 it could not.
-int32_t ps_swap_exe(moonbit_bytes_t path, moonbit_bytes_t sha256) {
+int32_t ps_swap_exe(const uint8_t *path, int64_t path_len, const uint8_t *sha256, int64_t sha256_len) {
   NSFileManager *fm = NSFileManager.defaultManager;
-  NSString *zip = str(path), *app = installedApp();
+  NSString *zip = ps_nsstr(path, path_len), *app = installedApp();
   NSString *sha = fileSha(zip);
-  if (!sha || [sha caseInsensitiveCompare:str(sha256)] != NSOrderedSame) {
+  if (!sha || [sha caseInsensitiveCompare:ps_nsstr(sha256, sha256_len)] != NSOrderedSame) {
     [fm removeItemAtPath:zip error:nil];
     return -1;
   }

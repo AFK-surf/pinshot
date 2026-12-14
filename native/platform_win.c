@@ -18,7 +18,7 @@
 #include <mmsystem.h>
 #include <wtsapi32.h>
 #include <wincodec.h>
-#include "moonbit.h"
+#include "ps_buf.h"
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -35,13 +35,23 @@
 extern void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen);
 extern void *mb_app_hwnd_of(int wid);
 
-static moonbit_bytes_t ps_bytes(const void *p, size_t n) {
-  moonbit_bytes_t b = moonbit_make_bytes((int32_t)n, 0);
-  if (n > 0 && p) memcpy(b, p, n);
-  return b;
+int64_t ps_buf_len(const void *p) {
+  if (!p) return 0;
+  const ps_buf_hdr_t *h = ((const ps_buf_hdr_t *)p) - 1;
+  return (int64_t)h->len;
 }
 
-static moonbit_bytes_t ps_text(const char *s) { return ps_bytes(s, strlen(s)); }
+void ps_buf_free(void *p) {
+  if (!p) return;
+  ps_buf_hdr_t *h = ((ps_buf_hdr_t *)p) - 1;
+  free(h);
+}
+
+static uint8_t *ps_bytes(const void *p, size_t n) {
+  return ps_buf_from_bytes(p, n);
+}
+
+static uint8_t *ps_text(const char *s) { return ps_bytes(s, strlen(s)); }
 
 static wchar_t *ps_wide(const char *utf8) {
   int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
@@ -51,10 +61,18 @@ static wchar_t *ps_wide(const char *utf8) {
   return w;
 }
 
-static moonbit_bytes_t ps_utf8_bytes(const wchar_t *w) {
+static wchar_t *ps_wide_slice(const uint8_t *p, int64_t len) {
+  char *s = ps_cstr_copy(p, len);
+  wchar_t *w = ps_wide(s ? s : "");
+  free(s);
+  return w;
+}
+
+static uint8_t *ps_utf8_bytes(const wchar_t *w) {
   int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
-  if (n <= 1) return moonbit_make_bytes(0, 0);
-  moonbit_bytes_t b = moonbit_make_bytes(n - 1, 0);
+  if (n <= 1) return ps_buf_empty();
+  uint8_t *b = ps_buf_alloc((size_t)(n - 1));
+  if (!b) return ps_buf_empty();
   WideCharToMultiByte(CP_UTF8, 0, w, -1, (char *)b, n - 1, NULL, NULL);
   return b;
 }
@@ -68,8 +86,6 @@ static double ps_ms(void) {
   QueryPerformanceCounter(&t);
   return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
 }
-
-double ps_now_ms(void) { return ps_ms(); }
 
 #define WM_PS_TAKEN (WM_APP + 42)
 #define PS_FREE_TIMER 7
@@ -202,12 +218,13 @@ void ps_bmp_header(uint8_t h[54], int32_t w, int32_t hh) {
   memcpy(h + 34, &img, 4);
 }
 
-static moonbit_bytes_t ps_raw_bmp(const uint8_t *bits, int32_t w, int32_t hh, int32_t pitch) {
-  if (!bits || w <= 0 || hh <= 0) return moonbit_make_bytes(0, 0);
+static uint8_t *ps_raw_bmp(const uint8_t *bits, int32_t w, int32_t hh, int32_t pitch) {
+  if (!bits || w <= 0 || hh <= 0) return ps_buf_empty();
   size_t row = (size_t)w * 4;
-  if ((size_t)pitch < row) return moonbit_make_bytes(0, 0);
+  if ((size_t)pitch < row) return ps_buf_empty();
   size_t img = row * (size_t)hh;
-  moonbit_bytes_t b = moonbit_make_bytes((int32_t)(54 + img), 0);
+  uint8_t *b = ps_buf_alloc(54 + img);
+  if (!b) return ps_buf_empty();
   ps_bmp_header(b, w, hh);
   if ((size_t)pitch == row) {
     memcpy(b + 54, bits, img);
@@ -809,8 +826,8 @@ int32_t ps_capture_now(void) {
 
 void ps_wgc_timing(double *out);
 void ps_wgc_state(char *out, int n);
-moonbit_bytes_t ps_capture_info(void) {
-  if (!cap.bits || cap_busy) return moonbit_make_bytes(0, 0);
+uint8_t *ps_capture_info(void) {
+  if (!cap.bits || cap_busy) return ps_buf_empty();
   char s[320], lag[48] = {0}, blk[64] = {0};
   if (cap_key_lag >= 10.0) snprintf(lag, sizeof lag, "; key lag %.0f ms", cap_key_lag);
   if (!ps_wgc_last_used_dd()) {
@@ -841,8 +858,8 @@ moonbit_bytes_t ps_capture_info(void) {
   return ps_text(s);
 }
 
-moonbit_bytes_t ps_capture_take(void) {
-  if (!cap.bits || cap_busy || !cap_ok) return moonbit_make_bytes(0, 0);
+uint8_t *ps_capture_take(void) {
+  if (!cap.bits || cap_busy || !cap_ok) return ps_buf_empty();
   return ps_raw_bmp(cap.bits, cap.w, cap.h, cap.pitch);
 }
 
@@ -861,18 +878,19 @@ const void *ps_capture_bmp_ptr(void) {
   return dst;
 }
 
-moonbit_bytes_t ps_capture_crop_rgba(int32_t x, int32_t y, int32_t w, int32_t h) {
+uint8_t *ps_capture_crop_rgba(int32_t x, int32_t y, int32_t w, int32_t h) {
   if (!cap.bits || cap_busy || !cap_ok || cap.w <= 0 || cap.h <= 0 || x < 0 || y < 0 || w <= 0 || h <= 0)
-    return moonbit_make_bytes(0, 0);
+    return ps_buf_empty();
   if (x > cap.w - w || y > cap.h - h)
-    return moonbit_make_bytes(0, 0);
+    return ps_buf_empty();
   size_t n = (size_t)w * (size_t)h * 4;
   if (n > 0x7FFFFFFFu)
-    return moonbit_make_bytes(0, 0);
-  moonbit_bytes_t out = moonbit_make_bytes((int32_t)n, 0);
+    return ps_buf_empty();
+  uint8_t *out = ps_buf_alloc(n);
+  if (!out) return ps_buf_empty();
   for (int32_t row = 0; row < h; row++) {
     const uint8_t *s = cap.bits + (size_t)(y + row) * (size_t)cap.pitch + (size_t)x * 4;
-    uint8_t *d = (uint8_t *)out + (size_t)row * (size_t)w * 4;
+    uint8_t *d = out + (size_t)row * (size_t)w * 4;
     for (int32_t col = 0; col < w; col++, s += 4, d += 4) {
       d[0] = s[2];
       d[1] = s[1];
@@ -1056,7 +1074,7 @@ int32_t ps_window_shows(int32_t of, int32_t i, int32_t x, int32_t y) {
   return cur == h || IsChild(h, cur) ? 1 : 0;
 }
 
-moonbit_bytes_t ps_windows(void) { return ps_bytes(win_list, win_list_len); }
+uint8_t *ps_windows(void) { return ps_bytes(win_list, win_list_len); }
 
 #define PS_CLASS L"PinShot.Tray"
 static int test_run(void) {
@@ -1129,10 +1147,10 @@ static wchar_t *menu_words[MENU_MOST];
 static char menu_keys[MENU_MOST][32];
 static int menu_n;
 
-void ps_set_menu(moonbit_bytes_t lines) {
+void ps_set_menu(const uint8_t *lines, int64_t lines_len) {
   for (int i = 0; i < menu_n; i++) free(menu_words[i]);
   menu_n = 0;
-  int n = (int)Moonbit_array_length(lines);
+  int n = (lines && lines_len > 0 && lines_len <= 0x7FFFFFFF) ? (int)lines_len : 0;
   const char *s = (const char *)lines;
   int at = 0;
   while (at < n && menu_n < MENU_MOST) {
@@ -1416,12 +1434,12 @@ void ps_set_capture_keep(int32_t keep) {
   }
 }
 
-void ps_tray_note(moonbit_bytes_t title, moonbit_bytes_t text) {
+void ps_tray_note(const uint8_t *title, int64_t title_len, const uint8_t *text, int64_t text_len) {
   if (!tray_on) return;
   NOTIFYICONDATAW n = tray;
   n.uFlags = NIF_INFO;
   n.dwInfoFlags = NIIF_INFO;
-  wchar_t *t = ps_wide((const char *)title), *b = ps_wide((const char *)text);
+  wchar_t *t = ps_wide_slice(title, title_len), *b = ps_wide_slice(text, text_len);
   lstrcpynW(n.szInfoTitle, t, 64);
   lstrcpynW(n.szInfo, b, 256);
   free(t);
@@ -1516,7 +1534,7 @@ int32_t ps_key_record(int32_t on) {
   return key_hook ? 1 : 0;
 }
 
-moonbit_bytes_t ps_key_name(int32_t vk) {
+uint8_t *ps_key_name(int32_t vk) {
   wchar_t name[64] = {0};
   if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
     name[0] = (wchar_t)vk;
@@ -2069,10 +2087,10 @@ static BOOL CALLBACK label_each(HWND h, LPARAM lp) {
   return FALSE;
 }
 
-moonbit_bytes_t ps_window_label(int32_t x, int32_t y) {
+uint8_t *ps_window_label(int32_t x, int32_t y) {
   LabelFind f = {{x, y}, GetCurrentProcessId(), NULL};
   EnumWindows(label_each, (LPARAM)&f);
-  if (!f.found) return moonbit_make_bytes(0, 0);
+  if (!f.found) return ps_buf_empty();
   wchar_t title[256] = {0}, exe[MAX_PATH] = {0};
   GetWindowTextW(f.found, title, 255);
   DWORD pid = 0;
@@ -2093,10 +2111,10 @@ moonbit_bytes_t ps_window_label(int32_t x, int32_t y) {
   return ps_utf8_bytes(both);
 }
 
-moonbit_bytes_t ps_window_rect(int32_t wid) {
+uint8_t *ps_window_rect(int32_t wid) {
   HWND h = own_window(wid);
   RECT r = {0};
-  if (!h || !GetWindowRect(h, &r)) return moonbit_make_bytes(0, 0);
+  if (!h || !GetWindowRect(h, &r)) return ps_buf_empty();
   char s[96];
   snprintf(s, sizeof s, "%ld,%ld,%ld,%ld,%u", r.left, r.top, r.right - r.left, r.bottom - r.top, GetDpiForWindow(h));
   return ps_text(s);
@@ -2113,7 +2131,7 @@ int32_t ps_reduce_motion(void) {
   return 0;
 }
 
-moonbit_bytes_t ps_pointer(void) {
+uint8_t *ps_pointer(void) {
   POINT p = {0, 0};
   GetCursorPos(&p);
   char s[48];
@@ -2144,7 +2162,7 @@ void ps_gpu_flush(void) {
   if (tray_hwnd) SetTimer(tray_hwnd, PS_TRIM_SOON_TIMER, 300, NULL);
 }
 
-moonbit_bytes_t ps_memory(void) {
+uint8_t *ps_memory(void) {
   PROCESS_MEMORY_COUNTERS_EX pm;
   memset(&pm, 0, sizeof pm);
   pm.cb = sizeof pm;
@@ -2157,7 +2175,7 @@ moonbit_bytes_t ps_memory(void) {
   return ps_text(s);
 }
 
-moonbit_bytes_t ps_data_dir(void) {
+uint8_t *ps_data_dir(void) {
   static wchar_t dir[MAX_PATH * 2];
   if (!dir[0]) {
     wchar_t *p = NULL;
@@ -2171,15 +2189,15 @@ moonbit_bytes_t ps_data_dir(void) {
   return ps_utf8_bytes(dir);
 }
 
-moonbit_bytes_t ps_wallpaper(void) {
+uint8_t *ps_wallpaper(void) {
   wchar_t path[MAX_PATH * 2] = {0};
   if (!SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH * 2, path, 0) || !path[0] ||
       GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
-    return moonbit_make_bytes(0, 0);
+    return ps_buf_empty();
   return ps_utf8_bytes(path);
 }
 
-moonbit_bytes_t ps_pictures_dir(void) {
+uint8_t *ps_pictures_dir(void) {
   wchar_t *p = NULL;
   wchar_t dir[MAX_PATH * 2] = {0};
   if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_Pictures, 0, NULL, &p))) {
@@ -2187,32 +2205,6 @@ moonbit_bytes_t ps_pictures_dir(void) {
     CoTaskMemFree(p);
   }
   return ps_utf8_bytes(dir);
-}
-
-moonbit_bytes_t ps_read_file(moonbit_bytes_t path) {
-  wchar_t *w = ps_wide((const char *)path);
-  HANDLE f = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-  free(w);
-  if (f == INVALID_HANDLE_VALUE) return moonbit_make_bytes(0, 0);
-  LARGE_INTEGER sz;
-  if (!GetFileSizeEx(f, &sz) || sz.QuadPart > 512LL * 1024 * 1024) {
-    CloseHandle(f);
-    return moonbit_make_bytes(0, 0);
-  }
-  moonbit_bytes_t b = moonbit_make_bytes((int32_t)sz.QuadPart, 0);
-  DWORD got = 0;
-  BOOL ok = ReadFile(f, b, (DWORD)sz.QuadPart, &got, NULL);
-  CloseHandle(f);
-  if (!ok || got != (DWORD)sz.QuadPart) return moonbit_make_bytes(0, 0);
-  return b;
-}
-
-void ps_delete_file(moonbit_bytes_t path) {
-  wchar_t *w = ps_wide((const char *)path);
-  if (w) {
-    DeleteFileW(w);
-    free(w);
-  }
 }
 
 int32_t ps_rect_shown(int32_t x, int32_t y, int32_t w, int32_t h) {
@@ -2228,48 +2220,23 @@ int32_t ps_rect_shown(int32_t x, int32_t y, int32_t w, int32_t h) {
   return (in.right - in.left) * 4 >= w && in.top <= y + 24 && in.bottom - in.top >= (h < 24 ? h : 24);
 }
 
-int32_t ps_write_file(moonbit_bytes_t path, moonbit_bytes_t data) {
-  wchar_t *w = ps_wide((const char *)path);
-  size_t n = wcslen(w);
-  for (size_t i = 0; i < n; i++)
-    if (w[i] == L'\\' && i > 2) {
-      w[i] = 0;
-      CreateDirectoryW(w, NULL);
-      w[i] = L'\\';
-    }
-  wchar_t *tmp = (wchar_t *)malloc((n + 8) * sizeof(wchar_t));
-  _snwprintf(tmp, n + 8, L"%ls.part", w);
-  HANDLE f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-  int ok = 0;
-  if (f != INVALID_HANDLE_VALUE) {
-    DWORD put = 0;
-    DWORD len = (DWORD)Moonbit_array_length(data);
-    ok = WriteFile(f, data, len, &put, NULL) && put == len;
-    CloseHandle(f);
-    if (ok) ok = MoveFileExW(tmp, w, MOVEFILE_REPLACE_EXISTING) != 0;
-    if (!ok) DeleteFileW(tmp);
-  }
-  free(tmp);
-  free(w);
-  return ok;
-}
-
-moonbit_bytes_t ps_save_dialog(int32_t wid, moonbit_bytes_t dir, moonbit_bytes_t name) {
+uint8_t *ps_save_dialog(int32_t wid, const uint8_t *dir, int64_t dir_len, const uint8_t *name, int64_t name_len) {
   IFileSaveDialog *d = NULL;
-  moonbit_bytes_t out = moonbit_make_bytes(0, 0);
+  uint8_t *out = NULL;
   if (FAILED(CoCreateInstance(&CLSID_FileSaveDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileSaveDialog, (void **)&d)))
-    return out;
+    return ps_buf_empty();
   COMDLG_FILTERSPEC types[] = {{L"PNG (*.png)", L"*.png"}, {L"JPEG (*.jpg)", L"*.jpg;*.jpeg"}};
   IFileSaveDialog_SetFileTypes(d, 2, types);
-  const char *ns = (const char *)name;
-  size_t nl = strlen(ns);
+  char *ns = ps_cstr_copy(name, name_len);
+  size_t nl = ns ? strlen(ns) : 0;
   int is_jpg = nl >= 4 && _stricmp(ns + nl - 4, ".jpg") == 0;
   IFileSaveDialog_SetFileTypeIndex(d, is_jpg ? 2 : 1);
   IFileSaveDialog_SetDefaultExtension(d, is_jpg ? L"jpg" : L"png");
-  wchar_t *wn = ps_wide((const char *)name);
+  wchar_t *wn = ps_wide(ns ? ns : "");
+  free(ns);
   IFileSaveDialog_SetFileName(d, wn);
   free(wn);
-  wchar_t *wd = ps_wide((const char *)dir);
+  wchar_t *wd = ps_wide_slice(dir, dir_len);
   CreateDirectoryW(wd, NULL);
   IShellItem *folder = NULL;
   if (SUCCEEDED(SHCreateItemFromParsingName(wd, NULL, &IID_IShellItem, (void **)&folder))) {
@@ -2290,18 +2257,18 @@ moonbit_bytes_t ps_save_dialog(int32_t wid, moonbit_bytes_t dir, moonbit_bytes_t
     }
   }
   IFileSaveDialog_Release(d);
-  return out;
+  return out ? out : ps_buf_empty();
 }
 
-moonbit_bytes_t ps_pick_folder(int32_t wid, moonbit_bytes_t dir) {
+uint8_t *ps_pick_folder(int32_t wid, const uint8_t *dir, int64_t dir_len) {
   IFileOpenDialog *d = NULL;
-  moonbit_bytes_t out = moonbit_make_bytes(0, 0);
+  uint8_t *out = NULL;
   if (FAILED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&d)))
-    return out;
+    return ps_buf_empty();
   DWORD opts = 0;
   if (SUCCEEDED(IFileOpenDialog_GetOptions(d, &opts)))
     IFileOpenDialog_SetOptions(d, opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-  wchar_t *wd = ps_wide((const char *)dir);
+  wchar_t *wd = ps_wide_slice(dir, dir_len);
   CreateDirectoryW(wd, NULL);
   IShellItem *folder = NULL;
   if (SUCCEEDED(SHCreateItemFromParsingName(wd, NULL, &IID_IShellItem, (void **)&folder))) {
@@ -2322,11 +2289,11 @@ moonbit_bytes_t ps_pick_folder(int32_t wid, moonbit_bytes_t dir) {
     }
   }
   IFileOpenDialog_Release(d);
-  return out;
+  return out ? out : ps_buf_empty();
 }
 
-void ps_reveal(moonbit_bytes_t path) {
-  wchar_t *w = ps_wide((const char *)path);
+void ps_reveal(const uint8_t *path, int64_t path_len) {
+  wchar_t *w = ps_wide_slice(path, path_len);
   size_t len = wcslen(w);
   wchar_t *norm = (wchar_t *)malloc(sizeof(wchar_t) * (len + 1));
   if (norm) {
@@ -2360,7 +2327,7 @@ void ps_reveal(moonbit_bytes_t path) {
   free(w);
 }
 
-void ps_log(moonbit_bytes_t line) {
+void ps_log(const uint8_t *line, int64_t line_len) {
   static wchar_t path[MAX_PATH * 2];
   if (!path[0]) {
     wchar_t *p = NULL;
@@ -2402,13 +2369,13 @@ void ps_log(moonbit_bytes_t line) {
   }
   SYSTEMTIME t;
   GetLocalTime(&t);
-  size_t ll = strlen((const char *)line);
+  size_t ll = ps_slice_cstr_len(line, line_len);
   char stack[512];
   char *buf = ll + 64 <= sizeof stack ? stack : (char *)malloc(ll + 64);
   if (!buf) return;
   int n = snprintf(buf, 48, "%02d-%02d %02d:%02d:%02d.%03d ", t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
                    t.wMilliseconds);
-  memcpy(buf + n, line, ll);
+  if (ll > 0) memcpy(buf + n, line, ll);
   memcpy(buf + n + ll, "\r\n", 2);
   DWORD put = 0;
   WriteFile(f, buf, (DWORD)(n + ll + 2), &put, NULL);
@@ -2416,7 +2383,7 @@ void ps_log(moonbit_bytes_t line) {
   if (buf != stack) free(buf);
 }
 
-moonbit_bytes_t ps_stamp(void) {
+uint8_t *ps_stamp(void) {
   SYSTEMTIME t;
   GetLocalTime(&t);
   char s[32];
@@ -2463,10 +2430,10 @@ int32_t ps_set_autostart(int32_t on) {
   return r == ERROR_SUCCESS;
 }
 
-moonbit_bytes_t ps_args(void) {
+uint8_t *ps_args(void) {
   int argc = 0;
   LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-  if (!argv) return moonbit_make_bytes(0, 0);
+  if (!argv) return ps_buf_empty();
   size_t total = 0;
   for (int i = 1; i < argc; i++) total += wcslen(argv[i]) * 3 + 1;
   char *out = (char *)malloc(total + 1);
@@ -2477,18 +2444,18 @@ moonbit_bytes_t ps_args(void) {
     out[len++] = '\n';
   }
   LocalFree(argv);
-  moonbit_bytes_t b = ps_bytes(out, len);
+  uint8_t *b = ps_bytes(out, len);
   free(out);
   return b;
 }
 
-moonbit_bytes_t ps_popup_menu(int32_t wid, moonbit_bytes_t lines) {
+uint8_t *ps_popup_menu(int32_t wid, const uint8_t *lines, int64_t lines_len) {
   HWND owner = own_window(wid);
   if (!owner) owner = tray_hwnd;
   HMENU m = CreatePopupMenu();
   char keys[32][32];
   int n = 0;
-  int len = (int)Moonbit_array_length(lines);
+  int len = (lines && lines_len > 0 && lines_len <= 0x7FFFFFFF) ? (int)lines_len : 0;
   const char *s = (const char *)lines;
   int at = 0;
   while (at < len && n < 32) {
@@ -2527,7 +2494,7 @@ moonbit_bytes_t ps_popup_menu(int32_t wid, moonbit_bytes_t lines) {
   PostMessageW(owner, WM_NULL, 0, 0);
   DestroyMenu(m);
   if (chose > 0 && chose <= n) return ps_text(keys[chose - 1]);
-  return moonbit_make_bytes(0, 0);
+  return ps_buf_empty();
 }
 
 #pragma pack(push, 1)
@@ -2539,9 +2506,9 @@ typedef struct {
 } BmpFileHead;
 #pragma pack(pop)
 
-moonbit_bytes_t ps_clipboard_image(void) {
-  moonbit_bytes_t out = moonbit_make_bytes(0, 0);
-  if (!OpenClipboard(tray_hwnd)) return out;
+uint8_t *ps_clipboard_image(void) {
+  uint8_t *out = NULL;
+  if (!OpenClipboard(tray_hwnd)) return ps_buf_empty();
   UINT png = RegisterClipboardFormatW(L"PNG");
   HANDLE h = GetClipboardData(png);
   if (h) {
@@ -2560,17 +2527,19 @@ moonbit_bytes_t ps_clipboard_image(void) {
         size_t masks = (bi->biCompression == BI_BITFIELDS && bi->biSize == sizeof(BITMAPINFOHEADER)) ? 12 : 0;
         size_t off = sizeof(BmpFileHead) + bi->biSize + masks + colors * 4;
         if (off <= sizeof(BmpFileHead) + n) {
-          out = moonbit_make_bytes((int32_t)(sizeof(BmpFileHead) + n), 0);
-          BmpFileHead fh = {0x4D42, (uint32_t)(sizeof(BmpFileHead) + n), 0, (uint32_t)off};
-          memcpy(out, &fh, sizeof fh);
-          memcpy(out + sizeof fh, bi, n);
+          out = ps_buf_alloc(sizeof(BmpFileHead) + n);
+          if (out) {
+            BmpFileHead fh = {0x4D42, (uint32_t)(sizeof(BmpFileHead) + n), 0, (uint32_t)off};
+            memcpy(out, &fh, sizeof fh);
+            memcpy(out + sizeof fh, bi, n);
+          }
         }
       }
       GlobalUnlock(h);
     }
   }
   CloseClipboard();
-  return out;
+  return out ? out : ps_buf_empty();
 }
 
 void ps_run_handover(void) {

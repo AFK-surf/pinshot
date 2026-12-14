@@ -12,6 +12,7 @@ on:
       - 'assets/**'
       - 'pion.toml'
       - 'scripts/build.ps1'
+      - 'scripts/check-no-moonbit-bridge.sh'
       - '.github/workflows/windows.yml'
   # (and once merged: a pull request reads only its own caches and master's, so master keeps the toolchain and the
   # pionc cache warm for the next pull request and tag)
@@ -23,6 +24,7 @@ on:
       - 'assets/**'
       - 'pion.toml'
       - 'scripts/build.ps1'
+      - 'scripts/check-no-moonbit-bridge.sh'
       - '.github/workflows/windows.yml'
 permissions:
   contents: read
@@ -133,6 +135,11 @@ jobs:
             pion/out/pionc_release.exe
             pion/out/qbe.exe
           key: pion-windows-x86_64-a20749c6b64ad76055f22342d538af343caa7961
+
+      - name: Check no MoonBit bridge
+        timeout-minutes: 1
+        shell: bash
+        run: bash pinshot/scripts/check-no-moonbit-bridge.sh
 
       # (WebView2's header and static loader, which Invar's Windows host is built with)
       - name: Fetch the WebView2 SDK

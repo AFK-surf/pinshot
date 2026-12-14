@@ -37,9 +37,7 @@
 #include <vector>
 #include <memory>
 
-extern "C" {
-#include "moonbit.h"
-}
+#include "ps_buf.h"
 #include "nvenc_win.h"
 
 #pragma comment(lib, "d3d11.lib")
@@ -83,10 +81,8 @@ void rec_draw_open(int x, int y, int w, int h);
 void rec_draw_set_recording(int on);
 void rec_draw_close(void);
 
-static moonbit_bytes_t rec_bytes_of(const void *p, size_t n) {
-  moonbit_bytes_t b = moonbit_make_bytes((int32_t)n, 0);
-  if (n) memcpy(b, p, n);
-  return b;
+static uint8_t *rec_bytes_of(const void *p, size_t n) {
+  return ps_buf_from_bytes(p, n);
 }
 
 static std::wstring utf8_to_wide(const char *s, int len) {
@@ -3951,8 +3947,8 @@ int32_t ps_rec_prepare(int32_t x, int32_t y, int32_t w, int32_t h) {
   return 1;
 }
 
-moonbit_bytes_t ps_rec_rect(void) {
-  if (!R.prepared) return moonbit_make_bytes(0, 0);
+uint8_t *ps_rec_rect(void) {
+  if (!R.prepared) return ps_buf_empty();
   char s[64];
   int n = snprintf(s, sizeof s, "%d,%d,%d,%d", R.x, R.y, R.w, R.h);
   return rec_bytes_of(s, (size_t)n);
@@ -4035,8 +4031,8 @@ void ps_rec_stop(int32_t cancel) {
   if (R.wake_ev) SetEvent(R.wake_ev);
 }
 
-int32_t ps_rec_export(moonbit_bytes_t dest_path, int32_t fmt, int32_t quality, int32_t max_side, int32_t gif_fps,
-                      int32_t start_ms, int32_t end_ms) {
+int32_t ps_rec_export(const uint8_t *dest_path, int64_t dest_path_len, int32_t fmt, int32_t quality, int32_t max_side,
+                      int32_t gif_fps, int32_t start_ms, int32_t end_ms) {
   if (InterlockedCompareExchange(&R.exporting, 0, 0) != 0 && R.exp_thread &&
       WaitForSingleObject(R.exp_thread, 3000) != WAIT_OBJECT_0)
     return 0;
@@ -4045,7 +4041,7 @@ int32_t ps_rec_export(moonbit_bytes_t dest_path, int32_t fmt, int32_t quality, i
     CloseHandle(R.exp_thread);
     R.exp_thread = NULL;
   }
-  int len = (int)Moonbit_array_length(dest_path);
+  int len = (dest_path && dest_path_len > 0 && dest_path_len <= 0x7FFFFFFF) ? (int)dest_path_len : 0;
   ExportJob *job = new ExportJob();
   job->dst = utf8_to_wide((const char *)dest_path, len);
   AcquireSRWLockShared(&R.lock);
@@ -4152,13 +4148,14 @@ double ps_rec_master_size(void) {
   return (double)(((uint64_t)fa.nFileSizeHigh << 32) | (uint64_t)fa.nFileSizeLow);
 }
 
-moonbit_bytes_t ps_rec_master_read(double offset, int32_t length) {
-  if (length <= 0 || offset < 0.0) return moonbit_make_bytes(0, 0);
+uint8_t *ps_rec_master_read(double offset, int32_t length) {
+  if (length <= 0 || offset < 0.0) return ps_buf_empty();
   AcquireSRWLockShared(&R.lock);
   std::wstring p = R.master_path;
   ReleaseSRWLockShared(&R.lock);
-  if (p.empty()) return moonbit_make_bytes(0, 0);
-  moonbit_bytes_t out = moonbit_make_bytes(length, 0);
+  if (p.empty()) return ps_buf_empty();
+  uint8_t *out = ps_buf_alloc((size_t)length);
+  if (!out) return ps_buf_empty();
   DWORD got = 0;
   AcquireSRWLockExclusive(&g_master_rd_lock);
   if (g_master_rd_h == INVALID_HANDLE_VALUE || g_master_rd_path != p) {
@@ -4176,11 +4173,14 @@ moonbit_bytes_t ps_rec_master_read(double offset, int32_t length) {
     if (!ReadFile(g_master_rd_h, out, (DWORD)length, &got, &ov)) got = 0;
   }
   ReleaseSRWLockExclusive(&g_master_rd_lock);
+  if (got == 0) {
+    ps_buf_free(out);
+    return ps_buf_empty();
+  }
   if ((int32_t)got == length) return out;
-  moonbit_bytes_t trimmed = moonbit_make_bytes((int32_t)got, 0);
-  if (got) memcpy(trimmed, out, got);
-  moonbit_decref(out);
-  return trimmed;
+  uint8_t *trimmed = ps_buf_from_bytes(out, (size_t)got);
+  ps_buf_free(out);
+  return trimmed ? trimmed : ps_buf_empty();
 }
 
 void ps_rec_trim_close(void) {
@@ -4205,9 +4205,9 @@ void ps_rec_trim_close(void) {
 
 void ps_rec_export_cancel(void) { InterlockedIncrement(&R.exp_gen); }
 
-int32_t ps_rec_reuse(moonbit_bytes_t src_path, moonbit_bytes_t dst_path) {
-  int slen = (int)Moonbit_array_length(src_path);
-  int dlen = (int)Moonbit_array_length(dst_path);
+int32_t ps_rec_reuse(const uint8_t *src_path, int64_t src_path_len, const uint8_t *dst_path, int64_t dst_path_len) {
+  int slen = (src_path && src_path_len > 0 && src_path_len <= 0x7FFFFFFF) ? (int)src_path_len : 0;
+  int dlen = (dst_path && dst_path_len > 0 && dst_path_len <= 0x7FFFFFFF) ? (int)dst_path_len : 0;
   std::wstring src = utf8_to_wide((const char *)src_path, slen);
   if (src.empty()) return 0;
   DWORD attr = GetFileAttributesW(src.c_str());
@@ -4262,10 +4262,10 @@ int32_t ps_rec_has_av1(void) {
   return -1;
 }
 
-moonbit_bytes_t ps_rec_preview(void) {
+uint8_t *ps_rec_preview(void) {
   AcquireSRWLockShared(&R.lock);
-  moonbit_bytes_t b = R.preview_bmp.empty() ? moonbit_make_bytes(0, 0)
-                                            : rec_bytes_of(R.preview_bmp.data(), R.preview_bmp.size());
+  uint8_t *b = R.preview_bmp.empty() ? ps_buf_empty()
+                                     : rec_bytes_of(R.preview_bmp.data(), R.preview_bmp.size());
   ReleaseSRWLockShared(&R.lock);
   return b;
 }

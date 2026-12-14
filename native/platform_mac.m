@@ -17,22 +17,27 @@ static NSString *commandName(void) {
   return testing() ? @"org.motion-space.pinshot.test.command" : @"org.motion-space.pinshot.command";
 }
 
-moonbit_bytes_t ps_data(NSData *data) {
-  moonbit_bytes_t bytes = moonbit_make_bytes((int)data.length, 0);
-  if (data.length)
-    memcpy(bytes, data.bytes, data.length);
-  return bytes;
+int64_t ps_buf_len(const void *p) {
+  if (!p) return 0;
+  const ps_buf_hdr_t *h = ((const ps_buf_hdr_t *)p) - 1;
+  return (int64_t)h->len;
 }
-moonbit_bytes_t ps_string(NSString *s) { return ps_data([s dataUsingEncoding:NSUTF8StringEncoding]); }
-static NSString *str(moonbit_bytes_t s) { return [NSString stringWithUTF8String:(char *)s]; }
-static NSString *lines(moonbit_bytes_t s) {
-  return [[NSString alloc] initWithBytes:s length:Moonbit_array_length(s) encoding:NSUTF8StringEncoding];
+void ps_buf_free(void *p) {
+  if (!p) return;
+  ps_buf_hdr_t *h = ((ps_buf_hdr_t *)p) - 1;
+  free(h);
 }
+
+uint8_t *ps_data(NSData *data) {
+  if (!data || !data.length)
+    return ps_buf_empty();
+  return ps_buf_from_bytes(data.bytes, data.length);
+}
+uint8_t *ps_string(NSString *s) { return ps_data([s dataUsingEncoding:NSUTF8StringEncoding]); }
 void ps_post(NSDictionary *event) {
   NSData *data = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
   mb_post("ps", data.bytes, data.length, NULL, 0);
 }
-double ps_now_ms(void) { return NSProcessInfo.processInfo.systemUptime * 1000; }
 static NSURL *directory(NSSearchPathDirectory kind) {
   NSURL *base = [NSFileManager.defaultManager URLsForDirectory:kind inDomains:NSUserDomainMask].firstObject;
   return [base URLByAppendingPathComponent:@"PinShot" isDirectory:YES];
@@ -168,20 +173,21 @@ void ps_set_tray(int on) {
   }
 }
 int ps_tray_on(void) { return statusItem != nil && statusItem.visible ? 1 : 0; }
-void ps_set_menu(moonbit_bytes_t spec) {
-  trayMenuSpec = lines(spec);
+void ps_set_menu(const uint8_t *spec, int64_t spec_len) {
+  trayMenuSpec = ps_nsstr(spec, spec_len);
   if (statusItem)
     statusItem.button.menu = makeMenu(trayMenuSpec, YES);
 }
-moonbit_bytes_t ps_popup_menu(int wid, moonbit_bytes_t spec) {
+uint8_t *ps_popup_menu(int wid, const uint8_t *spec, int64_t spec_len) {
+  (void)wid;
   actions.chosen = nil;
-  [makeMenu(lines(spec), NO) popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
+  [makeMenu(ps_nsstr(spec, spec_len), NO) popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
   return ps_string(actions.chosen);
 }
-void ps_tray_note(moonbit_bytes_t title, moonbit_bytes_t message) {
+void ps_tray_note(const uint8_t *title, int64_t title_len, const uint8_t *message, int64_t message_len) {
   NSAlert *alert = [NSAlert new];
-  alert.messageText = str(title);
-  alert.informativeText = str(message);
+  alert.messageText = ps_nsstr(title, title_len);
+  alert.informativeText = ps_nsstr(message, message_len);
   [alert addButtonWithTitle:@"OK"];
   dispatch_async(dispatch_get_main_queue(), ^{
     [NSApp activateIgnoringOtherApps:YES];
@@ -189,7 +195,7 @@ void ps_tray_note(moonbit_bytes_t title, moonbit_bytes_t message) {
     ps_post(@{@"do" : @"menu", @"item" : @"settings"});
   });
 }
-moonbit_bytes_t ps_args(void) {
+uint8_t *ps_args(void) {
   NSArray *args = NSProcessInfo.processInfo.arguments;
   return ps_string([[args subarrayWithRange:NSMakeRange(1, args.count - 1)] componentsJoinedByString:@"\n"]);
 }
@@ -358,7 +364,7 @@ int ps_key_record(int on) {
   return keyRecMonitor != nil ? 1 : 0;
 }
 
-moonbit_bytes_t ps_key_name(int vk) {
+uint8_t *ps_key_name(int vk) {
   for (size_t i = 0; i < sizeof(psKeyMap) / sizeof(psKeyMap[0]); i++) {
     if (psKeyMap[i].vk == vk)
       return ps_string(@(psKeyMap[i].name));
@@ -636,7 +642,7 @@ void ps_follow(int32_t child_wid, int32_t parent_wid, int32_t w, int32_t h) {
   // (a child window: moved with the pin, above it)
   [p addChildWindow:c ordered:NSWindowAbove];
 }
-moonbit_bytes_t ps_window_label(int32_t x, int32_t y) {
+uint8_t *ps_window_label(int32_t x, int32_t y) {
   (void)x, (void)y;
   CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
                                                kCGNullWindowID);
@@ -656,7 +662,7 @@ moonbit_bytes_t ps_window_label(int32_t x, int32_t y) {
   if (list) CFRelease(list);
   return ps_string(out);
 }
-moonbit_bytes_t ps_window_rect(int wid) {
+uint8_t *ps_window_rect(int wid) {
   NSWindow *w = mb_app_window_of(wid);
   NSScreen *s = w.screen ?: ps_mouse_screen();
   if (!w)
@@ -673,73 +679,53 @@ int ps_reduce_motion(void) {
   if (env && env[0] && env[0] != '0') return 1;
   return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0;
 }
-moonbit_bytes_t ps_pointer(void) {
+uint8_t *ps_pointer(void) {
   NSPoint p = NSEvent.mouseLocation;
   NSRect r = ps_screen_pixels(ps_capture_screen() ?: ps_mouse_screen(), NSMakeRect(p.x, p.y, 0, 0));
   return ps_string([NSString stringWithFormat:@"%.0f,%.0f", NSMinX(r), NSMinY(r)]);
 }
 void ps_gpu_flush(void) {}
-moonbit_bytes_t ps_memory(void) {
+uint8_t *ps_memory(void) {
   task_vm_info_data_t info = {};
   mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
   task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
   return ps_string([NSString stringWithFormat:@"%llu,%llu", info.resident_size, info.phys_footprint]);
 }
-moonbit_bytes_t ps_data_dir(void) { return ps_string(appData().path); }
+uint8_t *ps_data_dir(void) { return ps_string(appData().path); }
 NSURL *ps_app_data(void) { return appData(); }
-moonbit_bytes_t ps_pictures_dir(void) { return ps_string(directory(NSPicturesDirectory).path); }
-moonbit_bytes_t ps_wallpaper(void) {
+uint8_t *ps_pictures_dir(void) { return ps_string(directory(NSPicturesDirectory).path); }
+uint8_t *ps_wallpaper(void) {
   NSScreen *s = ps_capture_screen() ?: ps_mouse_screen();
   NSURL *url = [NSWorkspace.sharedWorkspace desktopImageURLForScreen:s ?: NSScreen.mainScreen];
   return ps_string(url.path ?: @"");
-}
-moonbit_bytes_t ps_read_file(moonbit_bytes_t path) {
-  return ps_data([NSData dataWithContentsOfFile:str(path)]);
-}
-void ps_delete_file(moonbit_bytes_t path) {
-  [NSFileManager.defaultManager removeItemAtPath:str(path) error:nil];
 }
 int32_t ps_rect_shown(int32_t x, int32_t y, int32_t w, int32_t h) {
   (void)x, (void)y, (void)w, (void)h;
   return 1;
 }
-int ps_write_file(moonbit_bytes_t path, moonbit_bytes_t bytes) {
-  NSString *dest = str(path);
-  [NSFileManager.defaultManager createDirectoryAtPath:dest.stringByDeletingLastPathComponent
-                          withIntermediateDirectories:YES
-                                           attributes:nil
-                                                error:nil];
-  return [[NSData dataWithBytes:bytes length:Moonbit_array_length(bytes)] writeToFile:dest atomically:YES];
-}
-moonbit_bytes_t ps_save_dialog(int wid, moonbit_bytes_t dir, moonbit_bytes_t name) {
+uint8_t *ps_save_dialog(int wid, const uint8_t *dir, int64_t dir_len, const uint8_t *name, int64_t name_len) {
   (void)wid;
   NSSavePanel *panel = [NSSavePanel savePanel];
-  panel.directoryURL = [NSURL fileURLWithPath:str(dir) isDirectory:YES];
-  panel.nameFieldStringValue = str(name);
+  panel.directoryURL = [NSURL fileURLWithPath:ps_nsstr(dir, dir_len) isDirectory:YES];
+  panel.nameFieldStringValue = ps_nsstr(name, name_len);
   panel.level = NSModalPanelWindowLevel;
   [NSApp activateIgnoringOtherApps:YES];
   return ps_string([panel runModal] == NSModalResponseOK ? panel.URL.path : nil);
 }
-moonbit_bytes_t ps_pick_folder(int wid, moonbit_bytes_t dir) {
+uint8_t *ps_pick_folder(int wid, const uint8_t *dir, int64_t dir_len) {
   (void)wid;
   NSOpenPanel *panel = [NSOpenPanel openPanel];
   panel.canChooseFiles = NO;
   panel.canChooseDirectories = YES;
   panel.allowsMultipleSelection = NO;
   panel.canCreateDirectories = YES;
-  panel.directoryURL = [NSURL fileURLWithPath:str(dir) isDirectory:YES];
+  panel.directoryURL = [NSURL fileURLWithPath:ps_nsstr(dir, dir_len) isDirectory:YES];
   panel.level = NSModalPanelWindowLevel;
   [NSApp activateIgnoringOtherApps:YES];
   return ps_string([panel runModal] == NSModalResponseOK ? panel.URL.path : nil);
 }
-void ps_open_url(moonbit_bytes_t url) {
-  NSString *s = str(url);
-  if (![s hasPrefix:@"https://"]) return;
-  NSURL *u = [NSURL URLWithString:s];
-  if (u) [NSWorkspace.sharedWorkspace openURL:u];
-}
-void ps_reveal(moonbit_bytes_t path) {
-  NSURL *url = [NSURL fileURLWithPath:str(path)];
+void ps_reveal(const uint8_t *path, int64_t path_len) {
+  NSURL *url = [NSURL fileURLWithPath:ps_nsstr(path, path_len)];
   BOOL folder;
   if (![NSFileManager.defaultManager fileExistsAtPath:url.path isDirectory:&folder]) {
     [NSFileManager.defaultManager createDirectoryAtURL:url
@@ -753,16 +739,17 @@ void ps_reveal(moonbit_bytes_t path) {
   else
     [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ url ]];
 }
-moonbit_bytes_t ps_stamp(void) {
+uint8_t *ps_stamp(void) {
   NSDateFormatter *fmt = [NSDateFormatter new];
   fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
   fmt.dateFormat = @"yyyyMMdd-HHmmss";
   return ps_string([fmt stringFromDate:NSDate.date]);
 }
-void ps_log(moonbit_bytes_t line) {
+void ps_log(const uint8_t *line, int64_t line_len) {
   FILE *f = fopen([appData() URLByAppendingPathComponent:@"pinshot.log"].fileSystemRepresentation, "a");
   if (f) {
-    fprintf(f, "%s %s\n", NSDate.date.description.UTF8String, (char *)line);
+    size_t n = ps_slice_cstr_len(line, line_len);
+    fprintf(f, "%s %.*s\n", NSDate.date.description.UTF8String, (int)n, line ? (const char *)line : "");
     fclose(f);
   }
 }
@@ -774,7 +761,7 @@ int ps_set_autostart(int on) {
     [SMAppService openSystemSettingsLoginItems];
   return changed && (ps_autostart() == on);
 }
-moonbit_bytes_t ps_clipboard_image(void) {
+uint8_t *ps_clipboard_image(void) {
   NSPasteboard *board = NSPasteboard.generalPasteboard;
   NSData *png = [board dataForType:NSPasteboardTypePNG];
   if (!png) {
@@ -825,5 +812,5 @@ void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b) {
     }
   }
 }
-int32_t ps_install_cli(moonbit_bytes_t version) { (void)version; return 0; }
-void ps_install_sync_meta(moonbit_bytes_t version) { (void)version; }
+int32_t ps_install_cli(const uint8_t *version, int64_t version_len) { (void)version; (void)version_len; return 0; }
+void ps_install_sync_meta(const uint8_t *version, int64_t version_len) { (void)version; (void)version_len; }

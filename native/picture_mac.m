@@ -8,11 +8,13 @@ static int isPngOrJpeg(const uint8_t *b, size_t n) {
   return n >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF;
 }
 
-static CGImageRef decodedImage(moonbit_bytes_t pic) {
-  size_t n = (size_t)Moonbit_array_length(pic);
+static CGImageRef decodedImage(const uint8_t *pic, int64_t pic_len) {
+  if (!pic || pic_len <= 0)
+    return NULL;
+  size_t n = (size_t)pic_len;
   if (!isPngOrJpeg(pic, n))
     return NULL;
-  NSData *data = [NSData dataWithBytesNoCopy:pic length:n freeWhenDone:NO];
+  NSData *data = [NSData dataWithBytesNoCopy:(void *)pic length:n freeWhenDone:NO];
   CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
   if (!src)
     return NULL;
@@ -22,40 +24,40 @@ static CGImageRef decodedImage(moonbit_bytes_t pic) {
   return img;
 }
 
-static moonbit_bytes_t encodedAs(CGImageRef img, NSString *type, NSDictionary *opts) {
+static uint8_t *encodedAs(CGImageRef img, NSString *type, NSDictionary *opts) {
   NSMutableData *out = [NSMutableData data];
   CGImageDestinationRef dst =
       CGImageDestinationCreateWithData((__bridge CFMutableDataRef)out, (__bridge CFStringRef)type, 1, NULL);
   if (!dst)
-    return moonbit_make_bytes(0, 0);
+    return ps_buf_empty();
   CGImageDestinationAddImage(dst, img, (__bridge CFDictionaryRef)opts);
   BOOL ok = CGImageDestinationFinalize(dst);
   CFRelease(dst);
-  return ok ? ps_data(out) : moonbit_make_bytes(0, 0);
+  return ok ? ps_data(out) : ps_buf_empty();
 }
 
-moonbit_bytes_t ps_picture_jpeg(moonbit_bytes_t pic, int32_t quality) {
+uint8_t *ps_picture_jpeg(const uint8_t *pic, int64_t pic_len, int32_t quality) {
   @autoreleasepool {
-    CGImageRef img = decodedImage(pic);
+    CGImageRef img = decodedImage(pic, pic_len);
     if (!img)
-      return moonbit_make_bytes(0, 0);
+      return ps_buf_empty();
     double q = (quality < 1 ? 1 : quality > 100 ? 100 : quality) / 100.0;
-    moonbit_bytes_t out = encodedAs(img, UTTypeJPEG.identifier,
-                                    @{(id)kCGImageDestinationLossyCompressionQuality : @(q)});
+    uint8_t *out = encodedAs(img, UTTypeJPEG.identifier,
+                             @{(id)kCGImageDestinationLossyCompressionQuality : @(q)});
     CGImageRelease(img);
     return out;
   }
 }
 
-moonbit_bytes_t ps_picture_oriented(moonbit_bytes_t pic, int32_t turns, int32_t flipped, int32_t shown) {
+uint8_t *ps_picture_oriented(const uint8_t *pic, int64_t pic_len, int32_t turns, int32_t flipped, int32_t shown) {
   @autoreleasepool {
-    CGImageRef img = decodedImage(pic);
+    CGImageRef img = decodedImage(pic, pic_len);
     if (!img)
-      return moonbit_make_bytes(0, 0);
+      return ps_buf_empty();
     size_t w = CGImageGetWidth(img), h = CGImageGetHeight(img);
     if (!w || !h || (uint64_t)w * h > 0x10000000ULL) {
       CGImageRelease(img);
-      return moonbit_make_bytes(0, 0);
+      return ps_buf_empty();
     }
     CGBitmapInfo info = kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaPremultipliedFirst;
     CGColorSpaceRef own = CGImageGetColorSpace(img);
@@ -76,7 +78,7 @@ moonbit_bytes_t ps_picture_oriented(moonbit_bytes_t pic, int32_t turns, int32_t 
     if (!c) {
       free(src);
       CGColorSpaceRelease(space);
-      return moonbit_make_bytes(0, 0);
+      return ps_buf_empty();
     }
     if (!opaque) {
       opaque = YES;
@@ -90,7 +92,7 @@ moonbit_bytes_t ps_picture_oriented(moonbit_bytes_t pic, int32_t turns, int32_t 
     if (!buf) {
       free(src);
       CGColorSpaceRelease(space);
-      return moonbit_make_bytes(0, 0);
+      return ps_buf_empty();
     }
     uint32_t *dst = (uint32_t *)(buf + head);
     for (size_t y = 0; y < oh; y++) {
@@ -107,7 +109,7 @@ moonbit_bytes_t ps_picture_oriented(moonbit_bytes_t pic, int32_t turns, int32_t 
       }
     }
     free(src);
-    moonbit_bytes_t out;
+    uint8_t *out;
     if (head) {
       uint32_t size = (uint32_t)(54 + ow * oh * 4), off = 54, hs = 40, imgsz = (uint32_t)(ow * oh * 4);
       int32_t bw = (int32_t)ow, bh = -(int32_t)oh;
@@ -122,14 +124,13 @@ moonbit_bytes_t ps_picture_oriented(moonbit_bytes_t pic, int32_t turns, int32_t 
       memcpy(buf + 26, &planes, 2);
       memcpy(buf + 28, &bpp, 2);
       memcpy(buf + 34, &imgsz, 4);
-      out = moonbit_make_bytes((int32_t)size, 0);
-      memcpy(out, buf, size);
+      out = ps_buf_from_bytes(buf, size);
     } else {
       CGContextRef oc = CGBitmapContextCreate(dst, ow, oh, 8, ow * 4, space,
                                               opaque ? kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst
                                                      : info);
       CGImageRef oimg = oc ? CGBitmapContextCreateImage(oc) : NULL;
-      out = oimg ? encodedAs(oimg, UTTypePNG.identifier, @{}) : moonbit_make_bytes(0, 0);
+      out = oimg ? encodedAs(oimg, UTTypePNG.identifier, @{}) : ps_buf_empty();
       if (oimg)
         CGImageRelease(oimg);
       if (oc)

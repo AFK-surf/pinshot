@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "moonbit.h"
+#include "ps_buf.h"
 #include "longshot_algo.h"
 
 #pragma comment(lib, "windowscodecs.lib")
@@ -566,10 +566,11 @@ void ps_long_exclude(int32_t wid) {
 
 void ps_long_end(void) { let_go(); }
 
-moonbit_bytes_t ps_long_preview(int32_t box_w, int32_t box_h, int32_t from_row) {
+uint8_t *ps_long_preview(int32_t box_w, int32_t box_h, int32_t from_row) {
   int from = 0, src_h = 0, pw = 0, ph = 0;
-  if (!ls_preview_dims(&L.core, box_w, box_h, from_row, &from, &src_h, &pw, &ph)) return moonbit_make_bytes(0, 0);
-  moonbit_bytes_t out = moonbit_make_bytes((int32_t)(54 + (size_t)pw * (size_t)ph * 4), 0);
+  if (!ls_preview_dims(&L.core, box_w, box_h, from_row, &from, &src_h, &pw, &ph)) return ps_buf_empty();
+  uint8_t *out = ps_buf_alloc(54 + (size_t)pw * (size_t)ph * 4);
+  if (!out) return ps_buf_empty();
   ps_bmp_header(out, pw, ph);
   ls_preview_render(&L.core, from, src_h, pw, ph, out + 54);
   return out;
