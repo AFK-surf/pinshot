@@ -1,25 +1,9 @@
-test "capture translate: only the capture opening within 3 s of the key translates, and only once" {
-  let r = rng(73)
-  for _ in 0..<500 {
-    let fresh = r.chance(2)
-    let age = if fresh { r.double(0.0, 2500.0) } else { r.double(3500.0, 600000.0) }
-    capture_translate_asked.v = ps_now_ms() - age
-    if r.chance(3) {
-      capture_translate_opening()
-      if capture_translating.untracked() != fresh {
-        panic("a capture opening \{age} ms after the key: translating \{capture_translating.untracked()}")
-      }
-    }
-    capture_translate_opening()
-    if capture_translating.untracked() && !fresh {
-      panic("a capture opening after a key \{age} ms ago that never opened one translates")
-    }
-    capture_translate_opening()
-    if capture_translating.untracked() {
-      panic("a second capture after one key press translates too")
-    }
+test "capture: only the accepted request decides the mode" {
+  for mode in ["translate", "", "record", "translate", "key"] {
+    capture_mode_opening(mode)
+    assert_true(capture_translating.untracked() == (mode == "translate"))
+    assert_true(capture_recording.untracked() == (mode == "record"))
   }
-  capture_translating.set(false)
 }
 
 test "capture translate: pressing translate hotkey during an open capture switches or translates immediately" {
@@ -206,4 +190,87 @@ test "capture translate: pressing translate hotkey during an open capture switch
   exporting.v = saved_exp
   warming.v = saved_warm
   cap_bar_snap.v = false
+}
+
+test "overlay: Esc abandons the words being typed" {
+  let t = ui::Tester::tree(fn(root) {
+    let _ = root.keymap(view::Live::Is(overlay_keys(default_settings().confirm_key)))
+    overlay_actions(root)
+  }, w=400.0, h=200.0)
+  t.frame()
+  capturing.set(true)
+  reset_marks()
+  open_words(50.0, 50.0)
+  words_field.set("cancel")
+  t.key(ui::key_escape)
+  t.dispose()
+  capturing.set(false)
+  assert_true(words_open.untracked().is_none() && marks.untracked().length() == 0)
+}
+
+test "capture translate: recording and longshot own their captures" {
+  capturing.set(true)
+  sel.set(None)
+  capture_translating.set(false)
+  for w in [rec_wid, long_wid] {
+    w.v = 987005
+    capture_to_translate()
+    w.v = 0
+    assert_true(!capture_translating.untracked())
+  }
+  capturing.set(false)
+}
+
+test "close event releases toast and welcome windows" {
+  toast_wid.v = 987006
+  welcome_wid.v = 987007
+  told("{\"do\":\"close\",\"wid\":987006}", None)
+  told("{\"do\":\"close\",\"wid\":987007}", None)
+  assert_eq(toast_wid.v, 0)
+  assert_eq(welcome_wid.v, 0)
+}
+
+test "longshot: Esc protects stitched pictures" {
+  long_wid.v = 987009
+  long_h.set(500)
+  long_pics.set(2)
+  let t = ui::Tester::tree(long_window, w=400.0, h=600.0)
+  t.frames_unjudged(true)
+  t.frame()
+  t.key(ui::key_escape)
+  assert_eq(long_wid.v, 987009)
+  t.key(ui::key_escape)
+  assert_eq(long_wid.v, 0)
+  t.dispose()
+  long_pics.set(0)
+  long_h.set(0)
+}
+
+test "capture: closing during save invalidates the dialog" {
+  capturing.set(true)
+  exporting.v = "save"
+  close_capture()
+  assert_true(!capturing.untracked() && exporting.v == "")
+}
+
+test "capture OCR: the framed image and hit coordinates include the same margins" {
+  let r = Rect::{ x: 120, y: 180, w: 320, h: 160 }
+  sel.set(Some(r))
+  beauty_on.set(true)
+  let f = cap_text_rect()
+  assert_true(f.x < r.x && f.y < r.y && f.w > r.w && f.h > r.h)
+  let (u, v, _, _) = cap_text_uv(f, 280.0, 260.0)
+  assert_true(u == 0.5 && v == 0.5)
+  beauty_on.set(false)
+  assert_eq(cap_text_rect().w, r.w)
+  sel.set(None)
+}
+
+test "overlay: toolbar close protects marks" {
+  capturing.set(true)
+  marks.set([test_mark(rng(48), Words)])
+  overlay_request_close()
+  assert_true(capturing.untracked() && overlay_confirm_discard.untracked() == "esc")
+  overlay_request_close()
+  assert_true(!capturing.untracked())
 }

@@ -993,15 +993,6 @@ fn rec_est_bytes(fmt : Int, qual : Int, max_side : Int, gif_fps : Int) -> Double
 /// This capture is one to record: the part picked enters recording as soon as it is picked.
 let capture_recording : signals::Signal[Bool] = signals::signal(false)
 
-/// When a capture to record was last asked for (matching capture_translate_asked).
-let capture_record_asked : signals::Ref[Double] = signals::ref_new(-1.0e9)
-
-fn capture_record_opening() -> Unit {
-  let asked = capture_record_asked.v
-  capture_record_asked.v = -1.0e9
-  capture_recording.set(ps_now_ms() - asked < 3000.0)
-}
-
 /// The capture-to-record key or menu item: when idle, opens capture to pick an area and enters recording once picked;
 /// while another capture is already open, switches it to record (or starts recording the picked area right away);
 /// pressed again while capture-to-record is open, closes it; while the record bar is ready, starts recording;
@@ -1052,9 +1043,7 @@ fn capture_to_record() -> Unit {
     }
     return
   }
-  capture_translate_asked.v = -1.0e9
-  capture_record_asked.v = ps_now_ms()
-  ps_capture_ask()
+  ps_capture_mode(2)
 }
 
 fn capture_record_picked() -> Unit {
@@ -2654,7 +2643,7 @@ fn rec_window(root : view::View) -> Unit {
     true
   })
   let _ = root.on_action("space", fn(_) {
-    if rec_compact.untracked() {
+    if rec_capture_failed.untracked() || rec_compact.untracked() {
       return true
     }
     match rec_phase.untracked() {
@@ -2667,7 +2656,7 @@ fn rec_window(root : view::View) -> Unit {
   })
   let _ = root.on_action("trim-in", fn(_) {
     let ph = rec_phase.untracked()
-    if ph < 4 || ph == 5 || rec_compact.untracked() {
+    if rec_capture_failed.untracked() || ph < 4 || ph == 5 || rec_compact.untracked() {
       return false
     }
     let (_, e) = rec_trim_bounds_now()
@@ -2682,7 +2671,7 @@ fn rec_window(root : view::View) -> Unit {
   })
   let _ = root.on_action("trim-out", fn(_) {
     let ph = rec_phase.untracked()
-    if ph < 4 || ph == 5 || rec_compact.untracked() {
+    if rec_capture_failed.untracked() || ph < 4 || ph == 5 || rec_compact.untracked() {
       return false
     }
     let total = rec_ms.untracked()
@@ -2697,6 +2686,7 @@ fn rec_window(root : view::View) -> Unit {
     true
   })
   let _ = root.on_action("copy", fn(_) {
+    if rec_capture_failed.untracked() { return false }
     match rec_phase.untracked() {
       6 => {
         rec_copy_current_file()
@@ -2710,6 +2700,7 @@ fn rec_window(root : view::View) -> Unit {
     }
   })
   let _ = root.on_action("save", fn(_) {
+    if rec_capture_failed.untracked() { return false }
     match rec_phase.untracked() {
       4 | 6 | 7 => {
         rec_run_export(false)
@@ -2730,7 +2721,7 @@ fn rec_window(root : view::View) -> Unit {
   })
   let step_trim = fn(delta_ms : Int) -> Bool {
     let ph = rec_phase.untracked()
-    if ph < 4 || ph == 5 || rec_compact.untracked() {
+    if rec_capture_failed.untracked() || ph < 4 || ph == 5 || rec_compact.untracked() {
       return false
     }
     rec_trim_set_playing(false)
@@ -4246,11 +4237,10 @@ fn rec_window(root : view::View) -> Unit {
                   fn(b) {
                     if b <= 0.0 {
                       "—"
-                    } else if rec_is_direct_copy_for(
-                      rec_exp_fmt.untracked(),
-                      rec_exp_qual.untracked(),
-                      rec_exp_scale.untracked(),
-                    ) {
+                    } else if signals::untracked(fn() {
+                      let fmt = rec_exp_fmt.untracked()
+                      rec_is_direct_copy_for(fmt, rec_exp_qual.untracked(), rec_active_scale_now(fmt))
+                    }) {
                       rec_fmt_size(b)
                     } else {
                       "≈" + rec_fmt_size(b)

@@ -769,13 +769,9 @@ fn mark_hit(m : Mark, x : Double, y : Double, k : Double, inside : Bool) -> Bool
       (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r
     }
     Words => {
-      let (wx, wy) = m.pts[0]
-      let size = words_pt(m.size) * k
-      let mut wide = 0.0
-      for c in str_chars(m.words) {
-        wide += if c.to_int() >= 0x2E80 { size } else { size * 0.6 }
-      }
-      x >= wx - 3.0 * k && x <= wx + wide + 6.0 * k && y >= wy - 3.0 * k && y <= wy + size * 1.3 + 3.0 * k
+      let (l, top, right, bottom) = mark_box(m, k)
+      let pad = 3.0 * k
+      x >= l - pad && x <= right + pad && y >= top - pad && y <= bottom + pad
     }
     Move | Eraser => false
   }
@@ -1042,10 +1038,15 @@ fn mark_box(m : Mark, k : Double) -> (Double, Double, Double, Double) {
       let (wx, wy) = m.pts[0]
       let size = words_pt(m.size) * k
       let mut wide = 0.0
-      for c in str_chars(m.words) {
-        wide += if c.to_int() >= 0x2E80 { size } else { size * 0.6 }
+      let lines = m.words.split("\n")
+      for line in lines {
+        let mut w = 0.0
+        for c in str_chars(line) {
+          w += if c.to_int() >= 0x2E80 { size } else { size * 0.6 }
+        }
+        wide = dmax(wide, w)
       }
-      (wx, wy, wx + wide + 3.0 * k, wy + size * 1.3)
+      (wx, wy, wx + wide + 3.0 * k, wy + size * 1.3 * lines.length().to_double())
     }
     _ => {
       let half = if m.tool == Highlighter && m.n == 1 {

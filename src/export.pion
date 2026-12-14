@@ -28,7 +28,7 @@ fn rgba_png(rgba : Bytes, w : Int, h : Int, dpi : Double) -> Bytes {
   pixels::png_with_dpi(pr.end(), dpi)
 }
 
-fn picture_of_part(done : (Option[Bytes]) -> Unit, framed~ : Bool = true) -> Unit {
+fn picture_of_part(done : (Option[Bytes]) -> Unit) -> Unit {
   let r = match sel.untracked() {
     Some(_v) => _v
     None => { return }
@@ -38,7 +38,7 @@ fn picture_of_part(done : (Option[Bytes]) -> Unit, framed~ : Bool = true) -> Uni
   }
   let k = mon_scale.untracked()
   let dpi = export_dpi(k)
-  let use_beauty = framed && beauty_on.untracked()
+  let use_beauty = beauty_on.untracked()
   // Fast lossless 1:1 pixel crop when there are no annotations and no beautify frame:
   // skips GPU float32 bilinear/mipmap resampling and preserves every captured physical pixel verbatim.
   if !use_beauty && marks.untracked().length() == 0 && draft.untracked().is_none() {
@@ -164,7 +164,8 @@ fn save_out() -> Unit {
   }
   exporting.v = "save"
   ps_cloak(0, 1)
-  picture_of_part(fn(png) {
+  let save = fn(png : Option[Bytes]) {
+    if !capturing.untracked() || exporting.v != "save" { return }
     match png {
       Some(png) => {
         let s = settings.untracked()
@@ -172,8 +173,10 @@ fn save_out() -> Unit {
           // Run the modal save dialog after view_frame clears frame_running so its nested
           // Win32 message loop can drain mb_post (WM_MB_POSTED) instead of wedging the queue.
           ui::after_frame(fn() {
+            if !capturing.untracked() || exporting.v != "save" { return }
             ps_hide(0)
             let path = text_of(ps_save_dialog(-1, cstr(s.save_dir), cstr(file_name())))
+            if !capturing.untracked() || exporting.v != "save" { return }
             exporting.v = ""
             if path != "" {
               write_picture_file(path, png)
@@ -200,7 +203,11 @@ fn save_out() -> Unit {
         close_capture()
       }
     }
-  })
+  }
+  match cap_text.untracked() {
+    Some(p) => save(Some(pin_out_picture(p)))
+    None => picture_of_part(save)
+  }
 }
 
 fn pin_out() -> Unit {

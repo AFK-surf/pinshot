@@ -661,7 +661,8 @@ fn settings_window(root : view::View) -> Unit {
   root.tree.hand_over_presses(false)
   let ctrl = shortcut_mod()
   let k = fn(code : Int, action : String, mods : Int) -> view::Binding {
-    view::Binding::{ keys: [view::Stroke::{ code, mods }], action, when: view::KeyWhen::Always }
+    view::Binding::{ keys: [view::Stroke::{ code, mods }], action,
+      when: if mods == 0 { view::KeyWhen::Not(view::KeyWhen::In("Field")) } else { view::KeyWhen::Always } }
   }
   let _ = root.keymap(
     view::Live::Is(

@@ -106,12 +106,18 @@ fn parse_windows(s : String) -> Array[Rect] {
   out
 }
 
+fn capture_mode_opening(mode : String) -> Unit {
+  capture_translating.set(mode == "translate")
+  capture_recording.set(mode == "record")
+}
+
 fn prepare_capture(
   x : Int,
   y : Int,
   w : Int,
   h : Int,
   dpi : Double,
+  mode~ : String = "",
   wx~ : Int = 0,
   wy~ : Int = 0,
   ww~ : Int = 0,
@@ -119,8 +125,7 @@ fn prepare_capture(
 ) -> Unit {
   let was = frozen_key.untracked()
   cap_text_drop()
-  capture_translate_opening()
-  capture_record_opening()
+  capture_mode_opening(mode)
   mon.v = Rect::{ x, y, w, h }
   mon_work.v = if ww > 0 && wh > 0 { Rect::{ x: wx, y: wy, w: ww, h: wh } } else { Rect::{ x: 0, y: 0, w, h } }
   signals::start_batch()
@@ -172,6 +177,7 @@ let took_how : signals::Ref[String] = signals::ref_new("")
 let taken_at : signals::Ref[Double] = signals::ref_new(0.0)
 
 fn close_capture() -> Unit {
+  if exporting.v == "save" { exporting.v = "" }
   if !capturing.untracked() {
     return
   }

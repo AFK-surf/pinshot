@@ -137,6 +137,7 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
         n("w").to_int(),
         n("h").to_int(),
         n("dpi"),
+        mode=jstr(o, "mode", ""),
         wx=n("wx").to_int(),
         wy=n("wy").to_int(),
         ww=n("ww").to_int(),
@@ -238,7 +239,12 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
         } else if wid == settings_wid.v {
           close_window(wid)
         } else if wid == long_wid.v {
-          long_close()
+          long_request_close()
+        } else if wid == toast_wid.v {
+          toast_wid.v = 0
+          close_window(wid)
+        } else if wid == welcome_wid.v {
+          close_welcome()
         } else if wid == rec_wid.v {
           rec_cancel()
         } else if wid == rec_fps_wid.v {

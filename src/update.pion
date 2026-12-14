@@ -383,9 +383,15 @@ fn install_update() -> Unit {
   }
 }
 
+fn update_windows_closed() -> Bool {
+  !capturing.untracked() && exporting.v == "" && pins.length() == 0 && settings_wid.v == 0 &&
+  long_wid.v == 0 && rec_wid.v == 0 && rec_fps_wid.v == 0 && rec_size_wid.v == 0 &&
+  toast_wid.v == 0 && welcome_wid.v == 0
+}
+
 fn install_when_idle() -> Unit {
   guard update.untracked() is Ready(v) else { return }
-  if !capturing.untracked() && pins.length() == 0 && settings_wid.v == 0 && long_wid.v == 0 && rec_wid.v == 0 && (update_now_test() || ps_idle_ms() >= 120 * 1000) {
+  if update_windows_closed() && (update_now_test() || ps_idle_ms() >= 120 * 1000) {
     install_update()
     return
   }

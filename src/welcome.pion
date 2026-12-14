@@ -48,7 +48,7 @@ fn welcome_button(parent : view::View, label : () -> String, primary : Bool, pre
     let hov = smooth_hover(b)
     tactile_press(b)
     hig_focus(b)
-    let _ = b
+    let _ = b.key_context("Button")
     .height(view::Live::Is(Some(32.0)))
     .padding(view::Live::Is((if primary { 16.0 } else { 14.0 }, 0.0, if primary { 16.0 } else { 14.0 }, 0.0)))
     .radius(view::Live::Is(8.0))
@@ -80,7 +80,8 @@ fn welcome_button(parent : view::View, label : () -> String, primary : Bool, pre
 fn welcome_window(root : view::View) -> Unit {
   root.tree.hand_over_presses(false)
   let k = fn(code : Int, action : String) -> view::Binding {
-    view::Binding::{ keys: [view::Stroke::{ code, mods: 0 }], action, when: view::KeyWhen::Always }
+    view::Binding::{ keys: [view::Stroke::{ code, mods: 0 }], action,
+      when: if code == ui::key_code_enter { view::KeyWhen::Not(view::KeyWhen::In("Button")) } else { view::KeyWhen::Always } }
   }
   let _ = root.keymap(view::Live::Is(view::Keymap::new([k(ui::key_escape, "close"), k(ui::key_code_enter, "close")])))
   let _ = root.on_action("close", fn(_) {

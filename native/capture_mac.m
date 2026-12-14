@@ -178,7 +178,7 @@ static void permissionHelp(void) {
   }
 }
 
-static void capture(BOOL interactive, void (^done)(BOOL)) {
+static void capture(BOOL interactive, NSString *mode, void (^done)(BOOL)) {
   if (pending || captureOpen) {
     done(NO);
     return;
@@ -218,6 +218,7 @@ static void capture(BOOL interactive, void (^done)(BOOL)) {
           captureOpen = YES;
           ps_post(@{
             @"do" : @"prepare",
+            @"mode" : mode,
             @"x" : @(bounds.origin.x),
             @"y" : @(bounds.origin.y),
             @"w" : @(width),
@@ -269,10 +270,13 @@ static void capture(BOOL interactive, void (^done)(BOOL)) {
   [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES completionHandler:available];
 }
 
-void ps_capture_ask(void) { capture(YES, ^(BOOL ok) { (void)ok; }); }
+void ps_capture_ask(void) { capture(YES, @"", ^(BOOL ok) { (void)ok; }); }
+void ps_capture_mode(int32_t mode) {
+  capture(YES, mode == 1 ? @"translate" : @"record", ^(BOOL ok) { (void)ok; });
+}
 int ps_capture_now(void) {
   __block BOOL finished = NO, success = NO;
-  capture(NO, ^(BOOL ok) {
+  capture(NO, @"", ^(BOOL ok) {
     success = ok;
     finished = YES;
   });

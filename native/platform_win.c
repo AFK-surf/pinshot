@@ -1217,8 +1217,8 @@ static void capture_asked(const char *by) {
   lstrcpynA(cap_by, by, sizeof cap_by);
   char json[256];
   snprintf(json, sizeof json,
-           "{\"do\":\"prepare\",\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"wx\":%d,\"wy\":%d,\"ww\":%d,\"wh\":%d,\"dpi\":%d,\"t\":%.3f}",
-           cap_x, cap_y, cap_w, cap_h, cap_wx, cap_wy, cap_ww, cap_wh, cap_dpi, cap_t0);
+           "{\"do\":\"prepare\",\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"wx\":%d,\"wy\":%d,\"ww\":%d,\"wh\":%d,\"dpi\":%d,\"t\":%.3f,\"mode\":\"%s\"}",
+           cap_x, cap_y, cap_w, cap_h, cap_wx, cap_wy, cap_ww, cap_wh, cap_dpi, cap_t0, by);
   ps_tell(json);
 }
 
@@ -1360,6 +1360,7 @@ static void tray_window_made(void) {
 }
 
 void ps_capture_ask(void) { capture_asked("menu"); }
+void ps_capture_mode(int32_t mode) { capture_asked(mode == 1 ? "translate" : "record"); }
 
 void ps_rec_sweep_temp(void);
 
