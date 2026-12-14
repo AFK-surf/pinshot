@@ -1,0 +1,187 @@
+import "fetch"
+import "ioerr"
+import "ui"
+
+// The translation services' HTTP requests, made with Pion's std/fetch on background threads (`ui::Worker`), each
+// answer handed to `http_told` on the UI thread. What the requests keep from the platforms' own clients they replaced:
+// https only (plain http to this machine alone, for a local model), the system's proxy settings, no redirect followed
+// (a key in the headers never goes on to where one points: a 3xx is the answer), at most 4 MiB of body, and a timeout
+// (15 s when none is given) on connecting and on each wait for the answer, twice that on the whole exchange.
+
+/// Largest answer body taken (wire bytes, and decoded bytes of a gzip one); past it the request fails with "large".
+let http_most : Int64 = 4194304L
+
+/// Threads that make the requests (each waits on one request at a time).
+let http_threads : Int = 4
+
+/// One request: its id, verb, URL, header lines (`Name: value`, `\r\n` between), body and timeout in ms.
+enum HttpCmd {
+  Ask(Int, String, String, String, String, Int)
+}
+
+/// What came of one: its id, the HTTP status (`0` when it failed) and why it failed (`""` with a status).
+struct HttpAnswer {
+  id : Int
+  status : Int
+  err : String
+  body : String
+}
+
+struct HttpSlot {
+  mut worker : Option[ui::Worker[HttpCmd, HttpAnswer]]
+  mut abort : Option[fetch::Abort]
+}
+
+let http_slot : HttpSlot = HttpSlot::{ worker: None, abort: None }
+
+/// Whether `url` may be asked: `Some(false)` for https, `Some(true)` for plain http to this machine (127.0.0.1 or
+/// localhost), `None` for anything else.
+fn http_url_plain(url : String) -> Option[Bool] {
+  match fetch::parse_url(url) {
+    Ok(u) => {
+      let scheme = str_to_ascii_lower(u.scheme)
+      let host = str_to_ascii_lower(u.host)
+      if scheme == "https" {
+        Some(false)
+      } else if scheme == "http" && (host == "127.0.0.1" || host == "localhost") {
+        Some(true)
+      } else {
+        None
+      }
+    }
+    Err(_) => None
+  }
+}
+
+/// The `Name: value` lines of `headers` (`\r\n` between them), blanks around both trimmed; a line without a colon or
+/// with an empty name is left out.
+fn http_header_lines(headers : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for line in headers.split("\r\n") {
+    let mut colon = -1
+    let mut i = 0
+    while i < line.length() && colon < 0 {
+      if line.code_unit_at(i) == 58 {
+        colon = i
+      }
+      i += 1
+    }
+    if colon < 0 {
+      continue
+    }
+    let k = str_slice_bytes(line, 0, colon).trim()
+    if k != "" {
+      out.push((k, str_slice_bytes(line, colon + 1, line.length()).trim()))
+    }
+  }
+  out
+}
+
+/// The request for one ask, or why it cannot be made (`"url"`: not https, nor http to this machine).
+fn http_request(verb : String, url : String, headers : String, body : String, timeout_ms : Int) -> Result[fetch::Request, String] {
+  guard http_url_plain(url) is Some(plain) else { return Err("url") }
+  // (`minimal`: no redirect followed, so a 3xx is the answer, and no gzip body passed on undecoded)
+  let r = fetch::minimal(verb, url)
+  if plain {
+    fetch::allow_http(r)
+  } else {
+    fetch::use_system_proxy(r)
+  }
+  let t = if timeout_ms > 0 { timeout_ms } else { 15000 }
+  r.connect_timeout_ms = t
+  r.read_timeout_ms = t
+  r.timeout_ms = t * 2
+  r.max_body_bytes = http_most
+  for h in http_header_lines(headers) {
+    // (a header std/fetch refuses, a name that is not a token or one it sets itself, is left out)
+    let _ = fetch::set_header(r, h.0, h.1)
+  }
+  if body.length() > 0 {
+    fetch::set_body_string(r, body)
+  }
+  // (as the platforms' clients did: gzip asked for and decoded, unless the caller set Accept-Encoding)
+  let _ = fetch::accept_gzip(r, http_most)
+  Ok(r)
+}
+
+/// Why a request failed, in the words `tr_read_answer` knows: timeout, dns, connect, tls, large, url or network.
+fn http_why(e : fetch::FetchError) -> String {
+  if fetch::is_timeout(e) {
+    return "timeout"
+  }
+  match e.kind {
+    fetch::ErrorKind::Connect =>
+    match fetch::cause_kind(e) {
+      Some(ioerr::ErrorKind::HostNotFound) | Some(ioerr::ErrorKind::HostLookupTemporary) => "dns"
+      _ => "connect"
+    }
+    fetch::ErrorKind::Proxy => "connect"
+    fetch::ErrorKind::Tls => "tls"
+    fetch::ErrorKind::BodyTooLarge => "large"
+    fetch::ErrorKind::InvalidUrl | fetch::ErrorKind::HttpNotAllowed => "url"
+    _ => "network"
+  }
+}
+
+/// Makes one request (blocking: on a worker thread) and says what came of it.
+fn http_answer(w : World, cmd : HttpCmd, abort : Option[fetch::Abort]) -> HttpAnswer {
+  match cmd {
+    HttpCmd::Ask(id, verb, url, headers, body, timeout_ms) =>
+    match http_request(verb, url, headers, body, timeout_ms) {
+      Err(why) => HttpAnswer::{ id, status: 0, err: why, body: "" }
+      Ok(r) => {
+        match abort {
+          Some(a) => fetch::set_abort(r, a)
+          None => ()
+        }
+        match fetch::send(w, r) {
+          Ok(resp) => HttpAnswer::{ id, status: resp.status, err: "", body: resp.body.to_string() }
+          Err(e) => HttpAnswer::{ id, status: 0, err: http_why(e), body: "" }
+        }
+      }
+    }
+  }
+}
+
+/// Runs the request threads in `s` for as long as the app runs (`http_stop` ends them), answers handed to
+/// `http_told` before each frame.
+fn http_start(w : World, s : Scope) -> Unit {
+  let (worker, ctx) : (ui::Worker[HttpCmd, HttpAnswer], ui::WorkerCtx[HttpCmd, HttpAnswer]) = ui::Worker::pair()
+  let abort = fetch::abort_new()
+  http_slot.worker = Some(worker)
+  http_slot.abort = Some(abort)
+  worker.bind(fn(a : HttpAnswer) { http_told(a.id, a.status, a.err, a.body) })
+  let mut k = 0
+  while k < http_threads {
+    spawn(s, fn() -> Unit {
+      ctx.run_loop(fn(cmd : HttpCmd, emit : (HttpAnswer) -> Unit) { emit(http_answer(w, cmd, Some(abort))) })
+    })
+    k += 1
+  }
+}
+
+/// Ends the request threads: the requests on their way are cancelled, the threads let go.
+fn http_stop(w : World) -> Unit {
+  match http_slot.abort {
+    Some(a) => fetch::abort_cancel(w, a)
+    None => ()
+  }
+  match http_slot.worker {
+    Some(worker) => worker.close()
+    None => ()
+  }
+  http_slot.worker = None
+  http_slot.abort = None
+}
+
+/// Asks for `url` on a request thread; `http_told(id, ...)` is told what came of it. `0` when it is not asked (the
+/// URL is not https nor http to this machine, or the threads are not running), `1` when it is.
+fn ps_http(id : Int, verb : String, url : String, headers : String, body : String, timeout_ms : Int) -> Int {
+  if http_url_plain(url) is None {
+    return 0
+  }
+  match http_slot.worker {
+    Some(worker) => if worker.send(HttpCmd::Ask(id, verb, url, headers, body, timeout_ms)) { 1 } else { 0 }
+    None => 0
+  }
+}

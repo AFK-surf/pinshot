@@ -154,67 +154,6 @@ static void rec_post(const char *state, int64_t ms, int frames, uint64_t bytes, 
   }
 }
 
-static int copy_file_to_clipboard(const std::wstring &path) {
-  if (path.empty()) return 0;
-  const char *test_copy = getenv("PINSHOT_TEST_COPY");
-  if (test_copy && test_copy[0]) {
-    FILE *f = NULL;
-    if (fopen_s(&f, test_copy, "wb") == 0 && f) {
-      std::string u = wide_to_utf8(path);
-      fwrite(u.data(), 1, u.size(), f);
-      fclose(f);
-    }
-    return 1;
-  }
-  if (ps_test_run()) return 1;
-
-  size_t bytes = sizeof(DROPFILES) + (path.size() + 2) * sizeof(wchar_t);
-  HGLOBAL hMem = GlobalAlloc(GHND | GMEM_SHARE, bytes);
-  if (!hMem) return 0;
-  DROPFILES *df = (DROPFILES *)GlobalLock(hMem);
-  if (!df) {
-    GlobalFree(hMem);
-    return 0;
-  }
-  df->pFiles = sizeof(DROPFILES);
-  df->fWide = TRUE;
-  wchar_t *dst = (wchar_t *)((uint8_t *)df + sizeof(DROPFILES));
-  memcpy(dst, path.c_str(), path.size() * sizeof(wchar_t));
-  dst[path.size()] = L'\0';
-  dst[path.size() + 1] = L'\0';
-  GlobalUnlock(hMem);
-
-  HGLOBAL hEff = GlobalAlloc(GHND | GMEM_SHARE, sizeof(DWORD));
-  if (hEff) {
-    DWORD *eff = (DWORD *)GlobalLock(hEff);
-    if (eff) {
-      *eff = DROPEFFECT_COPY;
-      GlobalUnlock(hEff);
-    }
-  }
-
-  int ok = 0;
-  for (int tries = 0; tries < 5; tries++) {
-    if (OpenClipboard(NULL)) {
-      EmptyClipboard();
-      if (SetClipboardData(CF_HDROP, hMem)) {
-        ok = 1;
-        hMem = NULL;
-        if (hEff) {
-          UINT cf_eff = RegisterClipboardFormatW(L"Preferred DropEffect");
-          if (cf_eff && SetClipboardData(cf_eff, hEff)) hEff = NULL;
-        }
-      }
-      CloseClipboard();
-      break;
-    }
-    Sleep(10);
-  }
-  if (hMem) GlobalFree(hMem);
-  if (hEff) GlobalFree(hEff);
-  return ok;
-}
-
 extern "C" void ps_update_region_frame(HWND hwnd, int rx, int ry, int rw, int rh, COLORREF color, int dashed, int handles);
 extern "C" int ps_hwnd_hit_solid(HWND h, int sx, int sy);
 extern "C" void ps_hwnd_hit_sync(HWND h);
@@ -3610,16 +3549,6 @@ int32_t ps_rec_reuse(const uint8_t *src_path, int64_t src_path_len, const uint8_
   rec_make_dirs(dst);
   if (!CopyFileW(src.c_str(), dst.c_str(), FALSE)) return -1;
   return 1;
-}
-
-int32_t ps_rec_copy_file(const uint8_t *path, int64_t path_len) {
-  int len = (path && path_len > 0 && path_len <= 0x7FFFFFFF) ? (int)path_len : 0;
-  std::wstring p = utf8_to_wide((const char *)path, len);
-  if (p.empty()) return 0;
-  DWORD attr = GetFileAttributesW(p.c_str());
-  if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) || file_size_of(p) == 0)
-    return 0;
-  return copy_file_to_clipboard(p) ? 1 : -1;
 }
 
 static volatile LONG g_av1 = -1;

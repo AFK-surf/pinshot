@@ -2105,14 +2105,6 @@ uint8_t *ps_window_rect(int32_t wid) {
 int32_t ps_shift_down(void) { return GetKeyState(VK_SHIFT) < 0; }
 int32_t ps_alt_down(void) { return GetKeyState(VK_MENU) < 0; }
 
-int32_t ps_reduce_motion(void) {
-  const char *env = getenv("PINSHOT_REDUCE_MOTION");
-  if (env && env[0] && env[0] != '0') return 1;
-  BOOL anim = TRUE;
-  if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &anim, 0) && !anim) return 1;
-  return 0;
-}
-
 uint8_t *ps_pointer(void) {
   POINT p = {0, 0};
   GetCursorPos(&p);
@@ -2278,38 +2270,17 @@ uint8_t *ps_pick_folder(int32_t wid, const uint8_t *dir, int64_t dir_len) {
   return out ? out : ps_buf_empty();
 }
 
-void ps_reveal(const uint8_t *path, int64_t path_len) {
+// A folder opened in Explorer, made first when it is not there (a file is shown with hostapi::reveal_file).
+void ps_open_folder(const uint8_t *path, int64_t path_len) {
   wchar_t *w = ps_wide_slice(path, path_len);
-  size_t len = wcslen(w);
-  wchar_t *norm = (wchar_t *)malloc(sizeof(wchar_t) * (len + 1));
-  if (norm) {
-    size_t j = 0;
-    for (size_t i = 0; i < len; i++) {
-      wchar_t c = w[i] == L'/' ? L'\\' : w[i];
-      if (c == L'\\' && j > 0 && norm[j - 1] == L'\\' && !(j == 1 && i == 1)) continue;
-      norm[j++] = c;
-    }
-    norm[j] = 0;
+  if (!w || !w[0]) {
     free(w);
-    w = norm;
+    return;
   }
-  DWORD a = GetFileAttributesW(w);
-  if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) {
-    BOOL ok = FALSE;
-    PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(w);
-    if (pidl) {
-      ok = SUCCEEDED(SHOpenFolderAndSelectItems(pidl, 0, NULL, 0));
-      ILFree(pidl);
-    }
-    if (!ok) {
-      wchar_t args[MAX_PATH * 2 + 16];
-      _snwprintf(args, MAX_PATH * 2 + 15, L"/select,\"%ls\"", w);
-      ShellExecuteW(NULL, L"open", L"explorer.exe", args, NULL, SW_SHOWNORMAL);
-    }
-  } else {
-    CreateDirectoryW(w, NULL);
-    ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL);
-  }
+  for (wchar_t *c = w; *c; c++)
+    if (*c == L'/') *c = L'\\';
+  SHCreateDirectoryExW(NULL, w, NULL);
+  ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL);
   free(w);
 }
 
@@ -2562,7 +2533,6 @@ void ps_shutter(void) {
   PlaySoundW(L"SHUTTER", GetModuleHandleW(NULL), SND_RESOURCE | SND_ASYNC | SND_NODEFAULT);
 }
 
-int32_t ps_ui_chinese(void) { return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE; }
 
 static inline float rf_clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 

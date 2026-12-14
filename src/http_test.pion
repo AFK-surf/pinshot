@@ -1,0 +1,159 @@
+import "fetch"
+import "ioerr"
+
+test "http: only https, or plain http to this machine" {
+  debug_assert(http_url_plain("https://api.openai.com/v1/chat/completions") == Some(false), "https")
+  debug_assert(http_url_plain("HTTPS://Example.com/x") == Some(false), "https, any case")
+  debug_assert(http_url_plain("http://127.0.0.1:11434/v1/chat") == Some(true), "http 127.0.0.1")
+  debug_assert(http_url_plain("http://LOCALHOST:8080/") == Some(true), "http localhost")
+  debug_assert(http_url_plain("http://example.com/") is None, "http elsewhere")
+  debug_assert(http_url_plain("http://127.0.0.1.example.com/") is None, "a name only starting as 127.0.0.1")
+  debug_assert(http_url_plain("ftp://127.0.0.1/") is None, "ftp")
+  debug_assert(http_url_plain("api.openai.com/v1") is None, "no scheme")
+  debug_assert(http_url_plain("") is None, "empty")
+  debug_assert(ps_http(1, "GET", "http://example.com/", "", "", 0) == 0, "refused at once")
+  match http_request("GET", "http://example.com/", "", "", 0) {
+    Err(why) => debug_assert(why == "url", why)
+    Ok(_) => debug_assert(false, "plain http elsewhere built")
+  }
+}
+
+test "http: header lines" {
+  let hs = http_header_lines("Content-Type: application/json\r\nAuthorization:  Bearer sk-1:2 \r\nno colon\r\n: empty\r\n")
+  debug_assert(hs.length() == 2, "two headers: " + hs.length().to_string())
+  debug_assert(hs[0].0 == "Content-Type" && hs[0].1 == "application/json", "first")
+  debug_assert(hs[1].0 == "Authorization" && hs[1].1 == "Bearer sk-1:2", "second keeps the colons of its value")
+  debug_assert(http_header_lines("").length() == 0, "none")
+}
+
+test "http: request timeouts and body limit" {
+  match http_request("POST", "https://example.com/x", "Content-Type: text/plain", "hi", 0) {
+    Ok(r) => {
+      debug_assert(r.method == "POST", "verb")
+      debug_assert(r.connect_timeout_ms == 15000 && r.read_timeout_ms == 15000 && r.timeout_ms == 30000, "15 s by default")
+      debug_assert(r.max_body_bytes == 4194304L, "4 MiB")
+      debug_assert(fetch::headers_get(r.headers, "content-type") == Some("text/plain"), "header set")
+      debug_assert(fetch::headers_get(r.headers, "accept-encoding") == Some("gzip"), "gzip asked for")
+      debug_assert(r.body.to_string() == "hi", "body")
+    }
+    Err(why) => debug_assert(false, why)
+  }
+  match http_request("GET", "https://example.com/", "", "", 45000) {
+    Ok(r) => debug_assert(r.connect_timeout_ms == 45000 && r.read_timeout_ms == 45000 && r.timeout_ms == 90000, "45 s")
+    Err(why) => debug_assert(false, why)
+  }
+}
+
+fn fe(kind : fetch::ErrorKind, cause : Option[ioerr::ErrorKind]) -> fetch::FetchError {
+  fetch::FetchError::{
+    kind,
+    message: "m",
+    cause: match cause {
+      Some(k) => Some(ioerr::with_code(k, 1, "m"))
+      None => None
+    },
+  }
+}
+
+test "http: failures in tr_read_answer's words" {
+  debug_assert(http_why(fe(fetch::ErrorKind::Timeout, None)) == "timeout", "timeout")
+  debug_assert(http_why(fe(fetch::ErrorKind::ConnectTimeout, None)) == "timeout", "connect timeout")
+  debug_assert(http_why(fe(fetch::ErrorKind::ReadTimeout, None)) == "timeout", "read timeout")
+  debug_assert(http_why(fe(fetch::ErrorKind::Connect, Some(ioerr::ErrorKind::HostNotFound))) == "dns", "dns")
+  debug_assert(http_why(fe(fetch::ErrorKind::Connect, Some(ioerr::ErrorKind::HostLookupTemporary))) == "dns", "dns, temporary")
+  debug_assert(http_why(fe(fetch::ErrorKind::Connect, Some(ioerr::ErrorKind::ConnectionRefused))) == "connect", "refused")
+  debug_assert(http_why(fe(fetch::ErrorKind::Connect, None)) == "connect", "connect")
+  debug_assert(http_why(fe(fetch::ErrorKind::Proxy, None)) == "connect", "proxy")
+  debug_assert(http_why(fe(fetch::ErrorKind::Tls, None)) == "tls", "tls")
+  debug_assert(http_why(fe(fetch::ErrorKind::BodyTooLarge, None)) == "large", "large")
+  debug_assert(http_why(fe(fetch::ErrorKind::HttpNotAllowed, None)) == "url", "http")
+  debug_assert(http_why(fe(fetch::ErrorKind::InvalidUrl, None)) == "url", "url")
+  debug_assert(http_why(fe(fetch::ErrorKind::Protocol, None)) == "network", "protocol")
+  debug_assert(http_why(fe(fetch::ErrorKind::Io, None)) == "network", "io")
+}
+
+/// Serves one request on `l` with `answer` and gives back the request's text.
+fn serve_one(w : World, l : Int, answer : String) -> String {
+  let fd = tcp_accept(w, l)
+  let sb = StringBuilder::new()
+  while fd >= 0 {
+    let got = tcp_read(w, fd, 65536)
+    if got.length() == 0 {
+      break
+    }
+    sb.write_string(got)
+    let s = sb.to_string()
+    // (the head, then the body its Content-Length says)
+    let parts = s.split("\r\n\r\n")
+    if parts.length() >= 2 {
+      let mut want = 0
+      for line in parts[0].split("\r\n") {
+        if str_to_ascii_lower(line).starts_with("content-length:") {
+          want = parse_int_or(str_slice_bytes(line, 15, line.length()), 0)
+        }
+      }
+      if s.length() - parts[0].length() - 4 >= want {
+        break
+      }
+    }
+  }
+  let _ = tcp_write(w, fd, answer)
+  tcp_close(w, fd)
+  sb.to_string()
+}
+
+test "http: over loopback, a redirect is the answer, a body past 4 MiB is large" (w : World) {
+  let l = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(l >= 0, "listen")
+  let base = "http://127.0.0.1:" + tcp_local_port(w, l).to_string()
+  let empty : Array[String] = []
+  let seen_m : Mutex[Array[String]] = Mutex::new(empty)
+  let answers : Array[HttpAnswer] = []
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let big = StringBuilder::new()
+      big.write_string("HTTP/1.1 200 OK\r\nContent-Length: 4194400\r\nConnection: close\r\n\r\n")
+      let mut n = 0
+      while n < 4194400 {
+        big.write_string("0123456789abcdef")
+        n += 16
+      }
+      let got = [
+        serve_one(w, l, "HTTP/1.1 302 Found\r\nLocation: " + base + "/elsewhere\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno"),
+        serve_one(w, l, big.to_string()),
+        serve_one(w, l, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nfine!"),
+      ]
+      seen_m.with_lock(fn(v : Array[String]) -> Unit {
+        for g in got {
+          v.push(g)
+        }
+      })
+    })
+    answers.push(http_answer(w, HttpCmd::Ask(1, "POST", base + "/ask", "Authorization: Bearer k\r\nContent-Type: application/json", "{}", 5000), None))
+    answers.push(http_answer(w, HttpCmd::Ask(2, "GET", base + "/big", "", "", 5000), None))
+    answers.push(http_answer(w, HttpCmd::Ask(3, "GET", base + "/fine", "", "", 5000), None))
+  })
+  tcp_close(w, l)
+  let seen : Array[String] = []
+  seen_m.with_lock(fn(v : Array[String]) -> Unit {
+    for g in v {
+      seen.push(g)
+    }
+  })
+  debug_assert(answers[0].id == 1 && answers[0].status == 302 && answers[0].err == "", "the 302 is the answer: " + answers[0].status.to_string())
+  debug_assert(answers[0].body == "no", "with its body")
+  debug_assert(seen.length() == 3 && seen[1].starts_with("GET /big "), "the redirect was not followed")
+  debug_assert(seen[0].starts_with("POST /ask HTTP/1.1\r\n"), "verb and path")
+  debug_assert(seen[0].contains("\r\nAuthorization: Bearer k\r\n"), "the caller's header")
+  debug_assert(seen[0].ends_with("\r\n\r\n{}"), "the body")
+  debug_assert(answers[1].status == 0 && answers[1].err == "large", "past 4 MiB: " + answers[1].err)
+  debug_assert(answers[2].status == 200 && answers[2].body == "fine!", "an answer")
+}
+
+test "http: a port nobody listens on is connect" (w : World) {
+  let l = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, l)
+  tcp_close(w, l)
+  let a = http_answer(w, HttpCmd::Ask(4, "GET", "http://127.0.0.1:" + port.to_string() + "/", "", "", 5000), None)
+  debug_assert(a.status == 0 && a.err == "connect", "refused: " + a.err)
+}

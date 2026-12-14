@@ -13,6 +13,8 @@ on:
       - 'assets/**'
       - 'packaging/macos/**'
       - 'pion.toml'
+      - 'pion.lock'
+      - 'scripts/sign-mac.sh'
       - 'scripts/build-mac.sh'
       - 'README*.md'
       - 'scripts/check-no-moonbit-bridge.sh'
@@ -30,6 +32,8 @@ on:
       - 'assets/**'
       - 'packaging/macos/**'
       - 'pion.toml'
+      - 'pion.lock'
+      - 'scripts/sign-mac.sh'
       - 'scripts/build-mac.sh'
       - 'README*.md'
       - 'scripts/check-no-moonbit-bridge.sh'
@@ -39,6 +43,14 @@ on:
       - '.github/workflows/macos.yml'
 permissions:
   contents: read
+# (the compiler; Invar comes in as pion.toml's git dependencies, pinned in pion.lock, and std/* with the compiler)
+env:
+  PION_SHA: 10885a6af82d5d7419b6044b594b8f5b89429fbd
+  # (the prebuilt toolchains AFK-surf/pion's main CI published for PION_SHA, by the digests checked when it was pinned:
+  # `python3 .github/actions/setup-pion/setup-pion-ci.py status --rev <PION_SHA>` in AFK-surf/pion; bumped with it)
+  PION_TOOLCHAIN_SHA256: |
+    darwin-arm64 ba4cd8df0f5f3f0bb64e18d3835a3741995bae95d393ec6a07b69b50096b6242
+    windows-x86_64 5abcedf48c0965914bdc93dfe695e8f2510de98afd414538a841adb1c1511b19
 # (one run per ref: a newer push to a pull request cancels the older run; master and tags always finish, so master keeps
 # saving warm caches and a release is never cut off. The group is named after this file, not github.workflow, which is
 # the caller's name when release.yml calls it, so the Windows and macOS builds of one tag never share a group.)
@@ -55,12 +67,14 @@ jobs:
     timeout-minutes: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) && 15 || 3 }}
     steps:
       - name: Record job start
+        timeout-minutes: 1
         run: |
           echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
           # (pionc's content-addressed cache; the runner context is not available to a job's env)
           echo "PION_CACHE_DIR=${{ runner.temp }}/pion-cas" >> "$GITHUB_ENV"
 
       - name: Checkout PinShot
+        timeout-minutes: 1
         uses: actions/checkout@v4
         with:
           path: pinshot
@@ -73,55 +87,56 @@ jobs:
           python3 pinshot/scripts/check-ui-contracts.py
           python3 pinshot/scripts/check-release.py
 
-      - name: Checkout invar
-        uses: actions/checkout@v4
+      # (the compiler AFK-surf/pion's CI built and published for PION_SHA, a few seconds; fail-open: on a miss pionc2 is
+      # bootstrapped from source below, or taken from this workflow's own cache of it)
+      - name: Fetch the prebuilt Pion toolchain
+        id: pion
+        timeout-minutes: 2
+        uses: AFK-surf/pion/.github/actions/setup-pion@10885a6af82d5d7419b6044b594b8f5b89429fbd
         with:
-          repository: AFK-surf/invar
-          ref: 9319949cb878b36bc244d0f8ddd24e6cf6d9bb7d
-          path: invar
-          persist-credentials: false
-
-      - name: Checkout pion-packages
-        uses: actions/checkout@v4
-        with:
-          repository: AFK-surf/pion-packages
-          ref: 5f1d4bd279bb2135acd2601ddbe0350d62f8234a
-          path: pion-packages
-          persist-credentials: false
+          mode: fetch
+          pion-rev: ${{ env.PION_SHA }}
+          toolchain-sha256: ${{ env.PION_TOOLCHAIN_SHA256 }}
+          add-to-path: false
 
       - name: Checkout pion
+        if: steps.pion.outputs.toolchain-hit != 'true'
+        timeout-minutes: 3
         uses: actions/checkout@v4
         with:
           repository: AFK-surf/pion
-          ref: a20749c6b64ad76055f22342d538af343caa7961
+          ref: ${{ env.PION_SHA }}
           path: pion
           persist-credentials: false
 
       - name: Cache pion toolchain
         id: pion-cache
+        if: steps.pion.outputs.toolchain-hit != 'true'
+        timeout-minutes: 3
         uses: actions/cache/restore@v4
         with:
           path: |
             pion/out/pionc2
             pion/out/qbe
             pion/out/libpionrt.a
-          key: pion-macos-arm64-a20749c6b64ad76055f22342d538af343caa7961-mt15.0
+          key: pion-macos-arm64-${{ env.PION_SHA }}-mt15.0
 
       # (pionc's content-addressed cache: what an unchanged package compiled to is taken from it, not compiled again)
       # (restored on every run, pull requests included, from this ref's own cache or master's; saved below on master
       # alone, so a pull request's snapshot never evicts master's from the repository's cache quota)
       - name: Restore pionc objects
         id: pion-cas
+        timeout-minutes: 3
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: pion-cas-macos-arm64-a20749c6b64ad76055f22342d538af343caa7961-mt15.0-9319949c-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
+          key: pion-cas-macos-arm64-${{ env.PION_SHA }}-mt15.0-${{ hashFiles('pinshot/pion.lock') }}-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
           restore-keys: |
-            pion-cas-macos-arm64-a20749c6b64ad76055f22342d538af343caa7961-mt15.0-9319949c-
-            pion-cas-macos-arm64-a20749c6b64ad76055f22342d538af343caa7961-mt15.0-
+            pion-cas-macos-arm64-${{ env.PION_SHA }}-mt15.0-${{ hashFiles('pinshot/pion.lock') }}-
+            pion-cas-macos-arm64-${{ env.PION_SHA }}-mt15.0-
 
       - name: Bootstrap pionc2
-        if: steps.pion-cache.outputs.cache-hit != 'true'
+        if: steps.pion.outputs.toolchain-hit != 'true' && steps.pion-cache.outputs.cache-hit != 'true'
         timeout-minutes: 3
         run: |
           set -eu
@@ -151,14 +166,28 @@ jobs:
           PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s2" "$OUT_DIR/pionc1" build -o "$OUT_DIR/pionc2" "$COMPILER_DIR/src/core" "$COMPILER_DIR/src/cli"
 
       - name: Save pion toolchain
-        if: steps.pion-cache.outputs.cache-hit != 'true'
+        if: steps.pion.outputs.toolchain-hit != 'true' && steps.pion-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 3
         uses: actions/cache/save@v4
         with:
           path: |
             pion/out/pionc2
             pion/out/qbe
             pion/out/libpionrt.a
-          key: pion-macos-arm64-a20749c6b64ad76055f22342d538af343caa7961-mt15.0
+          key: pion-macos-arm64-${{ env.PION_SHA }}-mt15.0
+
+      - name: Use the toolchain
+        timeout-minutes: 1
+        env:
+          FETCHED: ${{ steps.pion.outputs.toolchain-dir }}
+        run: |
+          if [ "${{ steps.pion.outputs.toolchain-hit }}" = true ]; then
+            { echo "PIONC=$FETCHED/bin/pionc"; echo "PION_QBE=$FETCHED/bin/qbe"; echo "PION_RT_LIB=$FETCHED/lib/libpionrt.a"; } >> "$GITHUB_ENV"
+            echo "pionc: prebuilt ($FETCHED)"
+          else
+            { echo "PIONC=$GITHUB_WORKSPACE/pion/out/pionc2"; echo "PION_QBE=$GITHUB_WORKSPACE/pion/out/qbe"; echo "PION_RT_LIB=$GITHUB_WORKSPACE/pion/out/libpionrt.a"; } >> "$GITHUB_ENV"
+            echo "pionc: bootstrapped (${{ steps.pion.outputs.miss-reason }})"
+          fi
 
       - name: Check no MoonBit bridge
         timeout-minutes: 1
@@ -166,10 +195,6 @@ jobs:
 
       - name: Build PinShot.app
         timeout-minutes: 3
-        env:
-          PIONC: ${{ github.workspace }}/pion/out/pionc2
-          PION_QBE: ${{ github.workspace }}/pion/out/qbe
-          PION_RT_LIB: ${{ github.workspace }}/pion/out/libpionrt.a
         run: |
           bash pinshot/scripts/build-mac.sh
           python3 pinshot/scripts/check-release.py pinshot/out/build/PinShot.app/Contents/Info.plist
@@ -177,10 +202,6 @@ jobs:
       # (src/*_test.pion: the app's tests, on the objects the build just put into pionc's cache)
       - name: Test
         timeout-minutes: 3
-        env:
-          PIONC: ${{ github.workspace }}/pion/out/pionc2
-          PION_QBE: ${{ github.workspace }}/pion/out/qbe
-          PION_RT_LIB: ${{ github.workspace }}/pion/out/libpionrt.a
         working-directory: pinshot
         run: |
           export PINSHOT_TEST=1 PINSHOT_TEST_ID="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -190,10 +211,11 @@ jobs:
       # (after the build and the tests passed, before the timing check; the whole CAS, ssa/ included)
       - name: Save pionc objects
         if: github.ref == 'refs/heads/master' && steps.pion-cas.outputs.cache-hit != 'true'
+        timeout-minutes: 3
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: pion-cas-macos-arm64-a20749c6b64ad76055f22342d538af343caa7961-mt15.0-9319949c-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
+          key: pion-cas-macos-arm64-${{ env.PION_SHA }}-mt15.0-${{ hashFiles('pinshot/pion.lock') }}-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
 
       - name: Test longshot_algo.h (ASan/UBSan)
         timeout-minutes: 3
@@ -204,16 +226,36 @@ jobs:
           "$RUNNER_TEMP/longshot_algo_test" 200
 
       # (AFK AI's Developer ID, the keychain AFK-surf/monoid signs still.fail with: a fork's run, without the secrets,
-      # fails here rather than put out an ad hoc build)
-      - name: Sign and notarize PinShot.app
+      # fails here rather than put out an ad hoc build. In steps of their own, so that only Apple's notary wait has the
+      # longer limit: AFK-surf/pion docs/ci-template.md, "Release Exception")
+      - name: Sign PinShot.app
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+        timeout-minutes: 3
         env:
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_1: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_1 }}
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
           KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
-        run: bash pinshot/scripts/sign-mac.sh pinshot/out/build/PinShot.app
+        run: bash pinshot/scripts/sign-mac.sh sign pinshot/out/build/PinShot.app
+
+      # (the dmg, and with it the app inside)
+      - name: Notarize PinShot-mac.dmg
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+        env:
+          NOTARY_PROFILE: AFK-Developer-ID-Keychain
+        run: xcrun notarytool submit "$NOTARY_DMG" --keychain-profile "$NOTARY_PROFILE" --keychain "$NOTARY_KEYCHAIN" --wait
+
+      - name: Staple PinShot.app and make PinShot-mac.dmg and .zip
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+        timeout-minutes: 3
+        run: bash pinshot/scripts/sign-mac.sh finish pinshot/out/build/PinShot.app
+
+      - name: Close the signing keychain
+        if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))
+        timeout-minutes: 1
+        run: bash pinshot/scripts/sign-mac.sh cleanup
 
       - uses: actions/upload-artifact@v4
+        timeout-minutes: 3
         with:
           name: PinShot-mac-${{ runner.arch }}
           path: |
@@ -223,6 +265,7 @@ jobs:
 
       - name: Check 60s duration target
         if: always()
+        timeout-minutes: 1
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           echo "Job macos-package duration: ${ELAPSED}s"

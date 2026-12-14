@@ -10,7 +10,7 @@ fn apply_language(choice : Int) -> Unit {
     match choice {
       1 => false
       2 => true
-      _ => ps_ui_chinese() == 0
+      _ => !ps_ui_chinese()
     },
   )
 }

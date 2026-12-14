@@ -36,12 +36,12 @@ fn shelf_png(slot : Int) -> String {
 
 fn shelf_parse(raw : String) -> Array[Shelved] {
   let out : Array[Shelved] = []
-  guard json_of(raw) is Some(json::Json::Object(o)) else { return out }
-  match o.get("items") {
-    Some(json::Json::Array(items)) => {
+  guard json_of(raw) is Some(json::JsonValue::JObj(o)) else { return out }
+  match jget(o, "items") {
+    Some(json::JsonValue::JArr(items)) => {
       for it in items {
         match it {
-          json::Json::Object(e) => {
+          json::JsonValue::JObj(e) => {
             let n = fn(k : String) { jnum(e, k, 0.0) }
             let slot = n("slot").to_int()
             if slot < 0 || slot >= shelf_most {
@@ -71,9 +71,9 @@ fn shelf_parse(raw : String) -> Array[Shelved] {
 }
 
 fn shelf_text(items : Array[Shelved]) -> String {
-  let arr : Array[json::Json] = []
+  let arr : Array[json::JsonValue] = []
   for s in items {
-    let m : Map[String, json::Json] = Map::new()
+    let m : Map[String, json::JsonValue] = Map::new()
     m["slot"] = json_num(s.slot.to_double())
     m["x"] = json_num(s.x.to_double())
     m["y"] = json_num(s.y.to_double())
@@ -87,8 +87,8 @@ fn shelf_text(items : Array[Shelved]) -> String {
     m["top"] = json_bool(s.top)
     arr.push(json_obj_map(m))
   }
-  let o : Map[String, json::Json] = Map::new()
-  o["items"] = json::Json::Array(arr)
+  let o : Map[String, json::JsonValue] = Map::new()
+  o["items"] = json::JsonValue::JArr(arr)
   json_stringify(json_obj_map(o))
 }
 

@@ -1,0 +1,11 @@
+# Native calls std/* already covers, kept for now (AFK-surf/pion scripts/check-ci-policy.sh [native-std-bypass]):
+# shrink-only, a count above its cap or a new file/rule fails, a cap above the count must be lowered.
+# update_mac.m / update_win.c: the signed auto-update's download (pin-shot.pages.dev), untouched until it moves to
+# std/fetch; proc-spawn: the installer, the update swap and helper processes (std/proc next).
+native/install_win.c:proc-spawn=4
+native/longshot_win.c:proc-spawn=1
+native/platform_win.c:proc-spawn=2
+native/update_mac.m:http-client=5
+native/update_mac.m:proc-spawn=1
+native/update_win.c:http-client=2
+native/update_win.c:proc-spawn=2

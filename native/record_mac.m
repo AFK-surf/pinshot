@@ -39,21 +39,6 @@ static uint64_t fileSize(NSString *path) {
 }
 
 
-static void copyFile(NSString *path) {
-  const char *copyTo = getenv("PINSHOT_TEST_COPY");
-  if (copyTo && copyTo[0]) {
-    [path writeToFile:@(copyTo) atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    return;
-  }
-  if (ps_test_run())
-    return;
-  dispatch_async(dispatch_get_main_queue(), ^{
-    NSPasteboard *board = NSPasteboard.generalPasteboard;
-    [board clearContents];
-    [board writeObjects:@[ [NSURL fileURLWithPath:path] ]];
-  });
-}
-
 static double targetBps(int codec, int qual, int w, int h, int fps) {
   double ef = fps > 30 ? 30.0 + (fps - 30) * 0.35 : fps;
   double px = (double)w * h * ef;
@@ -2083,14 +2068,6 @@ int32_t ps_rec_reuse(const uint8_t *src_path, int64_t src_path_len, const uint8_
   [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
   if (![NSFileManager.defaultManager copyItemAtPath:src toPath:dst error:nil])
     return -1;
-  return 1;
-}
-
-int32_t ps_rec_copy_file(const uint8_t *path, int64_t path_len) {
-  NSString *p = ps_nsstr(path, path_len);
-  if (!p.length || fileSize(p) == 0)
-    return 0;
-  copyFile(p);
   return 1;
 }
 

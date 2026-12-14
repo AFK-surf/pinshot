@@ -98,7 +98,7 @@ On Windows and macOS, **Settings › About** provides **Check for updates** and 
 
 ### Windows
 
-Requires Visual Studio 2022 (C++ Desktop workload), `clang`/`clang++` (LLVM or llvm-mingw), [Pion](https://github.com/AFK-surf/pion) (`pionc` + `qbe`), and sibling checkouts of [Invar](https://github.com/AFK-surf/invar) (`../invar`) and [pion-packages](https://github.com/AFK-surf/pion-packages) (`../pion-packages`).
+Requires Visual Studio 2022 (C++ Desktop workload), `clang`/`clang++` (LLVM or llvm-mingw), [Pion](https://github.com/AFK-surf/pion) (`pionc` + `qbe`), and the network the first time: [Invar](https://github.com/AFK-surf/invar) comes in as `pion.toml`'s git dependencies, pinned in `pion.lock` (`pionc fetch --locked`), and JSON and HTTP from Pion's standard library.
 
 ```powershell
 scripts/build.ps1                # out/Release/pinshot.exe (self-installing single file)

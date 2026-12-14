@@ -488,6 +488,8 @@ fn rec_sync_combo_state() -> Unit {
   if rec.phase.untracked() == RecPhase::Exporting {
     return
   }
+  // (another combination: a copy of the file shown until now answers no more)
+  rec_copy_forget()
   let key = rec_current_key()
   match output.exports.get(key) {
     Some((p, b)) => {
@@ -691,12 +693,12 @@ fn rec_copy_current_file(close_after~ : Bool = false) -> Unit {
     if close_after { rec_close() }
     return
   }
-  let r = ps_rec_copy_file(p)
-  if r == 1 {
+  let r = rec_copy_saved(p, fn() {
     shutter()
     if close_after { rec_close() } else { rec_flash_copied() }
     log("rec: copied -> \{p}")
-  } else if r == 0 {
+  })
+  if r == 0 {
     let key = rec_current_key()
     output.exports.remove(key)
     signals::start_batch()
@@ -707,7 +709,20 @@ fn rec_copy_current_file(close_after~ : Bool = false) -> Unit {
   }
 }
 
+/// `p` copied as a file (`ps_rec_copy_file_then`); `copied` runs once it is on the clipboard, and only while the
+/// recording still shows `p` saved: edited again, exported anew or closed meanwhile, the late answer does nothing.
+fn rec_copy_saved(p : String, copied : () -> Unit) -> Int {
+  ps_rec_copy_file_then(p, fn(got : Int) { rec_copy_answered(p, got, copied) })
+}
+
+fn rec_copy_answered(p : String, got : Int, copied : () -> Unit) -> Unit {
+  if got == 1 && rec.phase.untracked() == RecPhase::Saved && output.path.untracked() == p {
+    copied()
+  }
+}
+
 fn rec_run_export(copy_after~ : Bool = false) -> Unit {
+  rec_copy_forget()
   rec_disarm_discard()
   rec_trim_set_playing(false)
   let ph = rec.phase.untracked()
@@ -733,8 +748,8 @@ fn rec_run_export(copy_after~ : Bool = false) -> Unit {
         output.copied_note.set(false)
         rec.phase.set(RecPhase::Saved)
         signals::end_batch()
-        if copy_after && ps_rec_copy_file(final_path) == 1 {
-          rec_flash_copied()
+        if copy_after {
+          let _ = rec_copy_saved(final_path, rec_flash_copied)
         }
         log("rec: reused exported \{key} -> \{final_path}")
         return
@@ -866,6 +881,7 @@ fn rec_close() -> Unit {
 }
 
 fn rec_gone() -> Unit {
+  rec_copy_forget()
   rec_cancel_fit()
   rec_fps_close_window()
   rec_size_close_window()
@@ -1036,8 +1052,8 @@ fn rec_told(
       output.copied_note.set(false)
       rec.phase.set(RecPhase::Saved)
       signals::end_batch()
-      if copy_now && final_path != "" && ps_rec_copy_file(final_path) == 1 {
-        rec_flash_copied()
+      if copy_now && final_path != "" {
+        let _ = rec_copy_saved(final_path, rec_flash_copied)
       }
       rec_schedule_fit(false)
       log("rec: exported \{codec} \{bytes}B (orig \{orig}B) -> \{final_path}")

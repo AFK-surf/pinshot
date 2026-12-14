@@ -44,7 +44,7 @@ fn beauty_load() -> Unit {
   }
   beauty_read.v = true
   let o = match json_of(ps_read_file(beauty_path()).to_string()) {
-    Some(json::Json::Object(o)) => o
+    Some(json::JsonValue::JObj(o)) => o
     _ => return
   }
   let n = fn(k : String, d : Int, most : Int) {
@@ -63,7 +63,7 @@ fn beauty_change(f : (Beauty) -> Beauty) -> Unit {
     return
   }
   beauty.set(b)
-  let o : Map[String, json::Json] = Map::new()
+  let o : Map[String, json::JsonValue] = Map::new()
   o["back"] = json_num(b.back.to_double())
   o["room"] = json_num(b.room.to_double())
   o["shadow"] = json_bool(b.shadow)
