@@ -321,6 +321,58 @@ test "record: a press on the export window taps only within 4pt; past that it mo
   rec_ms.set(0)
 }
 
+test "record: an export due to fold while the editor is being moved folds once let go, and not at all if cancelled first" {
+  let saved = rec_compact_test_setup()
+  let t = ui::Tester::tree(rec_window, w=1400.0, h=900.0)
+  t.frames_unjudged(true)
+  t.frame(ms=16.0)
+  t.frame(ms=400.0)
+  let (vw, vh) = rec_trim_viewport_size()
+  let mut video : Option[ui::Laid] = None
+  for b in t.boxes_held() {
+    if (b.w - vw).abs() < 0.5 && (b.h - vh).abs() < 0.5 && (b.radius - 8.0).abs() < 0.01 {
+      video = Some(b)
+    }
+  }
+  let v = match video {
+    Some(b) => b
+    None => panic("no \{vw}x\{vh} video frame in the editor")
+  }
+  let cx = v.x + v.w * 0.5
+  let cy = v.y + v.h * 0.5
+  let mut at = 1000.0
+  for cancel in [false, true] {
+    rec_phase.set(4)
+    t.frame(ms=16.0)
+    rec_phase.set(5)
+    t.frame(ms=16.0)
+    at += 100.0
+    ui::view_host_pointer(0, cx, cy, 0, at)
+    t.frame(ms=16.0)
+    ui::view_host_pointer(1, cx + 30.0, cy + 10.0, 0, at + 10.0)
+    t.frame(ms=16.0)
+    if !rec_moving.untracked() {
+      panic("cancel=\{cancel}: dragging the video during the export did not move the window")
+    }
+    t.frame(ms=rec_compact_after_ms + 200.0)
+    if rec_compact.untracked() {
+      panic("cancel=\{cancel}: the editor folded under the press moving it")
+    }
+    if cancel {
+      rec_phase.set(4)
+      t.frame(ms=16.0)
+    }
+    ui::view_host_pointer(2, cx + 30.0, cy + 10.0, 0, at + 20.0)
+    t.frame(ms=16.0)
+    t.frame(ms=400.0)
+    if rec_compact.untracked() == cancel {
+      panic("cancel=\{cancel}: let go, the editor is folded=\{rec_compact.untracked()}")
+    }
+    rec_compact_reset()
+  }
+  rec_compact_test_done(t, saved)
+}
+
 test "record: dragging the video or the editor's gaps moves the window, a click on the video does not; the trim track never does" {
   let saved = rec_compact_test_setup()
   let t = ui::Tester::tree(rec_window, w=1400.0, h=900.0)

@@ -159,6 +159,11 @@ let rec_compact_place_cancel : signals::Ref[() -> Unit] = signals::ref_new(fn() 
 
 let rec_compact_editor_size : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
 
+/// Due while the window was being moved: done once that press is let go, not under it.
+let rec_compact_fold_due : signals::Ref[Bool] = signals::ref_new(false)
+
+let rec_compact_shrink_due : signals::Ref[Bool] = signals::ref_new(false)
+
 let rec_vid_w : signals::Signal[Double] = signals::signal(0.0)
 
 let rec_vid_h : signals::Signal[Double] = signals::signal(0.0)
@@ -1471,11 +1476,26 @@ fn rec_move_drag(d : view::Drag, on_tap : () -> Unit) -> Unit {
       if !moved {
         on_tap()
       }
+      rec_compact_after_move()
     }
     view::DragIs::Off => {
       rec_moving.set(false)
       rec_move_ptr.v = None
+      rec_compact_after_move()
     }
+  }
+}
+
+fn rec_compact_after_move() -> Unit {
+  if rec_compact_fold_due.v {
+    rec_compact_fold_due.v = false
+    if rec_phase.untracked() == 5 {
+      rec_set_compact(true)
+    }
+  }
+  if rec_compact_shrink_due.v {
+    rec_compact_shrink_due.v = false
+    rec_compact_shrink_window()
   }
 }
 
@@ -1505,6 +1525,7 @@ fn rec_compact_shown() -> Bool {
 
 fn rec_compact_disarm() -> Unit {
   rec_compact_gen.v += 1
+  rec_compact_fold_due.v = false
   (rec_compact_cancel.v)()
   rec_compact_cancel.v = fn() {  }
 }
@@ -1522,7 +1543,11 @@ fn rec_compact_arm() -> Unit {
         fn() {
           rec_compact_cancel.v = fn() {  }
           if gen == rec_compact_gen.v && rec_phase.untracked() == 5 {
-            rec_set_compact(true)
+            if rec_moving.untracked() {
+              rec_compact_fold_due.v = true
+            } else {
+              rec_set_compact(true)
+            }
           }
         },
         later=true,
@@ -1568,14 +1593,11 @@ fn rec_compact_place(on : Bool) -> Unit {
           root.cause_at() + 215.0,
           fn() {
             rec_compact_place_cancel.v = fn() {  }
-            if rec_wid.v == 0 || !rec_compact.untracked() {
-              return
+            if rec_moving.untracked() {
+              rec_compact_shrink_due.v = true
+            } else {
+              rec_compact_shrink_window()
             }
-            let w = ((rec_compact_w + rec_pad_l + rec_pad_r) * k).ceil().to_int()
-            let h = ((rec_compact_h + rec_pad_t + rec_pad_b) * k).ceil().to_int()
-            rec_placed_size.v = (w, h)
-            ps_place(rec_wid.v, rec_clamp_x(right - w, w), rec_clamp_y(bottom - h, h), w, h, 1, 0)
-            rec_compact_hit_inset(w, h)
           },
           later=true,
         )
@@ -1599,6 +1621,24 @@ fn rec_compact_place(on : Bool) -> Unit {
       (rec_pad_b * k).round().to_int(),
     )
   }
+}
+
+fn rec_compact_shrink_window() -> Unit {
+  if rec_wid.v == 0 || !rec_compact.untracked() {
+    return
+  }
+  let r = numbers_of(text_of(ps_window_rect(rec_wid.v)))
+  if r.length() < 4 || r[2] <= 0.0 || r[3] <= 0.0 {
+    return
+  }
+  let k = if rec_scale.v > 0.0 { rec_scale.v } else { 1.0 }
+  let right = (r[0] + r[2]).round().to_int()
+  let bottom = (r[1] + r[3]).round().to_int()
+  let w = ((rec_compact_w + rec_pad_l + rec_pad_r) * k).ceil().to_int()
+  let h = ((rec_compact_h + rec_pad_t + rec_pad_b) * k).ceil().to_int()
+  rec_placed_size.v = (w, h)
+  ps_place(rec_wid.v, rec_clamp_x(right - w, w), rec_clamp_y(bottom - h, h), w, h, 1, 0)
+  rec_compact_hit_inset(w, h)
 }
 
 fn rec_set_compact(on : Bool) -> Unit {
@@ -1625,6 +1665,7 @@ fn rec_compact_reset() -> Unit {
   rec_compact_disarm()
   (rec_compact_place_cancel.v)()
   rec_compact_place_cancel.v = fn() {  }
+  rec_compact_shrink_due.v = false
   rec_compact_editor_size.v = (0, 0)
   rec_compact.set(false)
   rec_moving.set(false)
