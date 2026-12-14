@@ -122,13 +122,13 @@ fn update_state_path() -> String {
 
 fn last_checked() -> Double {
   match json_of(ps_read_file(update_state_path()).to_string()) {
-    Some(json::Json::Object(o)) => jnum(o, "checked", 0.0)
+    Some(json::JsonValue::JObj(o)) => jnum(o, "checked", 0.0)
     _ => 0.0
   }
 }
 
 fn set_last_checked(at : Double) -> Unit {
-  let o : Map[String, json::Json] = Map::new()
+  let o : Map[String, json::JsonValue] = Map::new()
   o["checked"] = json_num(at.floor())
   let _ = ps_write_file(update_state_path(), json_stringify(json_obj_map(o)).to_bytes())
 }
@@ -237,7 +237,7 @@ fn check_update(asked : Bool) -> Unit {
   }
 }
 
-fn update_told(what : String, o : json::JsonObject, body : Option[Bytes]) -> Unit {
+fn update_told(what : String, o : Array[json::JsonField], body : Option[Bytes]) -> Unit {
   let ok = jbool(o, "ok", false)
   match what {
     "fetching" => {
@@ -272,7 +272,7 @@ fn update_told(what : String, o : json::JsonObject, body : Option[Bytes]) -> Uni
   }
 }
 
-fn fetch_failed(o : json::JsonObject, head : String) -> Unit {
+fn fetch_failed(o : Array[json::JsonField], head : String) -> Unit {
   let why = jstr(o, "error", "")
   log("update: \{head}: \{why}")
   update.set(
@@ -293,7 +293,7 @@ fn latest_read(body : Option[Bytes]) -> Unit {
     None => ""
   }
   let o = match json_of(text) {
-    Some(json::Json::Object(o)) => o
+    Some(json::JsonValue::JObj(o)) => o
     _ => {
       update.set(Update::Failed("检查更新失败"))
       return

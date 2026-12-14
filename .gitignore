@@ -2,7 +2,6 @@
 *.pdb
 *.res
 build.raw
-pion.lock
 deps/
 out/
 .wrangler/

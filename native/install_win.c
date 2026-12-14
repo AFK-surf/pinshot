@@ -19,7 +19,8 @@
 #pragma comment(lib, "user32.lib")
 
 int ps_packaged(void);
-int32_t ps_ui_chinese(void);
+// (the installer's own messages, before the app runs: the user's UI language)
+static int ps_ui_chinese(void) { return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE; }
 
 #define INST_PATH_CAP 1024
 

@@ -96,7 +96,6 @@ fn chars_to_string(cs : Array[Char], lo : Int, hi : Int) -> String {
 
 extern "C" fn ps_start(again : Int) -> Int = "ps_start"
 extern "C" fn ps_shutter() -> Unit = "ps_shutter"
-extern "C" fn ps_ui_chinese() -> Int = "ps_ui_chinese"
 extern "C" fn ps_shadow(wid : Int) -> Unit = "ps_shadow"
 extern "C" fn ps_move_window(wid : Int) -> Unit = "ps_move_window"
 extern "C" fn ps_toast_place(wid : Int, w : Int, h : Int) -> Unit = "ps_toast_place"
@@ -138,7 +137,6 @@ extern "C" fn c_ps_window_rect(wid : Int) -> Ptr = "ps_window_rect"
 extern "C" fn c_ps_window_label(x : Int, y : Int) -> Ptr = "ps_window_label"
 extern "C" fn ps_shift_down() -> Int = "ps_shift_down"
 extern "C" fn ps_alt_down() -> Int = "ps_alt_down"
-extern "C" fn ps_reduce_motion() -> Int = "ps_reduce_motion"
 extern "C" fn c_ps_pointer() -> Ptr = "ps_pointer"
 extern "C" fn ps_gpu_flush() -> Unit = "ps_gpu_flush"
 extern "C" fn c_ps_memory() -> Ptr = "ps_memory"
@@ -190,14 +188,13 @@ extern "C" fn c_ps_picture_jpeg(p : Ptr, pl : Int64, quality : Int) -> Ptr = "ps
 extern "C" fn c_ps_picture_oriented(p : Ptr, pl : Int64, turns : Int, flipped : Int, shown : Int) -> Ptr = "ps_picture_oriented"
 extern "C" fn c_ps_save_dialog(wid : Int, dir : Ptr, dl : Int64, name : Ptr, nl : Int64) -> Ptr = "ps_save_dialog"
 extern "C" fn c_ps_pick_folder(wid : Int, dir : Ptr, dl : Int64) -> Ptr = "ps_pick_folder"
-extern "C" fn c_ps_reveal(p : Ptr, pl : Int64) -> Unit = "ps_reveal"
+extern "C" fn c_ps_open_folder(p : Ptr, pl : Int64) -> Unit = "ps_open_folder"
 extern "C" fn ps_rect_shown(x : Int, y : Int, w : Int, h : Int) -> Int = "ps_rect_shown"
 extern "C" fn c_ps_popup_menu(wid : Int, s : Ptr, sl : Int64) -> Ptr = "ps_popup_menu"
 extern "C" fn c_ps_ocr(id : Int, png : Ptr, pl : Int64) -> Int = "ps_ocr"
 extern "C" fn c_ps_ocr_now(png : Ptr, pl : Int64) -> Ptr = "ps_ocr_now"
 extern "C" fn c_ps_rec_export(dest : Ptr, dl : Int64, fmt : Int, quality : Int, max_side : Int, gif_fps : Int, start_ms : Int, end_ms : Int) -> Int = "ps_rec_export"
 extern "C" fn c_ps_rec_reuse(src : Ptr, sl : Int64, dst : Ptr, dl : Int64) -> Int = "ps_rec_reuse"
-extern "C" fn c_ps_rec_copy_file(p : Ptr, pl : Int64) -> Int = "ps_rec_copy_file"
 extern "C" fn c_ps_update_path(name : Ptr, nl : Int64) -> Ptr = "ps_update_path"
 extern "C" fn c_ps_fetch(u : Ptr, ul : Int64, p : Ptr, pl : Int64, s : Ptr, sl : Int64, a : Ptr, al : Int64) -> Int = "ps_fetch"
 extern "C" fn c_ps_release_signed(v : Ptr, vl : Int64, ss : Ptr, ssl : Int64, es : Ptr, esl : Int64, sg : Ptr, sgl : Int64) -> Int = "ps_release_signed"
@@ -205,7 +202,6 @@ extern "C" fn c_ps_install_cli(v : Ptr, vl : Int64) -> Int = "ps_install_cli"
 extern "C" fn c_ps_install_sync_meta(v : Ptr, vl : Int64) -> Unit = "ps_install_sync_meta"
 extern "C" fn c_ps_swap_exe(p : Ptr, pl : Int64, s : Ptr, sl : Int64) -> Int = "ps_swap_exe"
 extern "C" fn c_ps_tr_render(id : Int, p : Ptr, pl : Int64, s : Ptr, sl : Int64, zh : Int) -> Int = "ps_tr_render"
-extern "C" fn c_ps_http(id : Int, v : Ptr, vl : Int64, u : Ptr, ul : Int64, h : Ptr, hl : Int64, b : Ptr, bl : Int64, timeout_ms : Int) -> Int = "ps_http"
 
 fn is_mac() -> Bool { hostapi::platform() == 0 }
 fn is_win() -> Bool { hostapi::platform() == 3 }
@@ -306,8 +302,96 @@ fn ps_delete_file(p : String) -> Unit {
     None => ()
   }
 }
+/// The file at `path` shown chosen in its folder (Finder, Explorer); anything else (a folder, or nothing there yet)
+/// opened as a folder, made first when it is not there. A file is never handed to `ps_open_folder` (on Windows it
+/// would be opened with its app): when it cannot be shown, its folder is opened.
 fn ps_reveal(path : String) -> Unit {
-  c_ps_reveal(str_data_ptr(path), path.length().to_int64())
+  if path == "" {
+    return
+  }
+  let file = match app_world.v {
+    Some(w) => fs_exists(w, path) && !fs_is_dir(w, path)
+    None => false
+  }
+  let folder = if !file {
+    path
+  } else if hostapi::reveal_file(path) {
+    ""
+  } else {
+    parent_dir(path)
+  }
+  if folder != "" {
+    c_ps_open_folder(str_data_ptr(folder), folder.length().to_int64())
+  }
+}
+
+/// Whether the app speaks Chinese when it follows the system: the person's first preferred language is Chinese.
+fn ps_ui_chinese() -> Bool {
+  let l = str_to_ascii_lower(hostapi::system_locale())
+  l == "zh" || l.starts_with("zh-")
+}
+
+/// Whether to move less: the system asks for it (macOS Reduce Motion, Windows' animations off) or
+/// PINSHOT_REDUCE_MOTION is set (not "0").
+fn ps_reduce_motion() -> Bool {
+  let e = ui::env("PINSHOT_REDUCE_MOTION")
+  (e != "" && !e.starts_with("0")) || hostapi::reduce_motion()
+}
+
+/// A run of the tests (PINSHOT_TEST set, not "0"): nothing of the person's is touched.
+fn ps_test_run() -> Bool {
+  let t = ui::env("PINSHOT_TEST")
+  t != "" && t != "0"
+}
+
+struct CopySeq {
+  mut n : Int
+}
+
+let rec_copy_seq : CopySeq = CopySeq::{ n: 0 }
+
+/// Copies of `ps_rec_copy_file_then` still on their way are let go: their `done` is not told (the recording they were
+/// of is closed).
+fn rec_copy_forget() -> Unit {
+  rec_copy_seq.n += 1
+}
+
+/// The answer to copy `seq` passed on to its `done`, unless a newer copy or `rec_copy_forget` came after it.
+fn rec_copy_told(seq : Int, ok : Bool, done : (Int) -> Unit) -> Unit {
+  if seq == rec_copy_seq.n {
+    done(if ok { 1 } else { -1 })
+  }
+}
+
+/// The file at `path` put on the clipboard (by reference, to paste as a file). `0` at once, nothing done, when it is
+/// not a file with something in it; else `1`, and `done` is told `1` once the file is on the clipboard or `-1` when
+/// the system did not take it. Only the newest copy is answered (an older one still being put there is let go), and a
+/// clipboard changed by another app meanwhile is left as it is (`-1`). PINSHOT_TEST_COPY names a file its path is
+/// written to instead; a test run (`ps_test_run`) touches nothing and answers `1`.
+fn ps_rec_copy_file_then(path : String, done : (Int) -> Unit) -> Int {
+  guard app_world.v is Some(w) else { return 0 }
+  if path == "" || !fs_exists(w, path) || fs_is_dir(w, path) || fs_size(w, path) <= 0L {
+    return 0
+  }
+  let test_to = ui::env("PINSHOT_TEST_COPY")
+  if test_to != "" {
+    let _ = ps_write_file(test_to, path.to_bytes())
+    done(1)
+    return 1
+  }
+  if ps_test_run() {
+    done(1)
+    return 1
+  }
+  rec_copy_seq.n += 1
+  let seq = rec_copy_seq.n
+  let h = hostapi::host()
+  h.clipboard_set_files_then(
+    [path],
+    fn(ok : Bool) { rec_copy_told(seq, ok, done) },
+    expected_gen=h.clipboard_gen(),
+  )
+  1
 }
 fn ps_popup_menu(wid : Int, lines : String) -> String {
   take_ps_buf(c_ps_popup_menu(wid, str_data_ptr(lines), lines.length().to_int64())).to_string()
@@ -323,9 +407,6 @@ fn ps_rec_export(dest_path : String, fmt : Int, quality : Int, max_side : Int, g
 }
 fn ps_rec_reuse(src_path : String, dst_path : String) -> Int {
   c_ps_rec_reuse(str_data_ptr(src_path), src_path.length().to_int64(), str_data_ptr(dst_path), dst_path.length().to_int64())
-}
-fn ps_rec_copy_file(path : String) -> Int {
-  c_ps_rec_copy_file(str_data_ptr(path), path.length().to_int64())
 }
 fn ps_update_path(name : String) -> String {
   take_ps_buf(c_ps_update_path(str_data_ptr(name), name.length().to_int64())).to_string()
@@ -363,17 +444,6 @@ fn ps_open_url(s : String) -> Unit {
 fn ps_tr_render(id : Int, pic : Bytes, spec : String, zh : Int) -> Int {
   c_ps_tr_render(id, bytes_data_ptr(pic), pic.length().to_int64(), str_data_ptr(spec), spec.length().to_int64(), zh)
 }
-fn ps_http(id : Int, verb : String, url : String, headers : String, body : String, timeout_ms : Int) -> Int {
-  c_ps_http(
-    id,
-    str_data_ptr(verb), verb.length().to_int64(),
-    str_data_ptr(url), url.length().to_int64(),
-    str_data_ptr(headers), headers.length().to_int64(),
-    str_data_ptr(body), body.length().to_int64(),
-    timeout_ms,
-  )
-}
-
 fn close_window(wid : Int) -> Unit {
   ps_let_close(wid)
   ui::window_close_here(wid)
@@ -493,63 +563,64 @@ fn numbers_of(s : String) -> Array[Double] {
   out
 }
 
-fn json_of(s : String) -> Option[json::Json] {
+fn json_of(s : String) -> Option[json::JsonValue] {
   match json::parse(s) {
     Ok(v) => Some(v)
     Err(_) => None
   }
 }
 
-fn jnum(o : json::JsonObject, k : String, fallback : Double) -> Double {
-  match o.get(k) {
-    Some(json::Json::Float(v)) => v
-    Some(json::Json::Int(n)) => n.to_double()
+fn jget(o : Array[json::JsonField], k : String) -> Option[json::JsonValue] {
+  json::obj_get(json::JsonValue::JObj(o), k)
+}
+
+fn jnum(o : Array[json::JsonField], k : String, fallback : Double) -> Double {
+  match jget(o, k) {
+    Some(json::JsonValue::JFloat(v)) => v
+    Some(json::JsonValue::JInt(n)) => n.to_double()
     _ => fallback
   }
 }
 
-fn jstr(o : json::JsonObject, k : String, fallback : String) -> String {
-  match o.get(k) {
-    Some(json::Json::Str(s)) => s
+fn jstr(o : Array[json::JsonField], k : String, fallback : String) -> String {
+  match jget(o, k) {
+    Some(json::JsonValue::JStr(s)) => s
     _ => fallback
   }
 }
 
-fn jbool(o : json::JsonObject, k : String, fallback : Bool) -> Bool {
-  match o.get(k) {
-    Some(json::Json::Bool(b)) => b
+fn jbool(o : Array[json::JsonField], k : String, fallback : Bool) -> Bool {
+  match jget(o, k) {
+    Some(json::JsonValue::JBool(b)) => b
     _ => fallback
   }
 }
 
-fn json_num(v : Double) -> json::Json {
-  json::Json::Float(v)
+fn json_num(v : Double) -> json::JsonValue {
+  json::JsonValue::JFloat(v)
 }
 
-fn json_bool(b : Bool) -> json::Json {
-  json::Json::Bool(b)
+fn json_bool(b : Bool) -> json::JsonValue {
+  json::JsonValue::JBool(b)
 }
 
-fn json_str(s : String) -> json::Json {
-  json::Json::Str(s)
+fn json_str(s : String) -> json::JsonValue {
+  json::JsonValue::JStr(s)
 }
 
-fn json_obj_map(m : Map[String, json::Json]) -> json::Json {
-  let pairs : Array[(String, json::Json)] = []
+fn json_obj_map(m : Map[String, json::JsonValue]) -> json::JsonValue {
+  let fields : Array[json::JsonField] = []
   for k in m.keys() {
     match m.get(k) {
-      Some(v) => pairs.push((k, v))
+      Some(v) => fields.push(json::field(k, v))
       None => ()
     }
   }
-  json::Json::obj(pairs)
+  json::JsonValue::JObj(fields)
 }
 
-fn json_stringify(j : json::Json) -> String {
-  match json::stringify(j) {
-    Ok(s) => s
-    Err(_) => ""
-  }
+fn json_stringify(j : json::JsonValue) -> String {
+  json::stringify(j)
 }
 
 fn println(s : String) -> Unit {

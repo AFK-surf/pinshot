@@ -559,7 +559,7 @@ fn pin_copy_ocr_all(p : Pin) -> Bool {
   }
 }
 
-fn ocr_told(o : json::JsonObject, words : Option[Bytes]) -> Unit {
+fn ocr_told(o : Array[json::JsonField], words : Option[Bytes]) -> Unit {
   let id = jnum(o, "id", -1.0).to_int()
   let str = fn(k : String) { jstr(o, k, "") }
   let raw = match words {

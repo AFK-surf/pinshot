@@ -1,7 +1,8 @@
 name: CI policy
 # AFK-surf's org CI policy (AFK-surf/pion scripts/check-ci-policy.sh, pinned) on every pull request and master push:
 # 3-minute job timeouts (macos.yml:package may wait up to 15 on Apple's notarytool, for a tag or a run by hand alone),
-# per-ref concurrency, the 60s timing steps, and no heavy cache saved from a pull request.
+# per-ref concurrency, the 60s timing steps, no heavy cache saved from a pull request, no pion.toml dependency outside
+# the repository, and no native code doing what Pion's std/* or pion-native already does.
 on:
   pull_request:
   push:
@@ -13,10 +14,14 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 jobs:
   ci-policy:
-    uses: AFK-surf/pion/.github/workflows/reusable-ci-policy.yml@9074c1b98d5a0709a0bccccf143e131339c7abd4
+    uses: AFK-surf/pion/.github/workflows/reusable-ci-policy.yml@10885a6af82d5d7419b6044b594b8f5b89429fbd
     with:
-      policy-ref: 9074c1b98d5a0709a0bccccf143e131339c7abd4
+      policy-ref: 10885a6af82d5d7419b6044b594b8f5b89429fbd
       default-branch: master
       max-timeout: 3
       forbid-pr-cache-save: true
       allow-notarize-timeouts: macos.yml:package
+      # (R3: no pion.toml dependency outside the repository; R2: no native call std/* or pion-native already covers)
+      check-path-deps: true
+      check-native-glue: true
+      native-allowlist: .github/native-glue-allowlist.txt

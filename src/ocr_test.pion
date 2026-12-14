@@ -457,9 +457,9 @@ test "ocr: the text bar's buttons take presses" {
   t.dispose()
 }
 
-fn jobj(s : String) -> json::JsonObject {
+fn jobj(s : String) -> Array[json::JsonField] {
   match json_of(s) {
-    Some(json::Json::Object(o)) => o
+    Some(json::JsonValue::JObj(o)) => o
     _ => panic("bad json \{s}")
   }
 }

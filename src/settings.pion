@@ -242,9 +242,9 @@ fn init_key_choices() -> Unit {
 }
 
 /// The settings `read` from settings.json says, `d` where it says nothing usable.
-fn settings_of(read : Option[json::Json], d : Settings) -> Settings {
+fn settings_of(read : Option[json::JsonValue], d : Settings) -> Settings {
   match read {
-    Some(json::Json::Object(o)) => {
+    Some(json::JsonValue::JObj(o)) => {
       let num = fn(name : String, dflt : Int) { jnum(o, name, dflt.to_double()).to_int() }
       let flag = fn(name : String, dflt : Bool) { jbool(o, name, dflt) }
       let text = fn(name : String, dflt : String) {
@@ -252,8 +252,8 @@ fn settings_of(read : Option[json::Json], d : Settings) -> Settings {
         if v != "" { v } else { dflt }
       }
       let hotkey = fn(name : String, older : String, choices : Array[(String, Int, Int)]) -> Hotkey {
-        match o.get(name) {
-          Some(json::Json::Object(k)) => {
+        match jget(o, name) {
+          Some(json::JsonValue::JObj(k)) => {
             let m = jnum(k, "mods", -1.0)
             let v = jnum(k, "vk", -1.0)
             if m >= 0.0 && v >= 0.0 {
@@ -309,9 +309,9 @@ fn settings_of(read : Option[json::Json], d : Settings) -> Settings {
   }
 }
 
-fn rec_settings_from(read : Option[json::Json]) -> Unit {
+fn rec_settings_from(read : Option[json::JsonValue]) -> Unit {
   match read {
-    Some(json::Json::Object(o)) => {
+    Some(json::JsonValue::JObj(o)) => {
       let rnum = fn(name : String, dflt : Int) { jnum(o, name, dflt.to_double()).to_int() }
       let rflag = fn(name : String, dflt : Bool) { jbool(o, name, dflt) }
       let rf = rnum("rec_fps", 60)
@@ -345,9 +345,9 @@ fn load_settings() -> Unit {
 }
 
 fn settings_text(s : Settings) -> String {
-  let o : Map[String, json::Json] = Map::new()
+  let o : Map[String, json::JsonValue] = Map::new()
   let hotkey = fn(h : Hotkey) {
-    let k : Map[String, json::Json] = Map::new()
+    let k : Map[String, json::JsonValue] = Map::new()
     k["mods"] = json_num(h.mods.to_double())
     k["vk"] = json_num(h.vk.to_double())
     json_obj_map(k)

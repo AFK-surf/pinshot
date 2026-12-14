@@ -11,6 +11,7 @@ on:
       - 'native/**'
       - 'assets/**'
       - 'pion.toml'
+      - 'pion.lock'
       - 'scripts/build.ps1'
       - 'scripts/check-no-moonbit-bridge.sh'
       - 'scripts/check-ui-contracts.py'
@@ -26,6 +27,7 @@ on:
       - 'native/**'
       - 'assets/**'
       - 'pion.toml'
+      - 'pion.lock'
       - 'scripts/build.ps1'
       - 'scripts/check-no-moonbit-bridge.sh'
       - 'scripts/check-ui-contracts.py'
@@ -34,6 +36,14 @@ on:
       - '.github/workflows/windows.yml'
 permissions:
   contents: read
+# (the compiler, macos.yml's; Invar comes in as pion.toml's git dependencies, pinned in pion.lock, and std/* with the
+# compiler)
+env:
+  PION_SHA: 10885a6af82d5d7419b6044b594b8f5b89429fbd
+  # (the prebuilt toolchain AFK-surf/pion's main CI published for PION_SHA, by the digest checked when it was pinned:
+  # `python3 .github/actions/setup-pion/setup-pion-ci.py status --rev <PION_SHA>` in AFK-surf/pion; bumped with it)
+  PION_TOOLCHAIN_SHA256: |
+    windows-x86_64 5abcedf48c0965914bdc93dfe695e8f2510de98afd414538a841adb1c1511b19
 # (one run per ref: a newer push to a pull request cancels the older run; master and tags always finish, so master keeps
 # saving warm caches and a release is never cut off. The group is named after this file, not github.workflow, which is
 # the caller's name when release.yml calls it, so the Windows and macOS builds of one tag never share a group.)
@@ -66,39 +76,38 @@ jobs:
           python pinshot/scripts/check-ui-contracts.py
           python pinshot/scripts/check-release.py
 
-      # (the three pins are macos.yml's: one compiler and one Invar for both platforms)
-      - name: Checkout invar
-        uses: actions/checkout@v4
+      # (the compiler AFK-surf/pion's CI built and published for PION_SHA, a few seconds; fail-open: on a miss it is
+      # bootstrapped from source below, or taken from this workflow's own cache of it. `version`: the hello self-test
+      # would need a C toolchain the job sets up only later)
+      - name: Fetch the prebuilt Pion toolchain
+        id: pion
+        timeout-minutes: 2
+        uses: AFK-surf/pion/.github/actions/setup-pion@10885a6af82d5d7419b6044b594b8f5b89429fbd
         with:
-          repository: AFK-surf/invar
-          ref: 9319949cb878b36bc244d0f8ddd24e6cf6d9bb7d
-          path: invar
-          persist-credentials: false
-
-      - name: Checkout pion-packages
-        uses: actions/checkout@v4
-        with:
-          repository: AFK-surf/pion-packages
-          ref: 5f1d4bd279bb2135acd2601ddbe0350d62f8234a
-          path: pion-packages
-          persist-credentials: false
+          mode: fetch
+          pion-rev: ${{ env.PION_SHA }}
+          toolchain-sha256: ${{ env.PION_TOOLCHAIN_SHA256 }}
+          self-test: version
+          add-to-path: false
 
       - name: Checkout pion
+        if: steps.pion.outputs.toolchain-hit != 'true'
         uses: actions/checkout@v4
         with:
           repository: AFK-surf/pion
-          ref: a20749c6b64ad76055f22342d538af343caa7961
+          ref: ${{ env.PION_SHA }}
           path: pion
           persist-credentials: false
 
       - name: Cache pion toolchain
         id: pion-cache
+        if: steps.pion.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: |
             pion/out/pionc_release.exe
             pion/out/qbe.exe
-          key: pion-windows-x86_64-a20749c6b64ad76055f22342d538af343caa7961
+          key: pion-windows-x86_64-${{ env.PION_SHA }}
 
       # (pionc's content-addressed cache: what an unchanged package compiled to is taken from it, not compiled again)
       # (restored on every run, pull requests included, from this ref's own cache or master's; saved below on master
@@ -108,16 +117,16 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}\pion-cas
-          key: pion-cas-windows-a20749c6b64ad76055f22342d538af343caa7961-9319949c-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
+          key: pion-cas-windows-${{ env.PION_SHA }}-${{ hashFiles('pinshot/pion.lock') }}-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
           restore-keys: |
-            pion-cas-windows-a20749c6b64ad76055f22342d538af343caa7961-9319949c-
-            pion-cas-windows-a20749c6b64ad76055f22342d538af343caa7961-
+            pion-cas-windows-${{ env.PION_SHA }}-${{ hashFiles('pinshot/pion.lock') }}-
+            pion-cas-windows-${{ env.PION_SHA }}-
 
       # (only when the toolchain is not cached: gcc for qbe, the runtime and the seed; Python is left out, see below)
       # (cache: false: no pull request saves an msys2-pkgs-* cache that would evict master's; the toolchain cache above
       # already skips this step on every warm run)
       - name: Set up MSYS2 (pionc's bootstrap)
-        if: steps.pion-cache.outputs.cache-hit != 'true'
+        if: steps.pion.outputs.toolchain-hit != 'true' && steps.pion-cache.outputs.cache-hit != 'true'
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -131,7 +140,7 @@ jobs:
       # (build-release.sh and build-qbe.sh call python3 only to read the clock in milliseconds for their timings: GNU
       # date does that, and saves installing Python and its dependencies into MSYS2)
       - name: Bootstrap pionc
-        if: steps.pion-cache.outputs.cache-hit != 'true'
+        if: steps.pion.outputs.toolchain-hit != 'true' && steps.pion-cache.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: |
           printf '#!/bin/sh\nexec date +%%s%%3N\n' > /usr/bin/python3
@@ -141,31 +150,38 @@ jobs:
       # (kept as soon as it is built, not when the job ends: a cold run spends most of the 3 minutes bootstrapping, and a
       # job cut off by the timeout saves nothing at its end, so every run after it would bootstrap again)
       - name: Save pion toolchain
-        if: steps.pion-cache.outputs.cache-hit != 'true'
+        if: steps.pion.outputs.toolchain-hit != 'true' && steps.pion-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
             pion/out/pionc_release.exe
             pion/out/qbe.exe
-          key: pion-windows-x86_64-a20749c6b64ad76055f22342d538af343caa7961
+          key: pion-windows-x86_64-${{ env.PION_SHA }}
+
+      - name: Use the toolchain
+        timeout-minutes: 1
+        shell: bash
+        env:
+          FETCHED: ${{ steps.pion.outputs.toolchain-dir }}
+        run: |
+          if [ "${{ steps.pion.outputs.toolchain-hit }}" = true ]; then
+            { echo "PIONC=$FETCHED\bin\pionc.exe"; echo "PION_QBE=$FETCHED\bin\qbe.exe"; } >> "$GITHUB_ENV"
+            echo "pionc: prebuilt ($FETCHED)"
+          else
+            { echo "PIONC=$GITHUB_WORKSPACE\pion\out\pionc_release.exe"; echo "PION_QBE=$GITHUB_WORKSPACE\pion\out\qbe.exe"; } >> "$GITHUB_ENV"
+            echo "pionc: bootstrapped (${{ steps.pion.outputs.miss-reason }})"
+          fi
 
       - name: Check no MoonBit bridge
         timeout-minutes: 1
         shell: bash
         run: bash pinshot/scripts/check-no-moonbit-bridge.sh
 
-      # (WebView2's header and static loader, which Invar's Windows host is built with)
-      - name: Fetch the WebView2 SDK
-        shell: bash
-        run: sh invar/packages/host/tools/fetch-webview2.sh
-
-      # (the runtime, runtime/pion_rt.c, is compiled for MSVC's ABI by pionc itself from the pion checkout beside it;
-      # -Test then runs src/*_test.pion)
+      # (the runtime, runtime/pion_rt.c, is compiled for MSVC's ABI by pionc itself from the sources beside it;
+      # Invar's packages fetched as pion.lock pins them, WebView2's SDK put beside its host package; -Test then runs
+      # src/*_test.pion)
       - name: Build pinshot.exe
         shell: pwsh
-        env:
-          PIONC: ${{ github.workspace }}\pion\out\pionc_release.exe
-          PION_QBE: ${{ github.workspace }}\pion\out\qbe.exe
         run: |
           .\pinshot\scripts\build.ps1 -Test
           Select-String -Path pinshot\out\build-Release.log -Pattern '^test result:'
@@ -178,7 +194,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}\pion-cas
-          key: pion-cas-windows-a20749c6b64ad76055f22342d538af343caa7961-9319949c-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
+          key: pion-cas-windows-${{ env.PION_SHA }}-${{ hashFiles('pinshot/pion.lock') }}-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
 
       - uses: actions/upload-artifact@v4
         with:

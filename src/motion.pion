@@ -4,7 +4,7 @@ import "ui"
 import "view"
 
 fn reduce_motion() -> Bool {
-  ps_reduce_motion() != 0
+  ps_reduce_motion()
 }
 
 fn motion_tween(ms : Double, ease~ : ui::Ease = ui::Ease::Out) -> motion::Spec {

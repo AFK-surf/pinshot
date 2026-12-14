@@ -117,13 +117,17 @@ pub fn main(world : World) -> Int {
   let _ = ui::on_before_frame(fn() {
     overlay_first_frame()
   })
-  ui::run("PinShot", overlay_window, theme=app_theme)
+  scope(world, fn(s : Scope) -> Unit {
+    http_start(world, s)
+    ui::run("PinShot", overlay_window, theme=app_theme)
+    http_stop(world)
+  })
   0
 }
 
 fn told(json : String, bytes : Option[Bytes]) -> Unit {
   let o = match json_of(json) {
-    Some(json::Json::Object(o)) => o
+    Some(json::JsonValue::JObj(o)) => o
     _ => return
   }
   let what = jstr(o, "do", "")
@@ -156,7 +160,6 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
     "capture-translate" => capture_to_translate()
     "capture-record" => capture_to_record()
     "ocr" => ocr_told(o, bytes)
-    "http" => http_told(o, bytes)
     "tr-words" => tr_words_told(o, bytes)
     "tr-pic" => tr_pic_told(o, bytes)
     "long" => {

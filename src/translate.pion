@@ -371,7 +371,7 @@ fn tr_short(s : String, most : Int) -> String {
 
 fn llm_request(base : String, model : String, key : String, text : String, target : String, source~ : String = "") -> TrRequest {
   let thinking = if base.contains("deepseek.com") { "\"thinking\":{\"type\":\"disabled\"}," } else { "" }
-  let q = fn(s : String) { json_stringify(json::Json::Str(s)) }
+  let q = fn(s : String) { json_stringify(json::JsonValue::JStr(s)) }
   let lines = text.split("\n")
   let numbered = StringBuilder::new()
   for i, l in lines {
@@ -397,7 +397,7 @@ fn llm_request(base : String, model : String, key : String, text : String, targe
 }
 
 fn responses_request(base : String, model : String, key : String, text : String, target : String, source~ : String = "") -> TrRequest {
-  let q = fn(s : String) { json_stringify(json::Json::Str(s)) }
+  let q = fn(s : String) { json_stringify(json::JsonValue::JStr(s)) }
   let lines = text.split("\n")
   let numbered = StringBuilder::new()
   for i, l in lines {
@@ -459,17 +459,17 @@ fn tr_request_for(s : Settings, text : String, target : String, source~ : String
 }
 
 fn parse_google(body : String) -> TrAnswer {
-  guard json_of(body) is Some(json::Json::Array(a)) && a.length() > 0 else {
+  guard json_of(body) is Some(json::JsonValue::JArr(a)) && a.length() > 0 else {
     return TrFailed(tr("Google 翻译返回的内容看不懂。"))
   }
   let sb = StringBuilder::new()
   match a[0] {
-    json::Json::Array(segs) => {
+    json::JsonValue::JArr(segs) => {
       for seg in segs {
         match seg {
-          json::Json::Array(s) if s.length() > 0 =>
+          json::JsonValue::JArr(s) if s.length() > 0 =>
             match s[0] {
-              json::Json::Str(t) => sb.write_string(t)
+              json::JsonValue::JStr(t) => sb.write_string(t)
               _ => ()
             }
           _ => ()
@@ -488,21 +488,21 @@ fn parse_google(body : String) -> TrAnswer {
 
 fn parse_llm(p : String, body : String) -> TrAnswer {
   let none = TrFailed(trn("{} 没有给出译文。", tr_provider_name(p)))
-  guard json_of(body) is Some(json::Json::Object(o)) else {
+  guard json_of(body) is Some(json::JsonValue::JObj(o)) else {
     return TrFailed(trn("{} 返回的内容看不懂。", tr_provider_name(p)))
   }
   // (the Responses API's answer: its output's message, its text parts)
-  match o.get("output") {
-    Some(json::Json::Array(items)) => {
+  match jget(o, "output") {
+    Some(json::JsonValue::JArr(items)) => {
       let sb = StringBuilder::new()
       for it in items {
         match it {
-          json::Json::Object(m) if jstr(m, "type", "") == "message" =>
-            match m.get("content") {
-              Some(json::Json::Array(parts)) => {
+          json::JsonValue::JObj(m) if jstr(m, "type", "") == "message" =>
+            match jget(m, "content") {
+              Some(json::JsonValue::JArr(parts)) => {
                 for part in parts {
                   match part {
-                    json::Json::Object(c) if jstr(c, "type", "") == "output_text" => sb.write_string(jstr(c, "text", ""))
+                    json::JsonValue::JObj(c) if jstr(c, "type", "") == "output_text" => sb.write_string(jstr(c, "text", ""))
                     _ => ()
                   }
                 }
@@ -517,12 +517,12 @@ fn parse_llm(p : String, body : String) -> TrAnswer {
     }
     _ => ()
   }
-  match o.get("choices") {
-    Some(json::Json::Array(cs)) if cs.length() > 0 =>
+  match jget(o, "choices") {
+    Some(json::JsonValue::JArr(cs)) if cs.length() > 0 =>
       match cs[0] {
-        json::Json::Object(c) =>
-          match c.get("message") {
-            Some(json::Json::Object(m)) => {
+        json::JsonValue::JObj(c) =>
+          match jget(c, "message") {
+            Some(json::JsonValue::JObj(m)) => {
               let t = jstr(m, "content", "").trim()
               if t == "" { none } else { TrDone(t) }
             }
@@ -668,16 +668,9 @@ fn tr_http(text : String, target : String, done : (TrAnswer) -> Unit, source~ : 
   }
 }
 
-fn http_told(o : json::JsonObject, body : Option[Bytes]) -> Unit {
-  let id = jnum(o, "id", -1.0).to_int()
+fn http_told(id : Int, status : Int, err : String, text : String) -> Unit {
   guard tr_waiting.get(id) is Some((p, done)) else { return }
   tr_waiting.remove(id)
-  let status = jnum(o, "status", 0.0).to_int()
-  let err = jstr(o, "err", "")
-  let text = match body {
-    Some(b) => b.to_string()
-    None => ""
-  }
   log("translate \{id}: status \{status} '\{err}', \{text.length()} bytes")
   done(tr_read_answer(p, status, err, text))
 }
@@ -1021,7 +1014,7 @@ fn tr_parse_words(raw : String, has_angle~ : Bool = false) -> Array[OcrWord] {
 
 let tr_words_got : Map[Int, Array[OcrWord]] = Map::new()
 
-fn tr_words_told(o : json::JsonObject, bytes : Option[Bytes]) -> Unit {
+fn tr_words_told(o : Array[json::JsonField], bytes : Option[Bytes]) -> Unit {
   let req = jnum(o, "id", -1.0).to_int()
   if tr_drawing.get(req).is_none() {
     return
@@ -1213,7 +1206,7 @@ fn pin_tr_failed(p : Pin, why : String) -> Unit {
   signals::end_batch()
 }
 
-fn tr_pic_told(o : json::JsonObject, bytes : Option[Bytes]) -> Unit {
+fn tr_pic_told(o : Array[json::JsonField], bytes : Option[Bytes]) -> Unit {
   let req = jnum(o, "id", -1.0).to_int()
   guard tr_drawing.get(req) is Some((p, blocks)) else { return }
   tr_drawing.remove(req)

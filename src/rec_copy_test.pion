@@ -1,0 +1,43 @@
+struct Count {
+  mut n : Int
+}
+
+test "rec copy: a late answer does nothing once the copy was let go, edited again or another file is shown" {
+  let told = Count::{ n: 0 }
+  let count = fn(_ : Int) { told.n += 1 }
+  // (a copy on its way, then let go: a combination changed, a new export, the recording closed)
+  rec_copy_seq.n += 1
+  let seq = rec_copy_seq.n
+  rec_copy_forget()
+  rec_copy_told(seq, true, count)
+  assert_true(told.n == 0)
+  rec_copy_seq.n += 1
+  rec_copy_told(rec_copy_seq.n, true, count)
+  assert_true(told.n == 1)
+  // (the newest copy's answer comes through, then only while the file it copied is still the one shown saved)
+  let closed = Count::{ n: 0 }
+  let close = fn() { closed.n += 1 }
+  rec.phase.set(RecPhase::Saved)
+  output.path.set("C:/x/a.mp4")
+  rec_copy_answered("C:/x/a.mp4", 1, close)
+  assert_true(closed.n == 1)
+  rec_copy_answered("C:/x/a.mp4", -1, close)
+  assert_true(closed.n == 1)
+  rec.phase.set(RecPhase::Editing)
+  rec_copy_answered("C:/x/a.mp4", 1, close)
+  assert_true(closed.n == 1)
+  rec.phase.set(RecPhase::Exporting)
+  rec_copy_answered("C:/x/a.mp4", 1, close)
+  assert_true(closed.n == 1)
+  rec.phase.set(RecPhase::Saved)
+  output.path.set("C:/x/a.gif")
+  rec_copy_answered("C:/x/a.mp4", 1, close)
+  assert_true(closed.n == 1)
+  // (another combination chosen while not exporting lets the copy on its way go)
+  let before = rec_copy_seq.n
+  rec_sync_combo_state()
+  assert_true(rec_copy_seq.n > before)
+  rec_clear_exports()
+  rec.phase.set(RecPhase::Ready)
+  output.path.set("")
+}

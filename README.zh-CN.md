@@ -98,7 +98,7 @@
 
 ### Windows
 
-需要 Visual Studio 2022（C++ 桌面开发组件）、`clang`/`clang++`（LLVM 或 llvm-mingw）、[Pion](https://github.com/AFK-surf/pion)（`pionc` + `qbe`），以及同级目录下的 [Invar](https://github.com/AFK-surf/invar)（`../invar`）与 [pion-packages](https://github.com/AFK-surf/pion-packages)（`../pion-packages`）。
+需要 Visual Studio 2022（C++ 桌面开发组件）、`clang`/`clang++`（LLVM 或 llvm-mingw）、[Pion](https://github.com/AFK-surf/pion)（`pionc` + `qbe`），首次构建需联网：[Invar](https://github.com/AFK-surf/invar) 作为 `pion.toml` 的 git 依赖按 `pion.lock` 锁定拉取（`pionc fetch --locked`），JSON 与 HTTP 来自 Pion 标准库。
 
 ```powershell
 scripts/build.ps1                # 生成 out/Release/pinshot.exe（单文件自带安装与卸载）

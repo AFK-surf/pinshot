@@ -203,7 +203,6 @@ uint8_t *ps_args(void) {
   return ps_string([[args subarrayWithRange:NSMakeRange(1, args.count - 1)] componentsJoinedByString:@"\n"]);
 }
 void ps_quit(void) { [NSApp terminate:nil]; }
-int ps_ui_chinese(void) { return [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"]; }
 
 typedef struct {
   int vk;
@@ -698,11 +697,6 @@ uint8_t *ps_window_rect(int wid) {
 }
 int ps_shift_down(void) { return (NSEvent.modifierFlags & NSEventModifierFlagShift) != 0; }
 int ps_alt_down(void) { return (NSEvent.modifierFlags & NSEventModifierFlagOption) != 0; }
-int ps_reduce_motion(void) {
-  const char *env = getenv("PINSHOT_REDUCE_MOTION");
-  if (env && env[0] && env[0] != '0') return 1;
-  return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0;
-}
 uint8_t *ps_pointer(void) {
   NSPoint p = NSEvent.mouseLocation;
   NSRect r = ps_screen_pixels(ps_capture_screen() ?: ps_mouse_screen(), NSMakeRect(p.x, p.y, 0, 0));
@@ -753,20 +747,11 @@ uint8_t *ps_pick_folder(int wid, const uint8_t *dir, int64_t dir_len) {
   [NSApp activateIgnoringOtherApps:YES];
   return ps_string([panel runModal] == NSModalResponseOK ? panel.URL.path : nil);
 }
-void ps_reveal(const uint8_t *path, int64_t path_len) {
-  NSURL *url = [NSURL fileURLWithPath:ps_nsstr(path, path_len)];
-  BOOL folder;
-  if (![NSFileManager.defaultManager fileExistsAtPath:url.path isDirectory:&folder]) {
-    [NSFileManager.defaultManager createDirectoryAtURL:url
-                           withIntermediateDirectories:YES
-                                            attributes:nil
-                                                 error:nil];
-    folder = YES;
-  }
-  if (folder)
-    [NSWorkspace.sharedWorkspace openURL:url];
-  else
-    [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ url ]];
+// A folder opened in the Finder, made first when it is not there (a file is shown with hostapi::reveal_file).
+void ps_open_folder(const uint8_t *path, int64_t path_len) {
+  NSURL *url = [NSURL fileURLWithPath:ps_nsstr(path, path_len) isDirectory:YES];
+  [NSFileManager.defaultManager createDirectoryAtURL:url withIntermediateDirectories:YES attributes:nil error:nil];
+  [NSWorkspace.sharedWorkspace openURL:url];
 }
 uint8_t *ps_stamp(void) {
   NSDateFormatter *fmt = [NSDateFormatter new];

@@ -12,7 +12,8 @@ param(
 #   - Visual Studio 2022 C++ Build Tools (vcvars64.bat)
 #   - clang/clang++ (e.g. llvm-mingw or LLVM on PATH; supports --target=x86_64-pc-windows-msvc)
 #   - pionc (PIONC env var or `pionc` on PATH) + sibling qbe.exe
-#   - ../invar (or deps/invar) and ../pion-packages (or deps/pion-packages) matching pion.toml
+#   - network for `pionc fetch --locked` (Invar's packages as pion.lock pins them) and WebView2's SDK (NuGet), the
+#     first time
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 
@@ -52,6 +53,62 @@ $clangxxBin = Join-Path $clangDir "clang++.exe"
 $outDir = Join-Path $root "out\$Configuration"
 $shimDir = Join-Path $root "out\shim"
 New-Item -ItemType Directory -Force $outDir, $shimDir | Out-Null
+
+# WebView2's SDK goes beside Invar's host package (its cc_flags and objects name native\webview2\<version>): the
+# package's own folder in pionc's git cache (pion.toml pins Invar by rev; `pionc fetch --locked` puts it there and
+# says where), or a sibling invar checkout where the host package is not a git dependency.
+$wv2Ver = "1.0.4258.31"
+$hostDir = $null
+$fetchJson = & $Pionc fetch --locked --json $root 2>$null
+if ($LASTEXITCODE -ne 0) { throw "pionc fetch --locked failed (exit $LASTEXITCODE)" }
+$hostPkg = ($fetchJson | Out-String | ConvertFrom-Json).packages | Where-Object { $_.name -eq "host" } | Select-Object -First 1
+if ($hostPkg) { $hostDir = $hostPkg.dir } else { $hostDir = Join-Path (Split-Path -Parent $root) "invar\packages\host" }
+$wv2Dir = Join-Path $hostDir "native\webview2\$wv2Ver"
+# (what the host package compiles and links with: a folder missing either is made again)
+$wv2Needs = @("build\native\include\WebView2.h", "build\native\x64\WebView2LoaderStatic.lib")
+$wv2Whole = { param($dir) -not ($wv2Needs | Where-Object { -not (Test-Path (Join-Path $dir $_)) }) }
+if (-not (& $wv2Whole $wv2Dir)) {
+    # Unpacked beside it first and moved in whole, so that a download or unpack cut short leaves no half SDK behind.
+    $wv2Tmp = "$wv2Dir.tmp-$PID"
+    if (Test-Path $wv2Tmp) { Remove-Item -Recurse -Force $wv2Tmp }
+    New-Item -ItemType Directory -Force $wv2Tmp | Out-Null
+    $nupkg = Join-Path $outDir "webview2-$wv2Ver-$PID.zip"
+    try {
+        $prevProgress = $ProgressPreference
+        $ProgressPreference = "SilentlyContinue"
+        try {
+            Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/$wv2Ver" -OutFile $nupkg
+        } finally {
+            $ProgressPreference = $prevProgress
+        }
+        $tarExit = 1
+        if (Get-Command tar.exe -ErrorAction SilentlyContinue) {
+            $prevNativePref = $PSNativeCommandUseErrorActionPreference
+            $PSNativeCommandUseErrorActionPreference = $false
+            try {
+                & tar.exe -xf $nupkg -C $wv2Tmp
+                $tarExit = $LASTEXITCODE
+            } finally {
+                $PSNativeCommandUseErrorActionPreference = $prevNativePref
+            }
+        }
+        if ($tarExit -ne 0) { Expand-Archive -Path $nupkg -DestinationPath $wv2Tmp -Force }
+        if (-not (& $wv2Whole $wv2Tmp)) { throw "WebView2 $wv2Ver package lacks $($wv2Needs -join ' or ')" }
+        # (another build may have put a whole one there meanwhile, and be compiling with it: that one is kept)
+        if (-not (& $wv2Whole $wv2Dir)) {
+            if (Test-Path $wv2Dir) { Remove-Item -Recurse -Force $wv2Dir }
+            try {
+                # (a folder made meanwhile makes this throw, where Move-Item would move the new one inside it)
+                [System.IO.Directory]::Move($wv2Tmp, $wv2Dir)
+            } catch {
+                if (-not (& $wv2Whole $wv2Dir)) { throw }
+            }
+        }
+    } finally {
+        if (Test-Path $wv2Tmp) { Remove-Item -Recurse -Force $wv2Tmp }
+        if (Test-Path $nupkg) { Remove-Item -Force $nupkg }
+    }
+}
 
 # Thin MSVC-target wrapper so clang compiles Windows SDK/WinRT/WRL headers and links with MSVC link.exe
 # when lld-link is not bundled (e.g. llvm-mingw).
