@@ -4173,6 +4173,10 @@ uint8_t *ps_rec_master_read(double offset, int32_t length) {
     if (!ReadFile(g_master_rd_h, out, (DWORD)length, &got, &ov)) got = 0;
   }
   ReleaseSRWLockExclusive(&g_master_rd_lock);
+  if (got == 0) {
+    ps_buf_free(out);
+    return ps_buf_empty();
+  }
   if ((int32_t)got == length) return out;
   uint8_t *trimmed = ps_buf_from_bytes(out, (size_t)got);
   ps_buf_free(out);

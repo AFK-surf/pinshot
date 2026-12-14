@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Minimal owned byte buffer for C/C++/ObjC -> Pion FFI returns (zero MoonBit dependency).
+// Minimal owned byte buffer for C/C++/ObjC -> Pion FFI returns.
 // Layout: [ps_buf_hdr_t (16 bytes)][uint8_t data[len + 1]] (trailing NUL).
 // Returned pointer points to `data[0]` so callers fill it directly; Pion reads
 // its byte length via `ps_buf_len(p)` and releases it via `ps_buf_free(p)`.
@@ -14,6 +14,7 @@ typedef struct {
 } ps_buf_hdr_t;
 
 static inline uint8_t *ps_buf_alloc(size_t len) {
+  if (len > SIZE_MAX - sizeof(ps_buf_hdr_t) - 1) return NULL;
   ps_buf_hdr_t *h = (ps_buf_hdr_t *)malloc(sizeof(ps_buf_hdr_t) + len + 1);
   if (!h) return NULL;
   h->len = (uint64_t)len;
@@ -56,6 +57,7 @@ static inline size_t ps_slice_cstr_len(const uint8_t *p, int64_t len) {
 // Heap-allocated NUL-terminated copy of a Pion byte slice (caller frees with free()).
 static inline char *ps_cstr_copy(const uint8_t *p, int64_t len) {
   size_t n = ps_slice_cstr_len(p, len);
+  if (n > SIZE_MAX - 1) return NULL;
   char *out = (char *)malloc(n + 1);
   if (!out) return NULL;
   if (n > 0) memcpy(out, p, n);
