@@ -249,7 +249,7 @@ fn aspect_chip(
     let _ = b.box(fn(t) {
       let _ = t
       .words(view::Live::By(fn() { aspect_label(idx) }), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false })
-      .ink(view::Live::By(fn() { if on() { 0xFFFFFFFFL } else { mix_rgba(0xC8CDD8FFL, 0xF5F6F8FFL, hov()) } }))
+      .ink(view::Live::By(fn() { if on() { 0xFFFFFFFFL } else { mix_rgba(0xC8CDD8FFL, set_ink, hov()) } }))
     })
   })
 }
@@ -261,7 +261,6 @@ fn aspect_badge_controls(
   on_pick~ : (Int) -> Unit = aspect_pick,
   on_open~ : () -> Unit = fn() {  },
 ) -> Unit {
-  let chev : pixels::Vector = { w: 9.0, h: 9.0, layers: [stroke_layer("M2 3.2l2.5 2.5 2.5-2.5", 0xFFFFFFFFL, 1.35)] }
   let _ = badge.box(fn(wrap) {
     let _ = wrap
     .row(view::Live::Is(true))
@@ -330,14 +329,14 @@ fn aspect_badge_controls(
         let _ = btn.box(fn(t) {
           let _ = t
           .words(view::Live::By(fn() { aspect_label(aspect_idx.get()) }), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false })
-          .ink(view::Live::By(fn() { if aspect_idx.get() > 0 { 0x8EC2FFFFL } else { mix_rgba(0xC8CDD8FFL, 0xFFFFFFFFL, hov()) } }))
+          .ink(view::Live::By(fn() { if aspect_idx.get() > 0 { ps_highlight } else { mix_rgba(0xC8CDD8FFL, 0xFFFFFFFFL, hov()) } }))
         })
         let _ = btn.box(fn(c) {
           let _ = c
           .width(view::Live::Is(Some(9.0)))
           .height(view::Live::Is(Some(9.0)))
-          .picture(view::Live::Is(Some(chev)))
-          .tint(view::Live::By(fn() { if aspect_idx.get() > 0 { 0x8EC2FFFFL } else { mix_rgba(0x9FA7B5FFL, 0xFFFFFFFFL, hov()) } }))
+          .picture(view::Live::Is(Some(glyph("chevron-down"))))
+          .tint(view::Live::By(fn() { if aspect_idx.get() > 0 { ps_highlight } else { mix_rgba(0x9FA7B5FFL, 0xFFFFFFFFL, hov()) } }))
         })
       })
       let _ = slot.box(fn(row) {

@@ -3,18 +3,16 @@ import "signals"
 import "ui"
 import "view"
 
-let pill_glide : motion::Spec = motion::tween(150.0, ease=ui::Ease::Out)
-
 fn reduce_motion() -> Bool {
   ps_reduce_motion() != 0
 }
 
 fn motion_tween(ms : Double, ease~ : ui::Ease = ui::Ease::Out) -> motion::Spec {
-  if reduce_motion() {
-    motion::tween(0.0, ease=ease)
-  } else {
-    motion::tween(ms * motion_slow(), ease=ease)
-  }
+  motion::tween(motion_duration(ms, reduce_motion()), ease=ease)
+}
+
+fn motion_duration(ms : Double, reduced : Bool) -> Double {
+  if reduced { 0.0 } else { ms * motion_slow() }
 }
 
 /// (tests: motion drawn this many times slower, to be caught frame by frame)
@@ -23,7 +21,7 @@ fn motion_slow() -> Double {
 }
 
 fn hig_focus(v : view::View) -> Unit {
-  let _ = v.focusable(view::Live::Is(true)).focus_ring(view::Live::Is(Some((2.0, 2.0, 0x3B9EFFFFL))))
+  let _ = v.focusable(view::Live::Is(true)).focus_ring(view::Live::Is(Some((2.0, 2.0, ps_focus))))
 }
 
 fn mix_rgba(a : Int64, b : Int64, t : Double) -> Int64 {
@@ -71,8 +69,8 @@ fn dropdown_unfold(
   }
   let p = motion::presence_in(
     slot,
-    motion::tween(enter_ms, ease=ui::Ease::Out),
-    exit=motion::tween(leave_ms, ease=ui::Ease::Leave),
+    motion_tween(enter_ms, ease=ui::Ease::Out),
+    exit=motion_tween(leave_ms, ease=ui::Ease::Leave),
     carries=true,
   )
   let _ = slot
@@ -99,7 +97,7 @@ fn enter_reveal(
     return
   }
   let w = motion::NodeWay::new(0.0)
-  signals::untracked(fn() { w.go_from(v, 0.0, 1.0, motion::tween(ms, ease=ui::Ease::Out)) })
+  signals::untracked(fn() { w.go_from(v, 0.0, 1.0, motion_tween(ms, ease=ui::Ease::Out)) })
   let _ = v.alpha(view::Live::By(fn() { w.shown(v) }))
   if from_scale != 1.0 {
     let _ = v.scale(view::Live::By(fn() { from_scale + (1.0 - from_scale) * w.shown(v) }))
@@ -116,7 +114,7 @@ fn sliding_thumb(
   radius : Double,
   ground : () -> Int64,
   edge~ : () -> (Double, Int64) = fn() { (0.0, 0L) },
-  spec~ : motion::Spec = pill_glide,
+  spec~ : motion::Spec = motion_tween(150.0),
   extra_watch~ : () -> Int  = fn() { 0 },
   snap_watch~ : () -> Int  = fn() { 0 },
 ) -> Unit {
@@ -186,7 +184,7 @@ fn sliding_thumb(
             placed.v = true
             visible.set(true)
           } else {
-            let sp = if key_changed { spec } else { motion::tween(110.0, ease=ui::Ease::Out) }
+            let sp = if key_changed { spec } else { motion_tween(110.0, ease=ui::Ease::Out) }
             wx.go(th, dx, sp)
             wy.go(th, dy, sp)
             ww.go(th, iw, sp)

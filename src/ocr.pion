@@ -761,7 +761,29 @@ fn ocr_overlay_picture(p : Pin, pointed : Bool) -> Option[pixels::Vector] {
   }
 }
 
-let ocr_bar_pad : Double = 2.0
+let ocr_bar_pad : Double = ps_panel_halo.3
+
+fn ocr_status(p : Pin) -> String {
+  match (p.ocr.get(), p.tr.get()) {
+    (Reading, _) | (Idle, _) => tr("识别中…")
+    (Failed(why), _) => ocr_failed_short(why)
+    (_, TrWorking) => tr("翻译中…")
+    _ => ""
+  }
+}
+
+fn ocr_status_label(bar : view::View, p : Pin) -> Unit {
+  let _ = bar.box(fn(st) {
+    let _ = st
+    .padding(view::Live::Is((6.0, 0.0, 4.0, 0.0)))
+    .laid_nowhere(view::Live::By(fn() { ocr_status(p) == "" }))
+    let _ = st.box(fn(t) {
+      let _ = t
+      .words(view::Live::By(fn() { ocr_status(p) }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
+      .ink(view::Live::By(fn() { if p.ocr.get() is Failed(_) { ps_danger } else { set_muted } }))
+    })
+  })
+}
 
 /// The text bar's width, in points, as it is now (its buttons as they show): its window is made as wide.
 fn ocr_bar_width(p : Pin) -> Double {
@@ -775,12 +797,7 @@ fn ocr_bar_width(p : Pin) -> Double {
     _ => false
   }
   if !ready || working {
-    let label = match (state, p.tr.get()) {
-      (Reading, _) => "识别中…"
-      (Failed(why), _) => ocr_failed_short(why)
-      _ => "翻译中…"
-    }
-    parts.push(m(label, 11.5) + 10.0)
+    parts.push(ui::measure_text_width(ocr_status(p), 12.0, weight=500) + 10.0)
   }
   if state is Failed(_) {
     parts.push(m("重试", 12.0) + 20.0)
@@ -792,7 +809,7 @@ fn ocr_bar_width(p : Pin) -> Double {
         parts.push(tr_lang_width())
       }
     } else {
-      parts.push(28.0)
+      parts.push(bar_button)
     }
   }
   if ready {
@@ -800,13 +817,13 @@ fn ocr_bar_width(p : Pin) -> Double {
     for s in ["复制全部", "复制选中", "复制译文"] {
       widest = dmax(widest, m(s, 12.0))
     }
-    widest = dmax(widest, m("已复制", 12.0) + m("✓ ", 12.0))
+    widest = dmax(widest, m("已复制", 12.0) + 18.0)
     parts.push(widest + 20.0)
   }
   if words {
     parts.push(m("全选", 12.0) + 18.0)
   }
-  parts.push(28.0)
+  parts.push(bar_button)
   let mut w = 8.0 + 2.0 + 4.0 * (parts.length() - 1).to_double()
   for x in parts {
     w += x
@@ -831,7 +848,7 @@ fn ocr_err_height(why : String, w : Double) -> Double {
   }
   let room = dmax(60.0, w - 28.0 - 24.0)
   let lines = dmax(1.0, (ui::measure_text_width(why, 12.5) * 1.08 / room).ceil())
-  lines * 18.0 + 22.0 + 10.0 + 26.0 + 6.0
+  lines * 18.0 + 22.0 + 10.0 + ps_control_h + 6.0
 }
 
 /// The text bar's window kept beside pin `p` while its words are shown (made, sized to the bar, closed).
@@ -840,7 +857,7 @@ fn ocr_bar_sync(p : Pin, what : String, w : Double) -> Unit {
     if p.bar_wid.v > 0 {
       let wid = p.bar_wid.v
       p.bar_wid.v = 0
-      ps_follow(wid, 0, 0, 0)
+      ps_follow(wid, 0, 0, 0, 0)
       close_window(wid)
     }
     return
@@ -854,10 +871,9 @@ fn ocr_bar_sync(p : Pin, what : String, w : Double) -> Unit {
     p.bar_wid.v = wid
     let _ = ps_own(wid, 2)
   }
-  let side = ocr_bar_pad * 2.0
   let why = signals::untracked(fn() { ocr_bar_error(p) })
   let full = if why == "" { w } else { dmax(w, ocr_err_w) }
-  ps_follow(p.bar_wid.v, p.wid.v, (full + side).ceil().to_int(), (36.0 + ocr_err_height(why, full) + side).ceil().to_int())
+  ps_follow(p.bar_wid.v, p.wid.v, full.ceil().to_int(), (bar_height + ocr_err_height(why, full)).ceil().to_int(), ocr_bar_pad.to_int())
 }
 
 fn ocr_bar_window(what : String) -> (view::View) -> Unit {
@@ -873,11 +889,7 @@ fn ocr_bar_window(what : String) -> (view::View) -> Unit {
 }
 
 fn ocr_floating_bar(root : view::View, p : Pin, pad~ : Double = 6.0) -> Unit {
-  let close_vec : pixels::Vector = {
-    w: 12.0,
-    h: 12.0,
-    layers: [stroke_layer("M3 3l6 6M9 3l-6 6", 0x000000FFL, 1.5)],
-  }
+  let tips = kit::TipLayer::new()
   let _ = root.box(fn(o) {
     let _ = o
     .over(view::Live::Is(true))
@@ -890,43 +902,24 @@ fn ocr_floating_bar(root : view::View, p : Pin, pad~ : Double = 6.0) -> Unit {
     let _ = o.box(fn(bar) {
       let _ = bar
       .row(view::Live::Is(true))
-      .height(view::Live::Is(Some(36.0)))
+      .height(view::Live::Is(Some(bar_height)))
       .padding(view::Live::Is((4.0, 0.0, 4.0, 0.0)))
       .gap(view::Live::Is(4.0))
-      .radius(view::Live::Is(11.0))
-      .ground(view::Live::Is(0x16181DE8L))
-      .edge(view::Live::Is((1.0, 0xFFFFFF24L)))
+      .radius(view::Live::Is(ps_panel_r))
+      .ground(view::Live::Is(ps_panel_bg))
+      .edge(view::Live::Is((1.0, ps_panel_edge)))
+      .shadow(view::Live::Is(ps_panel_shadow))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .presses(view::Live::Is(true))
       .cursor(view::Live::Is(Some(view::Cursor::Arrow)))
-      let _ = bar.box(fn(st) {
-        let _ = st
-        .padding(view::Live::Is((6.0, 0.0, 4.0, 0.0)))
-        .laid_nowhere(view::Live::By(fn() { p.ocr.get() is Ready(_, _) && !(p.tr.get() is TrWorking) }))
-        let _ = st.box(fn(t) {
-          let _ = t
-          .words(view::Live::By(fn() {
-            match (p.ocr.get(), p.tr.get()) {
-              (Reading, _) => tr("识别中…")
-              (Failed(why), _) => ocr_failed_short(why)
-              (_, TrWorking) => tr("翻译中…")
-              _ => ""
-            }
-          }), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false })
-          .ink(view::Live::By(fn() {
-            match p.ocr.get() {
-              Failed(_) => 0xF2B8B5FFL
-              _ => 0xD5DAE3FFL
-            }
-          }))
-        })
-      })
+      ocr_status_label(bar, p)
       let _ = bar.box(fn(rb) {
-        hig_focus(rb)
+        let hov = ps_feedback(rb)
+        ps_tip_follow(tips, rb, fn() { "重试" }, view::Side::Top)
         let _ = rb
-        .height(view::Live::Is(Some(28.0)))
+        .height(view::Live::Is(Some(bar_button)))
         .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
-        .radius(view::Live::Is(7.0))
+        .radius(view::Live::Is(ps_control_r))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
         .presses(view::Live::Is(true))
@@ -937,10 +930,8 @@ fn ocr_floating_bar(root : view::View, p : Pin, pad~ : Double = 6.0) -> Unit {
         .ground(view::Live::By(fn() {
           if rb.pressed() {
             0xFFFFFF28L
-          } else if rb.pointed() {
-            0xFFFFFF1AL
           } else {
-            0xFFFFFF10L
+            mix_rgba(0xFFFFFF10L, 0xFFFFFF1AL, hov())
           }
         }))
         let _ = rb.box(fn(t) {
@@ -950,11 +941,15 @@ fn ocr_floating_bar(root : view::View, p : Pin, pad~ : Double = 6.0) -> Unit {
         })
       })
       let _ = bar.box(fn(cb) {
-        hig_focus(cb)
+        let hov = ps_feedback(cb)
+        let copied = fn() { !root.drawn_past(p.ocr_copied_at.get() + 1200.0) }
+        ps_tip_follow(tips, cb, fn() { if p.ocr_sel.get().is_some() { "复制选中文字" } else if tr_shown(p) { "复制译文" } else { "复制全部文字" } }, view::Side::Top, keys=fn() { "Ctrl+C" })
         let _ = cb
-        .height(view::Live::Is(Some(28.0)))
+        .row(view::Live::Is(true))
+        .gap(view::Live::Is(4.0))
+        .height(view::Live::Is(Some(bar_button)))
         .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
-        .radius(view::Live::Is(7.0))
+        .radius(view::Live::Is(ps_control_r))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
         .presses(view::Live::Is(true))
@@ -976,23 +971,21 @@ fn ocr_floating_bar(root : view::View, p : Pin, pad~ : Double = 6.0) -> Unit {
           }
         })
         .ground(view::Live::By(fn() {
-          let copied = !root.drawn_past(p.ocr_copied_at.get() + 1200.0)
-          if copied {
-            0x1D8F52FFL
-          } else if cb.pressed() {
-            0x0E5EC0FFL
-          } else if cb.pointed() {
-            0x1E80F0FFL
-          } else {
-            0x1472E0FFL
-          }
+          if copied() { ps_success_fill } else { ps_action_bg(cb, hov()) }
         }))
+        let _ = cb.box(fn(ic) {
+          let _ = ic
+          .laid_nowhere(view::Live::By(fn() { !copied() }))
+          .width(view::Live::Is(Some(14.0)))
+          .height(view::Live::Is(Some(14.0)))
+          .picture(view::Live::Is(Some(glyph("check"))))
+          .tint(view::Live::Is(0xFFFFFFFFL))
+        })
         let _ = cb.box(fn(t) {
           let _ = t
           .words(view::Live::By(fn() {
-            let copied = !root.drawn_past(p.ocr_copied_at.get() + 1200.0)
-            if copied {
-              "✓ " + tr("已复制")
+            if copied() {
+              tr("已复制")
             } else if p.ocr_sel.get().is_some() {
               tr("复制选中")
             } else if tr_shown(p) {
@@ -1004,15 +997,16 @@ fn ocr_floating_bar(root : view::View, p : Pin, pad~ : Double = 6.0) -> Unit {
           .ink(view::Live::Is(0xFFFFFFFFL))
         })
       })
-      tr_button(bar, p, 28.0)
-      tr_segment(bar, p, 28.0)
-      tr_lang_button(bar, p, 28.0, fn() { p.bar_wid.v })
+      tr_button(bar, p, tips)
+      tr_segment(bar, p)
+      tr_lang_button(bar, p, fn() { p.bar_wid.v }, tips)
       let _ = bar.box(fn(ab) {
-        hig_focus(ab)
+        let hov = ps_feedback(ab)
+        ps_tip_follow(tips, ab, fn() { "全选" }, view::Side::Top, keys=fn() { "Ctrl+A" })
         let _ = ab
-        .height(view::Live::Is(Some(28.0)))
+        .height(view::Live::Is(Some(bar_button)))
         .padding(view::Live::Is((9.0, 0.0, 9.0, 0.0)))
-        .radius(view::Live::Is(7.0))
+        .radius(view::Live::Is(ps_control_r))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
         .presses(view::Live::Is(true))
@@ -1024,58 +1018,51 @@ fn ocr_floating_bar(root : view::View, p : Pin, pad~ : Double = 6.0) -> Unit {
           }
         }))
         .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("全选"))) }))
-        .on_press(fn() {
-          match pin_sel_state(p) {
-            PinOcr::Ready(ws, _) if ws.length() > 0 => p.ocr_sel.set(Some((0, ws.length() - 1)))
-            _ => ()
-          }
-        })
+        .on_press(fn() { pin_select_all(p) })
         .ground(view::Live::By(fn() {
           if ab.pressed() {
             0xFFFFFF22L
-          } else if ab.pointed() {
-            0xFFFFFF14L
           } else {
-            0L
+            mix_rgba(0L, 0xFFFFFF14L, hov())
           }
         }))
         let _ = ab.box(fn(t) {
           let _ = t
           .words(view::Live::By(fn() { tr("全选") }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
-          .ink(view::Live::By(fn() { if ab.pointed() { 0xFFFFFFFFL } else { 0xC8CDD8FFL } }))
+          .ink(view::Live::By(fn() { mix_rgba(0xC8CDD8FFL, 0xFFFFFFFFL, hov()) }))
         })
       })
       let _ = bar.box(fn(xb) {
-        hig_focus(xb)
+        let hov = ps_feedback(xb)
+        ps_tip_follow(tips, xb, fn() { "退出提取文字" }, view::Side::Top, keys=fn() { "Ctrl+O" })
         let _ = xb
-        .width(view::Live::Is(Some(28.0)))
-        .height(view::Live::Is(Some(28.0)))
-        .radius(view::Live::Is(7.0))
+        .width(view::Live::Is(Some(bar_button)))
+        .height(view::Live::Is(Some(bar_button)))
+        .radius(view::Live::Is(ps_control_r))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
         .presses(view::Live::Is(true))
         .cursor(view::Live::Is(Some(view::Cursor::Hand)))
-        .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("退出选字"))) }))
+        .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("退出提取文字"))) }))
         .on_press(fn() { pin_exit_ocr(p) })
         .ground(view::Live::By(fn() {
           if xb.pressed() {
             0xFFFFFF24L
-          } else if xb.pointed() {
-            0xFFFFFF16L
           } else {
-            0L
+            mix_rgba(0L, 0xFFFFFF16L, hov())
           }
         }))
         let _ = xb.box(fn(ic) {
           let _ = ic
           .width(view::Live::Is(Some(12.5)))
           .height(view::Live::Is(Some(12.5)))
-          .picture(view::Live::Is(Some(close_vec)))
-          .tint(view::Live::By(fn() { if xb.pointed() { 0xFFFFFFFFL } else { 0x9FA7B5FFL } }))
+          .picture(view::Live::Is(Some(glyph("close"))))
+          .tint(view::Live::By(fn() { mix_rgba(0x9FA7B5FFL, 0xFFFFFFFFL, hov()) }))
         })
       })
     })
   })
+  let _ = tips.mount(root)
 }
 
 /// The panel telling a translation's failure in full, `wide()` points wide, with a retry and a way to the settings.
@@ -1084,7 +1071,7 @@ fn ocr_error_box(parent : view::View, p : Pin, wide : () -> Double, to_settings 
     w: 16.0,
     h: 16.0,
     layers: [
-      fill_layer(circle_path(8.0, 8.0, 8.0), 0xF0605AFFL),
+      fill_layer(circle_path(8.0, 8.0, 8.0), ps_danger),
       stroke_layer("M8 4.3v4.9", 0xFFFFFFFFL, 1.8),
       fill_layer(circle_path(8.0, 11.7, 1.05), 0xFFFFFFFFL),
     ],
@@ -1094,10 +1081,10 @@ fn ocr_error_box(parent : view::View, p : Pin, wide : () -> Double, to_settings 
     .width(view::Live::By(fn() { Some(wide()) }))
     .padding(view::Live::Is((14.0, 11.0, 12.0, 11.0)))
     .gap(view::Live::Is(10.0))
-    .radius(view::Live::Is(12.0))
-    .ground(view::Live::Is(0x18191DF7L))
-    .edge(view::Live::Is((1.0, 0xFFFFFF2EL)))
-    .shadow(view::Live::Is((18.0, 4.0, 0x00000073L)))
+    .radius(view::Live::Is(ps_panel_r))
+    .ground(view::Live::Is(ps_panel_bg))
+    .edge(view::Live::Is((1.0, ps_panel_edge)))
+    .shadow(view::Live::Is(ps_panel_shadow))
     .presses(view::Live::Is(true))
     .cursor(view::Live::Is(Some(view::Cursor::Arrow)))
     .laid_nowhere(view::Live::By(fn() { ocr_bar_error(p) == "" }))
@@ -1127,12 +1114,12 @@ fn ocr_error_box(parent : view::View, p : Pin, wide : () -> Double, to_settings 
       .lies_along(view::Live::Is(view::Lies::End))
       let button = fn(label : String, strong : Bool, act : () -> Unit) {
         let _ = row.box(fn(b) {
-          hig_focus(b)
+          let hov = ps_feedback(b)
           let _ = b
-          .height(view::Live::Is(Some(26.0)))
+          .height(view::Live::Is(Some(ps_control_h)))
           .shrink(view::Live::Is(0.0))
           .padding(view::Live::Is((12.0, 0.0, 12.0, 0.0)))
-          .radius(view::Live::Is(8.0))
+          .radius(view::Live::Is(ps_control_r))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .lies_along(view::Live::Is(view::Lies::Middle))
           .presses(view::Live::Is(true))
@@ -1141,13 +1128,11 @@ fn ocr_error_box(parent : view::View, p : Pin, wide : () -> Double, to_settings 
           .on_press(act)
           .ground(view::Live::By(fn() {
             if strong {
-              if b.pressed() { 0x0E5EC0FFL } else if b.pointed() { 0x1E80F0FFL } else { 0x1472E0FFL }
+              ps_action_bg(b, hov())
             } else if b.pressed() {
               0xFFFFFF2CL
-            } else if b.pointed() {
-              0xFFFFFF20L
             } else {
-              0xFFFFFF12L
+              mix_rgba(0xFFFFFF12L, 0xFFFFFF20L, hov())
             }
           }))
           let _ = b.box(fn(t) {
@@ -1271,32 +1256,14 @@ fn tr_segment_width() -> Double {
   (m("原文") + m("译文") + 40.0 + 6.0).ceil()
 }
 
-/// Which of pin `p`'s two layers is shown, original or translated (`h` high), the shown one under a thumb that slides
+/// Which of pin `p`'s two layers is shown, original or translated, the shown one under a thumb that slides
 /// to the other; the translated one is asked for when it is first shown, and let go of if it is still being made.
-fn tr_segment(row : view::View, p : Pin, h : Double, while_reading~ : Bool = false) -> Unit {
-  let reading = fn() { while_reading && (p.ocr.get() is Reading || p.ocr.get() is Idle) }
-  let _ = row.box(fn(sg) {
+fn tr_segment(row : view::View, p : Pin) -> Unit {
+  ps_segments(row, fn() { if p.tr_on.get() { 1 } else { 0 } }, fn(sg, views) {
     let _ = sg
-    .row(view::Live::Is(true))
-    .height(view::Live::Is(Some(h)))
-    .padding(view::Live::Is((2.0, 2.0, 2.0, 2.0)))
-    .radius(view::Live::Is(8.0))
-    .ground(view::Live::Is(0x0F1013FFL))
-    .edge(view::Live::Is((1.0, 0xFFFFFF1CL)))
-    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .height(view::Live::Is(Some(bar_button)))
     .says(view::Live::By(fn() { Some(view::said(view::Role::RadioGroup, label=tr("显示"))) }))
-    .alpha(view::Live::By(fn() { if reading() { 0.45 } else { 1.0 } }))
     .laid_nowhere(view::Live::By(fn() { !(p.tr.get() is TrReady(_)) }))
-    let views : Map[Int, view::View] = Map::new()
-    sliding_thumb(
-      sg,
-      fn() { if p.tr_on.get() { 1 } else { 0 } },
-      views,
-      6.0,
-      fn() { 0x41454FFFL },
-      edge=fn() { (1.0, 0xFFFFFF14L) },
-      snap_watch=fn() { if p.tr.get() is TrReady(_) { 1 } else { 0 } },
-    )
     for i, label in ["原文", "译文"] {
       let _ = sg.box(fn(b) {
         views[i] = b
@@ -1304,12 +1271,12 @@ fn tr_segment(row : view::View, p : Pin, h : Double, while_reading~ : Bool = fal
         let on = fn() { p.tr_on.get() == (i == 1) }
         let hov = smooth_hover(b, live=fn() { !on() }, ms=100.0)
         let _ = b
-        .height(view::Live::Is(Some(h - 6.0)))
+        .height(view::Live::Is(Some(bar_button - 4.0)))
         .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
         .radius(view::Live::Is(6.0))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
-        .presses(view::Live::By(fn() { !reading() }))
+        .presses(view::Live::Is(true))
         .cursor(view::Live::Is(Some(view::Cursor::Hand)))
         .says(view::Live::By(fn() { Some(view::said(view::Role::Radio, label=tr(label), selected=on())) }))
         .on_press(fn() {
@@ -1331,7 +1298,7 @@ fn tr_segment(row : view::View, p : Pin, h : Double, while_reading~ : Bool = fal
         })
       })
     }
-  })
+  }, snap=fn() { if p.tr.get() is TrReady(_) { 1 } else { 0 } })
 }
 
 /// The language button's width, in points, as it shows now.
@@ -1345,19 +1312,19 @@ fn tr_lang_short() -> String {
   if t == "auto" { tr("自动") } else { tr_lang_name(t) }
 }
 
-/// The language pin `p` is translated into, chosen from a menu over window `wid()` (`h` high); a translation it has
+/// The language pin `p` is translated into, chosen from a menu over window `wid()`; a translation it has
 /// already is made again into the one chosen.
-fn tr_lang_button(row : view::View, p : Pin, h : Double, wid : () -> Int) -> Unit {
-  let chev : pixels::Vector = { w: 10.0, h: 10.0, layers: [stroke_layer("M2 3.5l3 3 3-3", 0xFFFFFFFFL, 1.4)] }
+fn tr_lang_button(row : view::View, p : Pin, wid : () -> Int, tips : kit::TipLayer) -> Unit {
   let _ = row.box(fn(b) {
-    let hov = smooth_hover(b, ms=100.0)
+    let hov = ps_feedback(b)
+    ps_tip_follow(tips, b, fn() { "翻译成" }, view::Side::Top)
     let name = tr_lang_short
     let _ = b
-    .height(view::Live::Is(Some(h)))
+    .height(view::Live::Is(Some(bar_button)))
     .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
     .gap(view::Live::Is(6.0))
     .row(view::Live::Is(true))
-    .radius(view::Live::Is(8.0))
+    .radius(view::Live::Is(ps_control_r))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
     .presses(view::Live::Is(true))
@@ -1375,7 +1342,7 @@ fn tr_lang_button(row : view::View, p : Pin, h : Double, wid : () -> Int) -> Uni
       let _ = c
       .width(view::Live::Is(Some(10.0)))
       .height(view::Live::Is(Some(10.0)))
-      .picture(view::Live::Is(Some(chev)))
+      .picture(view::Live::Is(Some(glyph("chevron-down"))))
       .tint(view::Live::By(fn() { mix_rgba(0x9FA7B5FFL, 0xFFFFFFFFL, hov()) }))
     })
   })
@@ -1404,18 +1371,17 @@ fn tr_spinner(t : Double) -> pixels::Vector {
   { w: 18.0, h: 18.0, layers: [stroke_layer(sb.to_string(), 0x000000FFL, 1.8)] }
 }
 
-/// Translate, `h` square, before pin `p` has a translation: pressed, it turns while the translation is made, and
+/// Translate, square, before pin `p` has a translation: pressed, it turns while the translation is made, and
 /// gives way to the Original | Translated switch (and the language) once it is.
-fn tr_button(row : view::View, p : Pin, h : Double, tips~ : Bool = false) -> Unit {
+fn tr_button(row : view::View, p : Pin, tips : kit::TipLayer, capture~ : Bool = false) -> Unit {
   let _ = row.box(fn(b) {
-    let hov = smooth_hover(b, ms=100.0)
-    tactile_press(b, sink_px=1.0)
+    let hov = ps_feedback(b)
     let working = fn() { p.tr.get() is TrWorking || p.tr_wanted.get() }
     let _ = b
-    .width(view::Live::Is(Some(h)))
-    .height(view::Live::Is(Some(h)))
+    .width(view::Live::Is(Some(bar_button)))
+    .height(view::Live::Is(Some(bar_button)))
     .shrink(view::Live::Is(0.0))
-    .radius(view::Live::Is(if h >= 32.0 { bar_btn_corner } else { 7.0 }))
+    .radius(view::Live::Is(ps_control_r))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
     .presses(view::Live::Is(true))
@@ -1439,15 +1405,18 @@ fn tr_button(row : view::View, p : Pin, h : Double, tips~ : Bool = false) -> Uni
         _ => true
       }
     }))
-    if tips {
-      ps_tip_follow(bar_tips, b, fn() { if working() { "翻译中…" } else { "翻译" } }, view::Side::Top)
+    let tip = fn() { if working() { "翻译中…" } else { "翻译" } }
+    if capture {
+      bar_tip_follow(tips, b, tip)
+    } else {
+      ps_tip_follow(tips, b, tip, view::Side::Top)
     }
     let _ = b.box(fn(g) {
       let _ = g
       .width(view::Live::Is(Some(18.0)))
       .height(view::Live::Is(Some(18.0)))
       .picture(view::Live::By(fn() { if working() { Some(tr_spinner(p.tr_tick.get())) } else { Some(tr_glyph()) } }))
-      .tint(view::Live::By(fn() { if working() { 0x8EC2FFFFL } else { mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, hov()) } }))
+      .tint(view::Live::By(fn() { if working() { ps_highlight } else { mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, hov()) } }))
     })
   })
 }

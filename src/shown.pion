@@ -3,8 +3,6 @@ import "signals"
 import "ui"
 import "view"
 
-let shown_spring : motion::Spec = motion::tween(140.0, ease=ui::Ease::Out)
-
 let shown_x : motion::Way = motion::Way::new(0.0)
 
 let shown_y : motion::Way = motion::Way::new(0.0)
@@ -39,7 +37,7 @@ fn shown_follow(stage : view::View) -> Unit {
           if at_once {
             way.put(v.to_double())
           } else {
-            way.go(v.to_double(), shown_spring, at=at)
+            way.go(v.to_double(), motion_tween(140.0), at=at)
           }
         }
         let room = match frame {
@@ -47,7 +45,7 @@ fn shown_follow(stage : view::View) -> Unit {
           None => 0.0
         }
         if shown_had.v {
-          shown_room.go(room, shown_spring, at=at)
+          shown_room.go(room, motion_tween(140.0), at=at)
         } else {
           shown_room.put(room)
         }

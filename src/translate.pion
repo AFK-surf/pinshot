@@ -361,13 +361,10 @@ fn google_request(text : String, target : String) -> TrRequest {
 fn llm_prompt(target : String, lines : Int, source~ : String = "") -> String {
   let parts = source.split("\t")
   let app = if parts.length() > 0 { trim_ws(parts[0]) } else { "" }
-  let title = if parts.length() > 1 { trim_ws(parts[1]) } else { "" }
-  let whence = if app == "" && title == "" {
+  let whence = if app == "" {
     ""
   } else {
-    "The screenshot was taken of " +
-    (if app != "" { "the program " + app } else { "a window" }) +
-    (if title != "" { " titled \"" + tr_short(title, 120) + "\"" } else { "" }) +
+    "The screenshot was taken of the program " + app +
     "; use that, and all the lines together, as context for names and terms. "
   }
   whence + "You are a translation engine. The user's message is text read by OCR from a screenshot: \{lines} numbered lines " +
@@ -459,15 +456,15 @@ fn tr_request_for(s : Settings, text : String, target : String, source~ : String
   }
   let key = tr_api_key(s)
   if key == "" {
-    return Err(trn("还没填 {} 的 API Key：在设置 → 翻译里填写。", tr_provider_name(p)))
+    return Err(trn("还没填 {} 的 API Key：在设置 › 翻译里填写。", tr_provider_name(p)))
   }
   let base = if p == "custom" { trim_ws(s.tr_base) } else { tr_default_base(p) }
   if base == "" {
-    return Err(tr("还没填自定义接口的地址：在设置 → 翻译里填写。"))
+    return Err(tr("还没填自定义接口的地址：在设置 › 翻译里填写。"))
   }
   let model = if trim_ws(tr_model_of(s, p)) != "" { trim_ws(tr_model_of(s, p)) } else { tr_default_model(p) }
   if model == "" {
-    return Err(tr("还没填自定义接口用的模型：在设置 → 翻译里填写。"))
+    return Err(tr("还没填自定义接口用的模型：在设置 › 翻译里填写。"))
   }
   if p == "openai" && str_contains(base, "api.openai.com") {
     return Ok(responses_request(base, model, key, text, target, source~))
@@ -1182,6 +1179,9 @@ let tr_wave_gen : Map[String, Int] = Map::new()
 let tr_wave_n : signals::Ref[Int] = signals::ref_new(0)
 
 fn tr_wave_start(p : Pin) -> Unit {
+  if reduce_motion() {
+    return
+  }
   p.tr_tick.set(ps_now_ms())
   if hostapi::platform() == 0 || p.wid.v == 0 {
     match (if p.wid.v == 0 { overlay_root.v } else { pin_roots.get(p.wid.v) }) {
@@ -1394,10 +1394,12 @@ fn translate_page(p : view::View) -> Unit {
       let _ = wrap
       .width(view::Live::Is(Some(300.0)))
       .shrink(view::Live::Is(0.0))
-      .padding(view::Live::Is((10.0, 6.0, 10.0, 6.0)))
-      .radius(view::Live::Is(8.0))
+      .height(view::Live::Is(Some(ps_control_h)))
+      .lies_along(view::Live::Is(view::Lies::Middle))
+      .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+      .radius(view::Live::Is(ps_control_r))
       .ground(view::Live::Is(0x141518FFL))
-      .edge(view::Live::By(fn() { (1.0, if f.focused() { 0x2F9BFFFFL } else { 0xFFFFFF24L }) }))
+      .edge(view::Live::By(fn() { (1.0, if f.focused() { ps_focus } else { 0xFFFFFF24L }) }))
       let node = ui::field(
         wrap,
         f,
@@ -1407,7 +1409,7 @@ fn translate_page(p : view::View) -> Unit {
         max_lines=1,
         color=set_ink,
         placeholder_color=0x7E8594FFL,
-        caret_color=0x2F9BFFFFL,
+        caret_color=ps_focus,
         secret~,
         trim=true,
         edited=fn(t) { set(trim_ws(t)) },
@@ -1427,9 +1429,9 @@ fn translate_page(p : view::View) -> Unit {
         let _ = dd
         .width(view::Live::Is(Some(220.0)))
         .shrink(view::Live::Is(0.0))
-        .height(view::Live::Is(Some(32.0)))
+        .height(view::Live::Is(Some(ps_control_h)))
         .padding(view::Live::Is((12.0, 0.0, 10.0, 0.0)))
-        .radius(view::Live::Is(8.0))
+        .radius(view::Live::Is(ps_control_r))
         .row(view::Live::Is(true))
         .gap(view::Live::Is(8.0))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -1449,7 +1451,7 @@ fn translate_page(p : view::View) -> Unit {
           let _ = c
           .width(view::Live::Is(Some(10.0)))
           .height(view::Live::Is(Some(10.0)))
-          .picture(view::Live::Is(Some({ w: 10.0, h: 10.0, layers: [stroke_layer("M2 3.5l3 3 3-3", 0xFFFFFFFFL, 1.4)] })))
+          .picture(view::Live::Is(Some(glyph("chevron-down"))))
           .tint(view::Live::Is(set_muted))
         })
       })
@@ -1463,6 +1465,8 @@ fn translate_page(p : view::View) -> Unit {
       set_card_rows.v += 1
       let _ = g.box(fn(row) {
         let hov = smooth_hover(row)
+        tactile_press(row)
+        hig_focus(row)
         let _ = row
         .row(view::Live::Is(true))
         .min_height(view::Live::Is(Some(46.0)))
@@ -1480,7 +1484,7 @@ fn translate_page(p : view::View) -> Unit {
           .shrink(view::Live::Is(0.0))
           .picture(view::Live::By(fn() {
             let layers : Array[pixels::VectorPath] = if on() {
-              [fill_layer(circle_path(9.0, 9.0, 9.0), 0x2F9BFFFFL), fill_layer(circle_path(9.0, 9.0, 3.6), 0xFFFFFFFFL)]
+              [fill_layer(circle_path(9.0, 9.0, 9.0), ps_focus), fill_layer(circle_path(9.0, 9.0, 3.6), 0xFFFFFFFFL)]
             } else {
               [stroke_layer(circle_path(9.0, 9.0, 8.0), mix_rgba(0x6A6F7AFFL, 0x9AA0ABFFL, hov()), 1.8)]
             }
@@ -1497,10 +1501,15 @@ fn translate_page(p : view::View) -> Unit {
           })
         })
         let _ = row.box(fn(st) {
-          let _ = st
-          .shrink(view::Live::Is(0.0))
-          .words(view::Live::By(fn() { status().0 }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
-          .ink(view::Live::By(fn() { status().1 }))
+          let _ = st.row(view::Live::Is(true)).gap(view::Live::Is(5.0)).shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          st.show(fn() { status().1 == ps_success }, fn(dot) {
+            let _ = dot.width(view::Live::Is(Some(6.0))).height(view::Live::Is(Some(6.0))).radius(view::Live::Is(3.0)).ground(view::Live::Is(ps_success))
+          })
+          let _ = st.box(fn(t) {
+            let _ = t
+            .words(view::Live::By(fn() { status().0 }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
+            .ink(view::Live::By(fn() { status().1 }))
+          })
         })
       })
     }
@@ -1511,14 +1520,14 @@ fn translate_page(p : view::View) -> Unit {
         change_settings(fn(s) { Settings::{ ..s, tr_provider: "google" } })
       }
     })
-    service("大模型", fn() { tr("译得更顺，会结合截图来自哪个程序理解上下文") }, fn() { provider() != "google" }, fn() {
+    service("大模型", fn() { tr("将识别出的文字和来源应用名发送给服务商") }, fn() { provider() != "google" }, fn() {
       let (who, ok, _) = tr_tested.get()
       if who == llm() && ok {
-        (tr("● 已连接"), 0x5FD08EFFL)
+        (tr("已连接"), ps_success)
       } else if has_key() {
         (tr("已填 Key"), set_muted)
       } else {
-        (tr("未填 Key"), 0xE5A545FFL)
+        (tr("未填 Key"), ps_warning)
       }
     }, fn() {
       if provider() == "google" {
@@ -1606,7 +1615,7 @@ fn translate_page(p : view::View) -> Unit {
         if who == llm() { said } else { tr("用一句话试试 Key 和模型能不能用") }
       }, note_ink=fn() {
         let (who, ok, _) = tr_tested.get()
-        if who != llm() { set_muted } else if ok { 0x5FD08EFFL } else { 0xF07B74FFL }
+        if who != llm() { set_muted } else if ok { ps_success } else { ps_danger }
       })
     })
   })

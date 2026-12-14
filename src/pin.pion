@@ -748,6 +748,15 @@ fn save_pin(p : Pin) -> Unit {
   }
 }
 
+fn pin_select_all(p : Pin) -> Unit {
+  if p.ocr_on.untracked() {
+    match pin_sel_state(p) {
+      Ready(ws, _) if ws.length() > 0 => p.ocr_sel.set(Some((0, ws.length() - 1)))
+      _ => ()
+    }
+  }
+}
+
 fn pin_menu(p : Pin) -> Unit {
   let top = p.top.untracked()
   let a = p.alpha.untracked()
@@ -768,19 +777,22 @@ fn pin_menu(p : Pin) -> Unit {
     } else if !(p.ocr.untracked() is Failed(_)) {
       lines.push("translate\t" + tr("翻译") + "\t")
     }
-    lines.push("ocr-off\t" + tr("退出选字") + "\t" + key_hint("Ctrl+O"))
+    if pin_sel_state(p) is Ready(ws, _) && ws.length() > 0 {
+      lines.push("select-all\t" + tr("全选") + "\t" + key_hint("Ctrl+A"))
+    }
+    lines.push("ocr-off\t" + tr("退出提取文字") + "\t" + key_hint("Ctrl+O"))
     lines.push("-")
     lines.push("copy\t" + tr("复制图片") + "\t")
-    lines.push("save\t" + tr("另存为…") + "\t")
+    lines.push("save\t" + tr("另存为…") + "\t" + key_hint("Ctrl+S"))
   } else {
     lines.push("copy\t" + tr("复制") + "\t" + key_hint("Ctrl+C"))
-    lines.push("save\t" + tr("另存为…") + "\t")
+    lines.push("save\t" + tr("另存为…") + "\t" + key_hint("Ctrl+S"))
     lines.push("ocr\t" + tr("提取文字") + "\t" + key_hint("Ctrl+O"))
     lines.push("translate\t" + tr("翻译") + "\t")
   }
   for item in [
     "-",
-    "top\t" + tr("置顶") + "\t" + (if top { "c" } else { "" }),
+    "top\t" + tr("置顶") + "\t" + key_hint("Ctrl+T") + "\t" + (if top { "c" } else { "" }),
     "front\t" + tr("移到最前") + "\t",
     "-",
     "turn-ccw\t" + tr("向左旋转 90°") + "\t" + key_hint("Ctrl+Shift+R"),
@@ -788,14 +800,14 @@ fn pin_menu(p : Pin) -> Unit {
     "flip-x\t" + tr("水平翻转") + "\t",
     "flip-y\t" + tr("垂直翻转") + "\t",
     "zoom1\t" + tr("原始大小 (100%)") + "\t" + key_hint("Ctrl+0"),
-    "reset\t" + tr("重置") + "\t" + (if pin_as_pinned(p) { "g" } else { "" }),
+    "reset\t" + tr("重置方向与缩放") + "\t" + (if pin_as_pinned(p) { "g" } else { "" }),
     "-",
     "a100\t\{o} 100%\t" + (if a >= 255 { "c" } else { "" }),
     "a80\t\{o} 80%\t" + (if a == 204 { "c" } else { "" }),
     "a60\t\{o} 60%\t" + (if a == 153 { "c" } else { "" }),
     "a40\t\{o} 40%\t" + (if a == 102 { "c" } else { "" }),
     "-",
-    "close\t" + tr("关闭") + "\tEsc",
+    "close\t" + tr("关闭") + "\t" + key_hint("Ctrl+W"),
     "destroy\t" + tr("销毁（不进贴图历史）") + "\t" + key_hint("Ctrl+D"),
     "close-all\t" + tr("关闭全部贴图") + "\t",
   ] {
@@ -803,6 +815,7 @@ fn pin_menu(p : Pin) -> Unit {
   }
   let chose = text_of(ps_popup_menu(p.wid.v, utf8_encode(menu_lines(lines))))
   match chose {
+    "select-all" => pin_select_all(p)
     "copy-sel" => { let _ = pin_copy_ocr_selected(p) }
     "copy-all" => { let _ = pin_copy_ocr_all(p) }
     "ocr-off" => pin_exit_ocr(p)
@@ -845,11 +858,7 @@ fn pin_menu(p : Pin) -> Unit {
 }
 
 fn key_hint(k : String) -> String {
-  if ui::keys_system() == 0 {
-    str_replace_all(str_replace_all(k, "Ctrl+Shift+", "⇧⌘"), "Ctrl+", "⌘")
-  } else {
-    k
-  }
+  ps_tip_shortcut(k)
 }
 
 fn menu_lines(lines : Array[String]) -> String {
@@ -863,7 +872,7 @@ fn menu_lines(lines : Array[String]) -> String {
     let key = parts[0]
     let words = if parts.length() > 1 { parts[1] } else { "" }
     let third = if parts.length() > 2 { parts[2] } else { "" }
-    let (hint, flags) = if third == "c" || third == "g" || third == "" { ("", third) } else { (third, "") }
+    let (hint, flags) = if parts.length() > 3 { (third, parts[3]) } else if third == "c" || third == "g" || third == "" { ("", third) } else { (third, "") }
     sb.write_string(key)
     sb.write_char('\t')
     sb.write_string(words)
@@ -1038,8 +1047,10 @@ fn pin_window(wid : Int, what : String) -> (view::View) -> Unit {
         let _ = l
         .height(view::Live::Is(Some(20.0)))
         .padding(view::Live::Is((6.0, 0.0, 6.0, 0.0)))
-        .radius(view::Live::Is(4.0))
-        .ground(view::Live::Is(0x17181BD9L))
+        .radius(view::Live::Is(ps_control_r))
+        .ground(view::Live::Is(ps_badge_bg))
+        .edge(view::Live::Is((1.0, ps_badge_edge)))
+        .shadow(view::Live::Is(ps_badge_shadow))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
         .laid_nowhere(view::Live::By(fn() { root.drawn_past(p.zoomed_at.get() + 900.0) }))
@@ -1149,14 +1160,7 @@ fn pin_actions(root : view::View, p : Pin) -> Unit {
       copy_pin(p)
     }
   })
-  on("select-all", fn() {
-    if p.ocr_on.untracked() {
-      match pin_sel_state(p) {
-        Ready(ws, _) if ws.length() > 0 => p.ocr_sel.set(Some((0, ws.length() - 1)))
-        _ => ()
-      }
-    }
-  })
+  on("select-all", fn() { pin_select_all(p) })
   on("ocr", fn() { pin_toggle_ocr(p) })
   on("save", fn() { save_pin(p) })
   on("destroy", fn() { destroy_pin(p) })
@@ -1185,6 +1189,10 @@ fn pin_flash(_n : view::View, p : Pin) -> Double {
 
 fn pin_tick(wid : Int) -> Unit {
   guard pin_of_wid(wid) is Some((_, p)) else { return }
+  if reduce_motion() {
+    p.flash.set(0.0)
+    return
+  }
   if p.tr.untracked() is TrWorking || p.tr_wanted.untracked() {
     p.tr_tick.set(ps_now_ms())
   }
@@ -1199,6 +1207,7 @@ fn pin_active(wid : Int, on : Bool) -> Unit {
   if !on {
     return
   }
+  if reduce_motion() { return }
   p.active_at.set(ps_now_ms())
   p.flash.set(1.0)
   if hostapi::platform() == 0 && pin_roots.get(wid) is Some(root) {

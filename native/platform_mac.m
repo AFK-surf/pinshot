@@ -638,7 +638,9 @@ void ps_let_close(int wid) {}
 void ps_pin_frames(int32_t wid, int32_t n) {
   (void)wid, (void)n;
 }
-void ps_follow(int32_t child_wid, int32_t parent_wid, int32_t w, int32_t h) {
+void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b);
+
+void ps_follow(int32_t child_wid, int32_t parent_wid, int32_t w, int32_t h, int32_t halo) {
   NSWindow *c = mb_app_window_of(child_wid);
   if (!c) return;
   if (c.parentWindow) [c.parentWindow removeChildWindow:c];
@@ -650,7 +652,9 @@ void ps_follow(int32_t child_wid, int32_t parent_wid, int32_t w, int32_t h) {
   CGFloat y = NSMinY(pf) - 2 - h;
   if (y < NSMinY(a)) y = NSMaxY(pf) + 2;
   if (y + h > NSMaxY(a)) y = NSMinY(pf);
-  [c setFrame:NSMakeRect(x, y, w, h) display:YES];
+  [c setFrame:NSInsetRect(NSMakeRect(x, y, w, h), -halo, -halo) display:YES];
+  int pad = (int)round(halo * c.backingScaleFactor);
+  ps_hit_inset(child_wid, pad, pad, pad, pad);
   // (a child window: moved with the pin, above it)
   [p addChildWindow:c ordered:NSWindowAbove];
 }
@@ -677,9 +681,7 @@ uint8_t *ps_window_label(int32_t x, int32_t y) {
       NSNumber *num = w[(id)kCGWindowNumber];
       if (!num || !ps_is_own_selectable_window_number(num.integerValue)) continue;
     }
-    NSString *owner = w[(id)kCGWindowOwnerName] ?: @"";
-    NSString *name = w[(id)kCGWindowName] ?: @"";
-    out = [NSString stringWithFormat:@"%@\t%@", owner, name];
+    out = w[(id)kCGWindowOwnerName];
     break;
   }
   if (list) CFRelease(list);

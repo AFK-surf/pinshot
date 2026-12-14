@@ -1,0 +1,106 @@
+let set_ink : Int64 = 0xF5F6F8FFL
+
+let set_muted : Int64 = 0xB2B7C2FFL
+
+let set_ground : Int64 = 0x141518FFL
+
+let set_card : Int64 = 0x222429FFL
+
+let ps_control_h : Double = 32.0
+let ps_control_r : Double = 8.0
+let ps_panel_r : Double = 12.0
+let ps_card_edge : Int64 = 0xFFFFFF22L
+
+let ps_panel_bg : Int64 = 0x18191DF7L
+let ps_panel_edge : Int64 = 0xFFFFFF2EL
+let ps_panel_shadow : (Double, Double, Int64) = (18.0, 4.0, 0x00000073L)
+let ps_panel_halo : (Double, Double, Double, Double) = ui::shadow_halo(ps_panel_shadow.0, ps_panel_shadow.1)
+
+let ps_badge_bg : Int64 = 0x18191DF2L
+let ps_badge_edge : Int64 = 0xFFFFFF2AL
+let ps_badge_shadow : (Double, Double, Int64) = (10.0, 3.0, 0x00000060L)
+
+let ps_focus : Int64 = 0x2F9BFFFFL
+let ps_highlight : Int64 = 0x8EC2FFFFL
+let ps_success : Int64 = 0x4CC38AFFL
+let ps_success_fill : Int64 = 0x1D8F52FFL
+let ps_warning : Int64 = 0xF5A524FFL
+let ps_danger : Int64 = 0xFF7B80FFL
+let ps_danger_fill : Int64 = 0xD43339FFL
+let ps_danger_hover : Int64 = 0xE5484DFFL
+let ps_primary : Int64 = 0x1472E0FFL
+let ps_primary_hover : Int64 = 0x1E80F0FFL
+let ps_primary_press : Int64 = 0x0E5EC0FFL
+
+fn ps_feedback(b : view::View) -> () -> Double {
+  hig_focus(b)
+  tactile_press(b, sink_px=1.0)
+  smooth_hover(b, ms=100.0)
+}
+
+fn ps_action_bg(b : view::View, hover : Double) -> Int64 {
+  if b.pressed() { ps_primary_press } else { mix_rgba(ps_primary, ps_primary_hover, hover) }
+}
+
+fn ps_segments(
+  parent : view::View,
+  at : () -> Int,
+  build : (view::View, Map[Int, view::View]) -> Unit,
+  watch~ : () -> Int = fn() { 0 },
+  snap~ : () -> Int = fn() { 0 },
+) -> Unit {
+  let _ = parent.box(fn(seg) {
+    let _ = seg
+    .row(view::Live::Is(true))
+    .gap(view::Live::Is(2.0))
+    .pad(view::Live::Is(2.0))
+    .radius(view::Live::Is(ps_control_r))
+    .ground(view::Live::Is(0x131417FFL))
+    .edge(view::Live::Is((1.0, 0xFFFFFF1AL)))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .shrink(view::Live::Is(0.0))
+    let views : Map[Int, view::View] = Map::new()
+    sliding_thumb(seg, at, views, 6.0, fn() { 0x3D414AFFL },
+      extra_watch=fn() { watch() * 2 + (if english.get() { 1 } else { 0 }) },
+      snap_watch=snap,
+    )
+    build(seg, views)
+  })
+}
+
+fn choice(parent : view::View, names : Array[String], at : () -> Int, pick : (Int) -> Unit) -> Unit {
+  ps_segments(parent, at, fn(seg, views) {
+    for i, name in names {
+      let _ = seg.box(fn(b) {
+        views[i] = b
+        let hov = smooth_hover(b)
+        let act = motion::eased_on(b, fn() { at() == i }, motion_tween(130.0))
+        hig_focus(b)
+        let _ = b
+        .height(view::Live::Is(Some(ps_control_h - 4.0)))
+        .padding(view::Live::Is((9.0, 0.0, 9.0, 0.0)))
+        .radius(view::Live::Is(6.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .presses(view::Live::Is(true))
+        .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+        .says(view::Live::By(fn() { Some(view::said(view::Role::Radio, label=tr(name), selected=at() == i)) }))
+        .on_press(fn() { pick(i) })
+        .ground(view::Live::By(fn() {
+          if at() == i {
+            0L
+          } else if b.pressed() {
+            0xFFFFFF18L
+          } else {
+            mix_rgba(0L, 0xFFFFFF0FL, hov())
+          }
+        }))
+        let _ = b.box(fn(t) {
+          let _ = t
+          .words(view::Live::By(fn() { tr(name) }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
+          .ink(view::Live::By(fn() { mix_rgba(set_muted, set_ink, dmax(act.shown(t), hov() * 0.45)) }))
+        })
+      })
+    }
+  }, snap=fn() { settings_tab.get() })
+}

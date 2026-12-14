@@ -7,7 +7,7 @@ let mag_rows : Int = 13
 
 let mag_cell : Double = 8.0
 
-let mag_round_px : Double = 6.0
+let mag_round : Double = 6.0
 
 fn mag_shown() -> Bool {
   if !capturing.get() || !overlay_seen.get() {
@@ -97,7 +97,7 @@ fn mag_picture() -> Option[pixels::Vector] {
   )
   let fw = w + o * 2.0
   let fh = h + o * 2.0
-  let r = mag_round_px * hair
+  let r = mag_round
   layers.push(
     fill_layer(
       round_rect_path(0.0, 0.0, fw, fh, r) + round_rect_path(hair, hair, fw - hair * 2.0, fh - hair * 2.0, r - hair),
@@ -120,7 +120,6 @@ fn magnifier(stage : view::View) -> Unit {
   let w = mag_cols.to_double() * mag_cell
   let h = mag_rows.to_double() * mag_cell
   let fw = fn() { w + 4.0 / mon_scale.get() }
-  let round = fn() { mag_round_px / mon_scale.get() }
   let tag_h = 22.0
   let gap = 4.0
   let _ = stage.box(fn(o) {
@@ -149,7 +148,7 @@ fn magnifier(stage : view::View) -> Unit {
         let _ = g
         .width(view::Live::By(fn() { Some(fw()) }))
         .height(view::Live::By(fn() { Some(h + 4.0 / mon_scale.get()) }))
-        .radius(view::Live::By(round))
+        .radius(view::Live::Is(mag_round))
         .shadow(view::Live::Is((14.0, 5.0, 0x00000059L)))
         .picture(view::Live::By(mag_picture))
       })
@@ -158,8 +157,9 @@ fn magnifier(stage : view::View) -> Unit {
         .row(view::Live::Is(true))
         .width(view::Live::By(fn() { Some(fw()) }))
         .height(view::Live::Is(Some(tag_h)))
-        .radius(view::Live::By(round))
-        .shadow(view::Live::Is((10.0, 3.0, 0x00000040L)))
+        .radius(view::Live::Is(mag_round))
+        .edge(view::Live::Is((1.0, ps_badge_edge)))
+        .shadow(view::Live::Is(ps_badge_shadow))
         let _ = tag.box(fn(l) {
           let _ = l
           .row(view::Live::Is(true))
@@ -168,7 +168,7 @@ fn magnifier(stage : view::View) -> Unit {
           .lies_along(view::Live::Is(view::Lies::Middle))
           .ground(view::Live::Is(accent))
           .corners(view::Live::By(fn() {
-            let r = round()
+            let r = mag_round
             Some((r, 0.0, 0.0, r))
           }))
           mag_text(l, fn() {
@@ -191,9 +191,9 @@ fn magnifier(stage : view::View) -> Unit {
           .gap(view::Live::Is(5.0))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .padding(view::Live::Is((7.0, 0.0, 7.0, 0.0)))
-          .ground(view::Live::Is(0x1A1B1FF2L))
+          .ground(view::Live::Is(ps_badge_bg))
           .corners(view::Live::By(fn() {
-            let r = round()
+            let r = mag_round
             Some((0.0, r, r, 0.0))
           }))
           let _ = r.box(fn(sw) {

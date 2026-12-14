@@ -8,11 +8,7 @@ let toast_text : signals::Signal[String] = signals::signal("")
 
 let toast_generation : signals::Signal[Int] = signals::signal(0)
 
-let toast_shadow_blur : Double = 9.0
-
-let toast_shadow_dy : Double = 3.0
-
-let toast_halo : (Double, Double, Double, Double) = ui::shadow_halo(toast_shadow_blur, toast_shadow_dy)
+let toast_halo : (Double, Double, Double, Double) = ps_panel_halo
 
 let toast_pad_x : Double = toast_halo.0
 
@@ -20,9 +16,9 @@ let toast_pad_t : Double = toast_halo.1
 
 let toast_pad_b : Double = toast_halo.3
 
-let toast_pill_h : Double = 34.0
+let toast_pill_h : Double = 70.0
 
-let toast_w : Double = 360.0
+let toast_w : Double = 440.0
 
 let toast_h : Double = toast_pill_h + toast_pad_t + toast_pad_b
 
@@ -62,17 +58,18 @@ fn toast_window(root : view::View) -> Unit {
     .lies_along(view::Live::Is(view::Lies::Start))
     let _ = g.box(fn(pill) {
       let _ = pill
-      .height(view::Live::Is(Some(toast_pill_h)))
-      .padding(view::Live::Is((16.0, 0.0, 16.0, 0.0)))
-      .radius(view::Live::Is(11.0))
-      .ground(view::Live::Is(0x1E2026F2L))
-      .edge(view::Live::Is((1.0, 0xFFFFFF22L)))
-      .shadow(view::Live::Is((toast_shadow_blur, toast_shadow_dy, 0x00000060L)))
+      .min_height(view::Live::Is(Some(34.0)))
+      .max_width(view::Live::Is(Some(toast_w - 2.0 * toast_pad_x)))
+      .padding(view::Live::Is((16.0, 8.0, 16.0, 8.0)))
+      .radius(view::Live::Is(ps_panel_r))
+      .ground(view::Live::Is(ps_panel_bg))
+      .edge(view::Live::Is((1.0, ps_panel_edge)))
+      .shadow(view::Live::Is(ps_panel_shadow))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Middle))
       let _ = pill.box(fn(t) {
         let _ = t
-        .words(view::Live::By(fn() { toast_text.get() }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 18.0, wrap: false })
+        .words(view::Live::By(fn() { toast_text.get() }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 18.0, wrap: true })
         .ink(view::Live::Is(0xF3F5F8FFL))
       })
     })

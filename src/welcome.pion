@@ -34,11 +34,11 @@ fn welcome_keycap(parent : view::View, text : () -> String, ok : () -> Bool) -> 
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
     .ground(view::Live::Is(0x141518FFL))
-    .edge(view::Live::By(fn() { (1.0, if ok() { 0xFFFFFF26L } else { 0xE5A54580L }) }))
+    .edge(view::Live::By(fn() { (1.0, if ok() { 0xFFFFFF26L } else { 0xF5A52480L }) }))
     let _ = k.box(fn(t) {
       let _ = t
       .words(view::Live::By(text), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
-      .ink(view::Live::By(fn() { if ok() { set_ink } else { 0xE5A545FFL } }))
+      .ink(view::Live::By(fn() { if ok() { set_ink } else { ps_warning } }))
     })
   })
 }
@@ -49,9 +49,9 @@ fn welcome_button(parent : view::View, label : () -> String, primary : Bool, pre
     tactile_press(b)
     hig_focus(b)
     let _ = b.key_context("Button")
-    .height(view::Live::Is(Some(32.0)))
+    .height(view::Live::Is(Some(ps_control_h)))
     .padding(view::Live::Is((if primary { 16.0 } else { 14.0 }, 0.0, if primary { 16.0 } else { 14.0 }, 0.0)))
-    .radius(view::Live::Is(8.0))
+    .radius(view::Live::Is(ps_control_r))
     .shrink(view::Live::Is(0.0))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
@@ -61,7 +61,7 @@ fn welcome_button(parent : view::View, label : () -> String, primary : Bool, pre
     .on_press(press)
     .ground(view::Live::By(fn() {
       if primary {
-        if b.pressed() { 0x2584E6FFL } else { mix_rgba(0x2F9BFFFFL, 0x49AAFFFFL, hov()) }
+        ps_action_bg(b, hov())
       } else if b.pressed() {
         0x3F434FFFL
       } else {
@@ -98,15 +98,16 @@ fn welcome_window(root : view::View) -> Unit {
         .height(view::Live::Is(Some(42.0)))
         .shrink(view::Live::Is(0.0))
         .radius(view::Live::Is(11.0))
-        .ground(view::Live::Is(0x22C55E1CL))
-        .edge(view::Live::Is((1.0, 0x22C55E4AL)))
+        .ground(view::Live::Is(0x4CC38A1CL))
+        .edge(view::Live::Is((1.0, 0x4CC38A4AL)))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
         let _ = badge.box(fn(ic) {
           let _ = ic
           .width(view::Live::Is(Some(20.0)))
           .height(view::Live::Is(Some(20.0)))
-          .picture(view::Live::Is(Some(pixels::Vector::{ w: 16.0, h: 16.0, layers: [stroke_layer("M3.4 8.5L6.6 11.7L12.8 5.2", 0x4ADE80FFL, 2.0)] })))
+          .picture(view::Live::Is(Some(glyph("check"))))
+          .tint(view::Live::Is(ps_success))
         })
       })
       let _ = hdr.box(fn(col) {
@@ -126,8 +127,8 @@ fn welcome_window(root : view::View) -> Unit {
       set_row(g, "贴剪贴板图片", fn(r) {
         welcome_keycap(r, fn() { key_words(settings.get().pin_key, pin_choices) }, fn() { pin_key_ok.get() })
       })
-      set_row(g, "开机时启动", fn(r) {
-        switch(r, fn() { autostart.get() }, fn(on) {
+      set_row(g, startup_label(), fn(r) {
+        switch(r, startup_label(), fn() { autostart.get() }, fn(on) {
           if ps_set_autostart(if on { 1 } else { 0 }) == 1 {
             autostart.set(on)
           }

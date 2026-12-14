@@ -47,7 +47,7 @@ fn rec_compact_test_done(t : ui::Tester, saved : (Rect, Rect, Double)) -> Unit {
 
 fn rec_compact_card(t : ui::Tester) -> Option[ui::Laid] {
   for b in t.boxes_held() {
-    if (b.w - rec_compact_w).abs() < 0.5 && (b.h - rec_compact_h).abs() < 0.5 && (b.radius - 14.0).abs() < 0.01 {
+    if (b.w - rec_compact_w).abs() < 0.5 && (b.h - rec_compact_h).abs() < 0.5 && (b.radius - ps_panel_r).abs() < 0.01 {
       return Some(b)
     }
   }
@@ -82,7 +82,7 @@ test "record: an export running past 600ms folds into a 360x60 bar and stays so 
   rec_exp_pct.set(42)
   t.frame(ms=400.0)
   if rec_compact_card(t).is_none() {
-    panic("no 360x60 bar with 14pt corners is drawn while folded")
+    panic("no 360x60 bar with panel corners is drawn while folded")
   }
   if t.find("正在导出 MP4").is_none() || t.find("42%").is_none() {
     panic("the folded bar does not say what it exports and how far it has got")
