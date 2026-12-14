@@ -1219,11 +1219,11 @@ fn pin_active(wid : Int, on : Bool) -> Unit {
   }
 }
 
-fn ocr_sel_down(p : Pin, u : Double, v : Double, pw : Double, ph : Double, x : Double, y : Double, beside~ : Bool = false) -> Bool {
+fn ocr_sel_down(p : Pin, u : Double, v : Double, pw : Double, ph : Double, x : Double, y : Double) -> Bool {
   match pin_sel_state(p) {
     Ready(ws, _) if ws.length() > 0 => {
       let hit = ocr_hit_word(ws, u, v, pw, ph)
-      let anchor = if hit >= 0 || !beside { hit } else { ocr_nearest_word(ws, u, v) }
+      let anchor = if hit >= 0 { hit } else { ocr_nearest_word(ws, u, v) }
       if anchor >= 0 {
         p.ocr_selecting.v = true
         p.ocr_anchor.v = anchor

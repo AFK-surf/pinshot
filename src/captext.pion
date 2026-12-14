@@ -195,7 +195,7 @@ fn cap_text_drag(p : Pin, d : view::Drag, x : Double, y : Double) -> Unit {
     Down => {
       p.ocr_selecting.v = false
       if r.contains(x, y) {
-        let _ = ocr_sel_down(p, u, v, pw, ph, d.x, d.y, beside=true)
+        let _ = ocr_sel_down(p, u, v, pw, ph, d.x, d.y)
       } else {
         p.ocr_sel.set(None)
       }
