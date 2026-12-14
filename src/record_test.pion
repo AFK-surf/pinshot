@@ -746,7 +746,7 @@ test "record: a failed export retries on Enter and asks before Esc discards it; 
   rec_master_bytes.set(4.0 * 1024.0 * 1024.0)
   rec_ms.set(8000)
   rec_err.set("导出失败")
-  if rec_enter_does(7) != "export" || rec_enter_does(4) != "export" || rec_enter_does(6) != "close" {
+  if rec_enter_does(7) != "export" || rec_enter_does(4) != "export" || rec_enter_does(6) != "copy" {
     panic("Enter: 4 -> \{rec_enter_does(4)}, 6 -> \{rec_enter_does(6)}, 7 -> \{rec_enter_does(7)}")
   }
   rec_phase.set(7)
@@ -912,7 +912,7 @@ test "record: export options open from the summary chip, pick without closing, a
   rec_exp_scale.set(saved.3)
 }
 
-test "record: primary button exports without copying; exported state offers Copy, Show and Done and restores cached combos" {
+test "record: primary button exports without copying; exported state promotes Copy to primary with icon controls" {
   let saved = (rec_part.v, rec_exp_fmt.untracked(), rec_exp_qual.untracked(), rec_exp_scale.untracked(), rec_exp_gif_fps.untracked(), rec_exp_gif_scale.untracked())
   rec_test_reset_editor()
   english.set(false)
@@ -953,8 +953,15 @@ test "record: primary button exports without copying; exported state offers Copy
   if rec_phase.untracked() != 6 || rec_last_copied_key.v != "" || rec_copied_note.untracked() {
     panic("exporting alone should not mark clipboard copied: phase=\{rec_phase.untracked()} key=\{rec_last_copied_key.v} note=\{rec_copied_note.untracked()}")
   }
-  if t.find("已导出").is_none() || t.query(view::Role::Button, label=tr("复制")).is_none() || t.query(view::Role::Button, label=tr("显示")).is_none() || t.query(view::Role::Button, label=tr("完成")).is_none() {
-    panic("phase 6 should show Exported status and Copy / Show / Done buttons")
+  let show_btn = match t.query(view::Role::Button, label=tr("显示")) {
+    Some(n) => n
+    None => panic("phase 6 editor missing Show icon button")
+  }
+  if (show_btn.rect.2 - 32.0).abs() > 0.5 || (show_btn.rect.3 - 32.0).abs() > 0.5 {
+    panic("phase 6 editor Show button should be a 32x32 icon button, got \{show_btn.rect.2}x\{show_btn.rect.3}")
+  }
+  if t.find("已导出").is_none() || t.query(view::Role::Button, label=tr("复制")).is_none() || t.query(view::Role::Button, label=tr("完成")).is_some() {
+    panic("phase 6 should show Exported status and Copy primary button (no Done button)")
   }
   rec_copied_note.set(true)
   t.frame(ms=16.0)
