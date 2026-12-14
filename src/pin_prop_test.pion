@@ -54,7 +54,7 @@ test "prop: the native picture orientation agrees with the Pion fallback" {
     for shown in [0, 1] {
       let native = ps_picture_oriented(png, t, if f { 1 } else { 0 }, shown)
       if native.length() == 0 {
-        if hostapi::platform() == 0 {
+        if is_mac() {
           fail("macOS could not orient a PNG")
         }
         continue
@@ -69,7 +69,7 @@ test "prop: the native picture orientation agrees with the Pion fallback" {
       checked += 1
     }
   }
-  if hostapi::platform() == 0 && checked == 0 {
+  if is_mac() && checked == 0 {
     fail("nothing compared")
   }
 }
@@ -152,6 +152,6 @@ test "prop: reading a damaged BMP never crashes and never claims more pixels tha
       Some((w, h, px)) => if w <= 0 || h <= 0 || px.length() != w * h * 4 { fail("bmp_rgba claims \{w}x\{h} with \{px.length()} bytes") }
       None => ()
     }
-    let _ = picture_size(data)
+    let _ = pixels::image_size(data)
   }
 }

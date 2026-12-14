@@ -1,0 +1,102 @@
+fn mp4_words(words : Array[Int]) -> String {
+  let b = StringBuilder::new()
+  for w in words {
+    for shift in [24, 16, 8, 0] {
+      b.write_byte(((w >> shift) & 255) as Byte)
+    }
+  }
+  b.to_string()
+}
+
+fn mp4_box(kind : String, body : String) -> String {
+  mp4_words([body.length() + 8]) + kind + body
+}
+
+fn mp4_fixture(codec : String, config : String, count~ : Int = 4, run~ : Int = 4, sync~ : Int = 3) -> Bytes {
+  let entry = mp4_words([0, 0, 0, 0, 0, 0, (640 << 16) | 360]) +
+    mp4_words(Array::make(12, 0)) + "xx" + mp4_box(config, "data")
+  let tables = mp4_box("stsd", mp4_words([0, 1]) + mp4_box(codec, entry)) +
+    mp4_box("stts", mp4_words([0, 1, run, 40])) +
+    mp4_box("ctts", mp4_words([1 << 24, 1, 4, -5])) +
+    mp4_box("stsz", mp4_words([0, 0, count, 6, 5, 4, 3])) +
+    mp4_box("stss", mp4_words([0, 2, 1, sync])) +
+    mp4_box("stsc", mp4_words([0, 1, 1, 2, 1])) +
+    mp4_box("co64", mp4_words([0, 2, 1, 10, 1, 40]))
+  let header = mp4_words([0, 0, 0, 1000])
+  let mdia = mp4_box("hdlr", mp4_words([0, 0]) + "vide") + mp4_box("mdhd", header) +
+    mp4_box("minf", mp4_box("stbl", tables))
+  let edit = mp4_box("edts", mp4_box("elst", mp4_words([0, 2, 30, -1, 65536, 160, 25, 65536])))
+  (mp4_box("mvhd", header) + mp4_box("trak", edit + mp4_box("mdia", mdia))).to_bytes()
+}
+
+test "player: read only headers and moov past a 4 GiB mdat, then seek by edited PTS" {
+  for pair in [("avc1", "avcC"), ("hvc1", "hvcC"), ("av01", "av1C")] {
+    let (codec, config) = pair
+    let b = mp4_fixture(codec, config)
+    let mdat = (mp4_words([1]) + "mdat" + mp4_words([1, 50])).to_bytes()
+    let moov = mp4_box("moov", b.to_string()).to_bytes()
+    let total = 4294967346L + moov.length().to_int64()
+    let read = fn(at : Double, len : Int) {
+      if at == 0.0 && len == 16 { mdat }
+      else if at == 4294967346.0 && len == 16 { moov.slice(0, 16) }
+      else if at == 4294967354.0 && len == b.length() { b }
+      else { panic("unexpected master read") }
+    }
+    guard rp_mp4_video_track(total, read) is Some(t) else { panic("no video track") }
+    assert_eq(t.codec, codec)
+    assert_eq(t.config.to_string(), "data")
+    assert_eq((t.width, t.height, t.samples.length()), (640, 360, 4))
+    assert_eq(t.samples[1].at, 4294967312.0)
+    assert_eq(t.samples[3].at, 4294967340.0)
+    assert_eq(t.samples[3].size, 3)
+    assert_eq(rp_sample_ms(t, 0), 0.0)
+    assert_eq(rp_sample_at(t, 79.9), 1)
+    assert_eq(rp_sample_at(t, 80.0), 2)
+    assert_eq(rp_sample_at(t, 5000.0), 3)
+    assert_eq(rp_key_before(t, 1), 0)
+    assert_eq(rp_key_before(t, 3), 2)
+  }
+}
+
+test "player: malformed sample tables and short reads fall back before decoding" {
+  let total = 4294967346L
+  let b = mp4_fixture("avc1", "avcC")
+  assert_true(rp_video_track(b, total - 4L).is_none())
+  for bad in [
+    mp4_fixture("avc1", "hvcC"), mp4_fixture("avc1", "avcC", count=2147483647),
+    mp4_fixture("avc1", "avcC", run=5), mp4_fixture("avc1", "avcC", sync=0),
+  ] {
+    assert_true(rp_video_track(bad, total).is_none())
+  }
+  for n in 0..<b.length() {
+    assert_true(rp_video_track(b.slice(0, n), total).is_none())
+  }
+  assert_true(rp_mp4_video_track(16L, fn(_, _) { (mp4_words([1]) + "moov").to_bytes() }).is_none())
+  assert_true(rp_mp4_video_track(100L, fn(_, _) { (mp4_words([100]) + "moov").to_bytes() }).is_none())
+}
+
+test "player: closing cancels a pending seek even if a new session waits for the same timestamp" {
+  let t = ui::Tester::tree(fn(root) { player.root = Some(root) }, w=120.0, h=120.0)
+  t.frame()
+  guard rp_video_track(mp4_fixture("avc1", "avcC"), 4294967346L) is Some(track) else { panic("no track") }
+  player.track = Some(track)
+  player.stream = Some(ui::Stream::new(shown=fn(_) {}, broken=fn() {}))
+  timeline.ms.set(160)
+  timeline.playing.set(false)
+  player.waiting = 0.0
+  player.waited_at = hostapi::now()
+  rec_player_seek(40.0)
+  rec_player_seek(80.0)
+  assert_eq(player.step_to, Some(80.0))
+  rec_player_close()
+  assert_true(player.stream.is_none() && player.track.is_none() && player.root.is_none())
+  player.waiting = 0.0
+  player.step_to = Some(120.0)
+  t.frame(ms=350.0)
+  assert_eq(player.step_to, Some(120.0))
+  assert_eq(timeline.at.untracked(), 80)
+  rec_player_close()
+  timeline.ms.set(0)
+  timeline.at.set(0)
+  t.dispose()
+}

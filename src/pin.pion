@@ -126,8 +126,6 @@ fn open_pin(
   }
 }
 
-/// A pin's picture and state, with no window yet: the capture's text keeps one while it is read, and shows it as a
-/// pin when it is pinned.
 fn new_pin(png : Bytes, w : Int, h : Int, zoom~ : Double = 1.0, source~ : String = "") -> Pin {
   pin_n.v += 1
   let key = "mem:pin:\{pin_n.v}"
@@ -190,7 +188,6 @@ fn pin_what(p : Pin) -> String {
   str_slice_bytes(p.key_first, 4, p.key_first.length())
 }
 
-/// Whether `p` is still kept: one of the pins open, or the capture's text.
 fn pin_alive(p : Pin) -> Bool {
   if p.wid.v > 0 {
     match pin_of_wid(p.wid.v) {
@@ -205,7 +202,6 @@ fn pin_alive(p : Pin) -> Bool {
   }
 }
 
-/// Pin `p` opened in a window at `x`, `y` (screen pixels).
 fn show_pin(p : Pin, x : Int, y : Int, zoom~ : Double = 1.0) -> Unit {
   let what = pin_what(p)
   let (w, h) = (p.w, p.h)
@@ -244,7 +240,7 @@ fn pin_clipboard() -> Unit {
   let b = if ui::env("PINSHOT_TEST_NO_CLIP") != "" {
     bytes_from_arr([])
   } else if ui::env("PINSHOT_TEST_PIN_FILE") != "" {
-    ps_read_file(cstr(ui::env("PINSHOT_TEST_PIN_FILE")))
+    ps_read_file(ui::env("PINSHOT_TEST_PIN_FILE"))
   } else {
     ps_clipboard_image()
   }
@@ -253,7 +249,7 @@ fn pin_clipboard() -> Unit {
     toast(tr("剪贴板里没有图片"))
     return
   }
-  let p = numbers_of(text_of(ps_pointer()))
+  let p = numbers_of(ps_pointer())
   let (x, y) = if p.length() == 2 { (p[0].to_int() - w / 2, p[1].to_int() - h / 2) } else { (100, 100) }
   open_pin(b, x, y, w, h)
   if ui::env("PINSHOT_TEST") != "" && ui::env("PINSHOT_TEST_TRANSLATE") != "" {
@@ -332,7 +328,7 @@ fn pins_toggle() -> Unit {
 }
 
 fn ps_place_show(wid : Int) -> Unit {
-  let r = numbers_of(text_of(ps_window_rect(wid)))
+  let r = numbers_of(ps_window_rect(wid))
   if r.length() >= 4 {
     ps_place(wid, r[0].to_int(), r[1].to_int(), r[2].to_int(), r[3].to_int(), 1, 0)
   }
@@ -341,14 +337,14 @@ fn ps_place_show(wid : Int) -> Unit {
 fn zoom_pin(p : Pin, zx : Double, zy : Double) -> Unit {
   let zx = clamp(zx, 0.1, 8.0)
   let zy = clamp(zy, 0.1, 8.0)
-  let r = numbers_of(text_of(ps_window_rect(p.wid.v)))
+  let r = numbers_of(ps_window_rect(p.wid.v))
   if r.length() < 4 {
     return
   }
   let (x, y, w, h) = (r[0], r[1], r[2], r[3])
   let nw = dmax(16.0, (p.w.to_double() * zx).round())
   let nh = dmax(16.0, (p.h.to_double() * zy).round())
-  let q = numbers_of(text_of(ps_pointer()))
+  let q = numbers_of(ps_pointer())
   let (ax, ay) = if q.length() == 2 && q[0] >= x && q[0] < x + w && q[1] >= y && q[1] < y + h {
     (q[0], q[1])
   } else {
@@ -373,7 +369,7 @@ fn scale_pin(p : Pin, k : Double) -> Unit {
 }
 
 fn orient_pin(p : Pin, turns : Int, flipped : Bool, zx : Double, zy : Double) -> Unit {
-  let r = numbers_of(text_of(ps_window_rect(p.wid.v)))
+  let r = numbers_of(ps_window_rect(p.wid.v))
   if r.length() < 4 {
     return
   }
@@ -509,7 +505,7 @@ fn shown_bytes(w : Int, h : Int, px : Bytes) -> Bytes {
       break
     }
   }
-  if !solid || hostapi::platform() != 3 {
+  if !solid || !is_win() {
     return pixels::png(w, h, pixels::bytes_to_fixed(px))
   }
   let size = 54 + n * 4
@@ -611,8 +607,8 @@ fn bmp_rgba(b : Bytes) -> Option[(Int, Int, Bytes)] {
 }
 
 fn pin_pointer_uv(p : Pin) -> (Int, Double, Double, Double, Double) {
-  let r = numbers_of(text_of(ps_window_rect(p.wid.v)))
-  let q = numbers_of(text_of(ps_pointer()))
+  let r = numbers_of(ps_window_rect(p.wid.v))
+  let q = numbers_of(ps_pointer())
   if r.length() < 5 || q.length() < 2 {
     return (0, -1.0, -1.0, 0.0, 0.0)
   }
@@ -645,7 +641,7 @@ fn edge_cursor(e : Int) -> view::Cursor {
 }
 
 fn size_pin(p : Pin, s : PinSizing) -> Unit {
-  let q = numbers_of(text_of(ps_pointer()))
+  let q = numbers_of(ps_pointer())
   if q.length() < 2 || s.w <= 0.0 || s.h <= 0.0 {
     return
   }
@@ -730,7 +726,7 @@ fn set_alpha(p : Pin, a : Int) -> Unit {
 fn copy_picture(png : Bytes) -> Unit {
   let test_to = ui::env("PINSHOT_TEST_COPY")
   if test_to != "" {
-    let _ = ps_write_file(cstr(test_to), png)
+    let _ = ps_write_file(test_to, png)
   } else {
     hostapi::clipboard_set_image(png)
   }
@@ -742,7 +738,7 @@ fn copy_pin(p : Pin) -> Unit {
 
 fn save_pin(p : Pin) -> Unit {
   let s = settings.untracked()
-  let path = text_of(ps_save_dialog(p.wid.v, cstr(s.save_dir), cstr(file_name())))
+  let path = ps_save_dialog(p.wid.v, s.save_dir, file_name())
   if path != "" {
     write_picture_file(path, pin_out_picture(p))
   }
@@ -813,7 +809,7 @@ fn pin_menu(p : Pin) -> Unit {
   ] {
     lines.push(item)
   }
-  let chose = text_of(ps_popup_menu(p.wid.v, utf8_encode(menu_lines(lines))))
+  let chose = ps_popup_menu(p.wid.v, menu_lines(lines))
   match chose {
     "select-all" => pin_select_all(p)
     "copy-sel" => { let _ = pin_copy_ocr_selected(p) }
@@ -960,8 +956,8 @@ fn pin_window(wid : Int, what : String) -> (view::View) -> Unit {
         let (e, pu, pv, ppw, pph) = pin_pointer_uv(p)
         p.edge.set(e)
         if e != 0 {
-          let r = numbers_of(text_of(ps_window_rect(wid)))
-          let q = numbers_of(text_of(ps_pointer()))
+          let r = numbers_of(ps_window_rect(wid))
+          let q = numbers_of(ps_pointer())
           if r.length() >= 4 && q.length() >= 2 {
             p.sizing.v = Some(PinSizing::{
               edge: e,
@@ -1118,7 +1114,7 @@ fn pin_keys() -> view::Keymap {
 }
 
 fn nudge_pin(p : Pin, dx : Int, dy : Int) -> Unit {
-  let r = numbers_of(text_of(ps_window_rect(p.wid.v)))
+  let r = numbers_of(ps_window_rect(p.wid.v))
   if r.length() < 4 {
     return
   }
@@ -1210,7 +1206,7 @@ fn pin_active(wid : Int, on : Bool) -> Unit {
   if reduce_motion() { return }
   p.active_at.set(ps_now_ms())
   p.flash.set(1.0)
-  if hostapi::platform() == 0 && pin_roots.get(wid) is Some(root) {
+  if is_mac() && pin_roots.get(wid) is Some(root) {
     let since = p.active_at.untracked()
     let advance_ref : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
     advance_ref.v = fn() {
@@ -1223,8 +1219,6 @@ fn pin_active(wid : Int, on : Bool) -> Unit {
   }
 }
 
-/// A press on pin text `p` at (`u`, `v`) of its picture (`pw` x `ph` points, the press at `x`, `y`): a selection begun
-/// at the word under it (true), or the selection let go of (false: the press is the window's).
 fn ocr_sel_down(p : Pin, u : Double, v : Double, pw : Double, ph : Double, x : Double, y : Double, beside~ : Bool = false) -> Bool {
   match pin_sel_state(p) {
     Ready(ws, _) if ws.length() > 0 => {
@@ -1249,8 +1243,6 @@ fn ocr_sel_down(p : Pin, u : Double, v : Double, pw : Double, ph : Double, x : D
   false
 }
 
-/// The selection begun by `ocr_sel_down` carried on by drag `d`, now at (`u`, `v`): stretched while it moves; on its
-/// release, a click (one, two or three: none, the word, the line).
 fn ocr_sel_drag(p : Pin, d : view::Drag, u : Double, v : Double) -> Unit {
   ocr_sel_move(p, d.kind == view::DragIs::Moved, d.x, d.y, d.at, u, v)
 }

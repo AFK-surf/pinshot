@@ -10,14 +10,14 @@ pub fn main(world : World) -> Int {
   if handle_install_cli() {
     return 0
   }
-  let args = text_of(ps_args()).split("\n")
+  let args = ps_args().split("\n")
   if args.length() > 0 && args[0] == "--bench" {
     bench()
     ps_quit()
     return 0
   }
   if args.length() > 1 && args[0] == "--ocr" {
-    println(text_of(ps_ocr_now(ps_read_file(cstr(args[1])))))
+    println(ps_ocr_now(ps_read_file(args[1])))
     ps_quit()
     return 0
   }
@@ -56,7 +56,7 @@ pub fn main(world : World) -> Int {
       rec_fps_window
     } else if what == "rec_size" {
       rec_size_window
-    } else if str_has_prefix(what, "bar:") {
+    } else if what.starts_with("bar:") {
       ocr_bar_window(str_slice_bytes(what, 4, what.length()))
     } else {
       pin_window(wid, what)
@@ -70,7 +70,7 @@ pub fn main(world : World) -> Int {
     if wid == settings_wid.v {
       settings_wid.v = 0
       tr_settings_flush()
-      if recording.untracked() != 0 {
+      if capturing_hotkey.untracked() != 0 {
         stop_recording()
         apply_keys()
       }
@@ -86,16 +86,16 @@ pub fn main(world : World) -> Int {
     if wid == long_wid.v {
       long_gone()
     }
-    if wid == rec_wid.v {
+    if wid == rec_ui.wid {
       rec_gone()
     }
-    if wid == rec_fps_wid.v {
-      rec_fps_wid.v = 0
-      rec_fps_open.set(false)
+    if wid == rec_ui.fps_wid {
+      rec_ui.fps_wid = 0
+      rec_ui.fps_open.set(false)
     }
-    if wid == rec_size_wid.v {
-      rec_size_wid.v = 0
-      rec_aspect_open.set(false)
+    if wid == rec_ui.size_wid {
+      rec_ui.size_wid = 0
+      rec_ui.aspect_open.set(false)
     }
     pin_gone(wid)
     for k in pins.keys() {
@@ -228,7 +228,7 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
       let how = jstr(o, "how", "cancel")
       key_pressed(how, n("mods"), n("vk"))
     }
-    "fetching" | "fetched" | "setup-ended" => update_told(what, o, bytes)
+    "fetching" | "fetched" => update_told(what, o, bytes)
     "update-tick" => update_tick()
     "close" => {
       let w = jnum(o, "wid", -1.0)
@@ -245,12 +245,12 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
           close_window(wid)
         } else if wid == welcome_wid.v {
           close_welcome()
-        } else if wid == rec_wid.v {
+        } else if wid == rec_ui.wid {
           rec_cancel()
-        } else if wid == rec_fps_wid.v {
-          rec_fps_open.set(false)
-        } else if wid == rec_size_wid.v {
-          rec_aspect_open.set(false)
+        } else if wid == rec_ui.fps_wid {
+          rec_ui.fps_open.set(false)
+        } else if wid == rec_ui.size_wid {
+          rec_ui.aspect_open.set(false)
         } else {
           close_pin(wid)
         }
@@ -265,7 +265,7 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
         "pin-restore" => restore_pin()
         "pins" => pins_toggle()
         "settings" => open_settings()
-        "folder" => ps_reveal(cstr(settings.untracked().save_dir))
+        "folder" => ps_reveal(settings.untracked().save_dir)
         "check-update" => {
           open_settings(tab=tray_menu_tab("check-update"))
           check_update(true)
@@ -284,7 +284,7 @@ fn bench() -> Unit {
     let _ = ps_capture_now()
     let b = ps_capture_take()
     times.push(ps_now_ms() - t0)
-    println("bench: \{text_of(ps_capture_info())}")
+    println("bench: \{ps_capture_info()}")
     let _ = b
     ps_capture_release()
   }
@@ -292,10 +292,10 @@ fn bench() -> Unit {
   let t1 = ps_now_ms()
   let mut n = 0
   for _ in 0..<10 {
-    n = parse_windows(text_of(ps_windows())).length()
+    n = parse_windows(ps_windows()).length()
   }
   let wins = (ps_now_ms() - t1) / 10.0
-  println("bench: screen \{text_of(ps_capture_info())}")
+  println("bench: screen \{ps_capture_info()}")
   let sb = StringBuilder::new()
   for i, t in times {
     if i > 0 { sb.write_string(", ") }
@@ -303,7 +303,7 @@ fn bench() -> Unit {
   }
   println("bench: take+hand over (ms): " + sb.to_string())
   println("bench: windows listed: \{n} in \{num(wins)} ms")
-  println("bench: memory ws,private: \{text_of(ps_memory())}")
+  println("bench: memory ws,private: \{ps_memory()}")
 }
 
 let started_with_settings : signals::Ref[Bool] = signals::ref_new(false)

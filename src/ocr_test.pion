@@ -44,7 +44,7 @@ test "translate: an older file's key moves to the custom endpoint only by its ba
     let got = tr_settings_settled(s)
     let older = llm == ""
     let host = url_host(base)
-    if !older || trim_ws(base) == "" || host == "api.openai.com" {
+    if !older || base.trim() == "" || host == "api.openai.com" {
       if got.tr_key_openai != ko || got.tr_key_custom != kc || got.tr_model_openai != mo {
         panic("keys moved for llm='\{llm}' base='\{base}': openai '\{got.tr_key_openai}' custom '\{got.tr_key_custom}'")
       }
@@ -289,7 +289,7 @@ test "translate: a cancelled translation asks for no further pieces" {
         panic("whole translation: asked \{asked.v} of \{pieces}, finished \{finished.v}, \{got.v.length()} lines")
       }
       for i, l in lines {
-        if got.v[i] != "T" + trim_ws(l) {
+        if got.v[i] != "T" + l.trim() {
           panic("line \{i} came back as another")
         }
       }
@@ -512,7 +512,7 @@ test "translate: a drawing cleared or given up lets go of its words at once" {
       2 =>
         if reqs.length() > 0 {
           let q = reqs[r.int(0, reqs.length() - 1)]
-          tr_words_told(jobj("{\"id\":\{q}}"), Some(utf8_encode("0\t0\t0\t0.1\t0.1\t0.2\t0.1\tw\n")))
+          tr_words_told(jobj("{\"id\":\{q}}"), Some("0\t0\t0\t0.1\t0.1\t0.2\t0.1\tw\n".to_bytes()))
         }
       3 => {
         let had = p.tr_req.v
@@ -707,4 +707,33 @@ test "ocr: reading leaves room for the close button without Translate" {
   let close = t.get(view::Role::Button, label=tr("退出提取文字"))
   assert_true(close.rect.0 >= 0.0 && close.rect.0 + close.rect.2 <= width && close.rect.2 >= 27.0)
   t.dispose()
+}
+
+test "ocr box parsing, joining and hit-testing" {
+  let sample = "0\t0\t0.10\t0.10\t0.05\t0.08\t你\n0\t0\t0.15\t0.10\t0.05\t0.08\t好\n0\t1\t0.22\t0.10\t0.18\t0.08\tPinShot\n1\t0\t0.10\t0.30\t0.20\t0.08\tLive\n1\t1\t0.33\t0.30\t0.18\t0.08\tText\n"
+  let ws = ocr_parse_boxes(sample)
+  assert_eq(ws.length(), 5)
+  assert_eq(ocr_full_text(ws), "你好 PinShot\nLive Text")
+  assert_eq(ocr_text_range(ws, 2, 0), "你好 PinShot")
+  assert_eq(ocr_text_range(ws, 1, 3), "好 PinShot\nLive")
+  assert_eq(ocr_hit_word(ws, 0.12, 0.14, 400.0, 200.0), 0)
+  assert_eq(ocr_hit_word(ws, 0.21, 0.14, 400.0, 200.0), 1)
+  assert_eq(ocr_hit_word(ws, 0.90, 0.90, 400.0, 200.0), -1)
+  assert_eq(ocr_nearest_word(ws, 0.95, 0.14), 2)
+  assert_eq(ocr_nearest_word(ws, 0.02, 0.34), 3)
+  let r0 = ocr_token_range(ws, 0)
+  assert_true(r0.0 == 0 && r0.1 == 1)
+  let r2 = ocr_token_range(ws, 2)
+  assert_true(r2.0 == 2 && r2.1 == 2)
+  let l0 = ocr_line_range(ws, 0)
+  assert_true(l0.0 == 0 && l0.1 == 2)
+  let l4 = ocr_line_range(ws, 4)
+  assert_true(l4.0 == 3 && l4.1 == 4)
+}
+
+test "ocr hit: a press on the end of a word picks it, not the narrow word touching it" {
+  let ws = ocr_parse_boxes("0\t0\t0.10\t0.10\t0.20\t0.02\tPinShot\n0\t0\t0.30\t0.10\t0.02\t0.02\t截\n")
+  assert_eq(ocr_hit_word(ws, 0.297, 0.11, 1000.0, 1000.0), 0)
+  assert_eq(ocr_hit_word(ws, 0.303, 0.11, 1000.0, 1000.0), 1)
+  assert_eq(ocr_hit_word(ws, 0.323, 0.11, 1000.0, 1000.0), 1)
 }

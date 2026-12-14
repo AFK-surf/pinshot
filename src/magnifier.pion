@@ -20,11 +20,6 @@ fn mag_shown() -> Bool {
   }
 }
 
-fn round_rect_path(x : Double, y : Double, w : Double, h : Double, r : Double) -> String {
-  let rr = num(r)
-  "M\{num(x + r)} \{num(y)}H\{num(x + w - r)}A\{rr} \{rr} 0 0 1 \{num(x + w)} \{num(y + r)}V\{num(y + h - r)}A\{rr} \{rr} 0 0 1 \{num(x + w - r)} \{num(y + h)}H\{num(x + r)}A\{rr} \{rr} 0 0 1 \{num(x)} \{num(y + h - r)}V\{num(y + r)}A\{rr} \{rr} 0 0 1 \{num(x + r)} \{num(y)}Z"
-}
-
 fn mag_picture() -> Option[pixels::Vector] {
   if !mag_shown() {
     return None
@@ -100,15 +95,15 @@ fn mag_picture() -> Option[pixels::Vector] {
   let r = mag_round
   layers.push(
     fill_layer(
-      round_rect_path(0.0, 0.0, fw, fh, r) + round_rect_path(hair, hair, fw - hair * 2.0, fh - hair * 2.0, r - hair),
+      rounded_rect_path(0.0, 0.0, fw, fh, r) + rounded_rect_path(hair, hair, fw - hair * 2.0, fh - hair * 2.0, r - hair),
       0x000000B3L,
       even_odd=true,
     ),
   )
   layers.push(
     fill_layer(
-      round_rect_path(hair, hair, fw - hair * 2.0, fh - hair * 2.0, r - hair) +
-      round_rect_path(o, o, w, h, r - o),
+      rounded_rect_path(hair, hair, fw - hair * 2.0, fh - hair * 2.0, r - hair) +
+      rounded_rect_path(o, o, w, h, r - o),
       0xFFFFFFFFL,
       even_odd=true,
     ),

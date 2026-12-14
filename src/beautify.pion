@@ -33,7 +33,7 @@ let beauty_rooms : Array[Double] = [24.0, 48.0, 80.0]
 let beauty_corner : Double = 12.0
 
 fn beauty_path() -> String {
-  file_in(text_of(ps_data_dir()), "beauty.json")
+  file_in(ps_data_dir(), "beauty.json")
 }
 
 let beauty_read : signals::Ref[Bool] = signals::ref_new(false)
@@ -43,7 +43,7 @@ fn beauty_load() -> Unit {
     return
   }
   beauty_read.v = true
-  let o = match json_of(text_of(ps_read_file(cstr(beauty_path())))) {
+  let o = match json_of(ps_read_file(beauty_path()).to_string()) {
     Some(json::Json::Object(o)) => o
     _ => return
   }
@@ -67,7 +67,7 @@ fn beauty_change(f : (Beauty) -> Beauty) -> Unit {
   o["back"] = json_num(b.back.to_double())
   o["room"] = json_num(b.room.to_double())
   o["shadow"] = json_bool(b.shadow)
-  let _ = ps_write_file(cstr(beauty_path()), utf8_encode(json_stringify(json_obj_map(o))))
+  let _ = ps_write_file(beauty_path(), json_stringify(json_obj_map(o)).to_bytes())
 }
 
 fn beauty_toggle() -> Unit {
@@ -100,12 +100,18 @@ let wallpaper_n : signals::Ref[Int] = signals::ref_new(0)
 
 fn wallpaper_read() -> Unit {
   wallpaper_let_go()
-  let path = text_of(ps_wallpaper())
+  let path = ps_wallpaper()
   if path == "" {
     return
   }
-  let bytes = ps_read_file(cstr(path))
-  guard picture_size(bytes) is Some((w, h)) else {
+  let bytes = ps_read_file(path)
+  let size = if bytes.length() >= 26 && bytes[0].to_int() == 0x42 && bytes[1].to_int() == 0x4D {
+    let h = le32(bytes, 22)
+    Some((le32(bytes, 18), if h < 0 { -h } else { h }))
+  } else {
+    pixels::image_size(bytes)
+  }
+  guard size is Some((w, h)) && w > 0 && h > 0 else {
     log("background: the wallpaper \{path} is not a picture PinShot reads")
     return
   }
@@ -123,40 +129,6 @@ fn wallpaper_let_go() -> Unit {
     }
     None => ()
   }
-}
-
-fn picture_size(b : Bytes) -> Option[(Int, Int)] {
-  let n = b.length()
-  let u = fn(i : Int) { if i < n { b[i].to_int() } else { 0 } }
-  let be16 = fn(i : Int) { (u(i) << 8) | u(i + 1) }
-  let be32 = fn(i : Int) { (u(i) << 24) | (u(i + 1) << 16) | (u(i + 2) << 8) | u(i + 3) }
-  let le32 = fn(i : Int) { u(i) | (u(i + 1) << 8) | (u(i + 2) << 16) | (u(i + 3) << 24) }
-  if n > 24 && u(0) == 0x89 && u(1) == 0x50 && u(2) == 0x4E && u(3) == 0x47 {
-    return Some((be32(16), be32(20)))
-  }
-  if n > 26 && u(0) == 0x42 && u(1) == 0x4D {
-    let h = le32(22)
-    return Some((le32(18), if h < 0 { -h } else { h }))
-  }
-  if n > 4 && u(0) == 0xFF && u(1) == 0xD8 {
-    let mut i = 2
-    while i + 9 < n {
-      if u(i) != 0xFF {
-        i += 1
-        continue
-      }
-      let m = u(i + 1)
-      if m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC {
-        return Some((be16(i + 7), be16(i + 5)))
-      }
-      if m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7) || m == 0xFF {
-        i += if m == 0xFF { 1 } else { 2 }
-        continue
-      }
-      i += 2 + be16(i + 2)
-    }
-  }
-  None
 }
 
 fn covered(

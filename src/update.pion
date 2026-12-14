@@ -1,4 +1,3 @@
-import "hostapi"
 import "json"
 import "signals"
 import "ui"
@@ -13,13 +12,9 @@ fn download_base() -> String {
   }
 }
 
-fn on_mac() -> Bool {
-  hostapi::platform() == 0
-}
-
 // (what a release is downloaded as here: the Windows executable, or on macOS the zip of PinShot.app)
 fn release_file() -> String {
-  if on_mac() {
+  if is_mac() {
     "PinShot-mac.zip"
   } else {
     "pinshot.exe"
@@ -122,11 +117,11 @@ fn updates_here() -> Bool {
 let day_s : Double = 86400.0
 
 fn update_state_path() -> String {
-  text_of(ps_data_dir()) + (if on_mac() { "/update.json" } else { "\\update.json" })
+  ps_data_dir() + (if is_mac() { "/update.json" } else { "\\update.json" })
 }
 
 fn last_checked() -> Double {
-  match json_of(text_of(ps_read_file(cstr(update_state_path())))) {
+  match json_of(ps_read_file(update_state_path()).to_string()) {
     Some(json::Json::Object(o)) => jnum(o, "checked", 0.0)
     _ => 0.0
   }
@@ -135,12 +130,12 @@ fn last_checked() -> Double {
 fn set_last_checked(at : Double) -> Unit {
   let o : Map[String, json::Json] = Map::new()
   o["checked"] = json_num(at.floor())
-  let _ = ps_write_file(cstr(update_state_path()), utf8_encode(json_stringify(json_obj_map(o))))
+  let _ = ps_write_file(update_state_path(), json_stringify(json_obj_map(o)).to_bytes())
 }
 
 fn version_parts(v : String) -> Array[Int] {
   let out : Array[Int] = []
-  for p in trim_ws(v).split(".") {
+  for p in v.trim().split(".") {
     out.push(parse_int_or(p, 0))
   }
   out
@@ -160,8 +155,8 @@ fn newer(a : String, b : String) -> Bool {
   false
 }
 
-fn agent() -> Bytes {
-  cstr("PinShot/" + app_version + (if on_mac() { " (macOS)" } else { " (Windows)" }))
+fn agent() -> String {
+  "PinShot/" + app_version + (if is_mac() { " (macOS)" } else { " (Windows)" })
 }
 
 fn update_busy() -> Bool {
@@ -172,11 +167,11 @@ fn update_busy() -> Bool {
 }
 
 fn handle_install_cli() -> Bool {
-  ps_install_cli(cstr(app_version)) != 0
+  ps_install_cli(app_version) != 0
 }
 
 fn start_updates(updated : Bool, installed~ : Bool = false) -> Unit {
-  ps_install_sync_meta(cstr(app_version))
+  ps_install_sync_meta(app_version)
   if installed {
     log("installed: now \{app_version}")
   }
@@ -186,7 +181,7 @@ fn start_updates(updated : Bool, installed~ : Bool = false) -> Unit {
   ps_update_cleanup()
   if updated {
     log("update: now \{app_version}")
-    ps_tray_note(cstr(tr("PinShot 已更新到 ") + app_version), cstr(tr("点这里打开设置。")))
+    ps_tray_note(tr("PinShot 已更新到 ") + app_version, tr("点这里打开设置。"))
   }
   update_ticks_now()
 }
@@ -235,7 +230,7 @@ fn check_update(asked : Bool) -> Unit {
   }
   update_asked.v = asked
   last_tried.v = ps_epoch_s()
-  if ps_fetch(cstr(download_base() + "latest.json"), cstr(""), cstr(""), agent()) == 1 {
+  if ps_fetch(download_base() + "latest.json", "", "", agent()) == 1 {
     update.set(Checking)
   } else {
     update.set(Failed("正在下载，请稍后再试"))
@@ -273,15 +268,6 @@ fn update_told(what : String, o : json::JsonObject, body : Option[Bytes]) -> Uni
           }
         _ => ()
       }
-    "setup-ended" =>
-      match update.untracked() {
-        Update::Installing => {
-          let code = jnum(o, "code", -1.0).to_int()
-          log("update: the installer ended (\{code}) and this run is still here")
-          update.set(Update::Failed("无法安装更新"))
-        }
-        _ => ()
-      }
     _ => ()
   }
 }
@@ -294,7 +280,7 @@ fn fetch_failed(o : json::JsonObject, head : String) -> Unit {
       match why {
         "checksum" => "下载的文件校验失败"
         "cannot write" => "无法写入程序所在的文件夹"
-        s if str_has_prefix(s, "http ") => head
+        s if s.starts_with("http ") => head
         _ => if head == "下载更新失败" { "下载更新失败，请检查网络" } else { "检查更新失败，请检查网络" }
       },
     ),
@@ -303,7 +289,7 @@ fn fetch_failed(o : json::JsonObject, head : String) -> Unit {
 
 fn latest_read(body : Option[Bytes]) -> Unit {
   let text = match body {
-    Some(b) => text_of(b)
+    Some(b) => b.to_string()
     None => ""
   }
   let o = match json_of(text) {
@@ -313,7 +299,7 @@ fn latest_read(body : Option[Bytes]) -> Unit {
       return
     }
   }
-  let s = fn(k : String) { str_to_ascii_lower(trim_ws(jstr(o, k, ""))) }
+  let s = fn(k : String) { str_to_ascii_lower(jstr(o, k, "").trim()) }
   let version = s("version")
   if !plain_version(version) {
     log("update: latest.json names no plain version")
@@ -327,21 +313,21 @@ fn latest_read(body : Option[Bytes]) -> Unit {
     return
   }
   // (on macOS the release's zip, named twice where Windows names its setup and its executable: signed as those are)
-  let r = if on_mac() {
+  let r = if is_mac() {
     Release::{ version, setup_sha: s("mac_sha256"), exe_sha: s("mac_sha256") }
   } else {
     Release::{ version, setup_sha: s("setup_sha256"), exe_sha: s("exe_sha256") }
   }
-  let signature = s(if on_mac() { "mac_signature" } else { "signature" })
+  let signature = s(if is_mac() { "mac_signature" } else { "signature" })
   release.v = Some(r)
   let by_hand = !(plain_sha(r.setup_sha) &&
     plain_sha(r.exe_sha) &&
-    ps_release_signed(cstr(version), cstr(r.setup_sha), cstr(r.exe_sha), cstr(signature)) == 1)
+    ps_release_signed(version, r.setup_sha, r.exe_sha, signature) == 1)
   log("update: \{version} found\{if by_hand { " (not signed: by hand)" } else { "" }}")
   update.set(Found(version, by_hand))
   if !update_asked.v {
     if by_hand {
-      ps_tray_note(cstr(tr("PinShot 有新版本：") + version), cstr(tr("点这里打开设置更新。")))
+      ps_tray_note(tr("PinShot 有新版本：") + version, tr("点这里打开设置更新。"))
     } else {
       download_update()
     }
@@ -354,10 +340,10 @@ fn download_update() -> Unit {
     None => { return }
   }
   let url = download_base() + "v\{r.version}/" + release_file()
-  let path = text_of(ps_update_path(cstr(release_file())))
+  let path = ps_update_path(release_file())
   update_file.v = path
   if path != "" &&
-    ps_fetch(cstr(url), cstr(path), cstr(r.exe_sha), agent()) == 1 {
+    ps_fetch(url, path, r.exe_sha, agent()) == 1 {
     log("update: downloading \{url}")
     update.set(Fetching(r.version, -1))
   } else {
@@ -373,7 +359,7 @@ fn install_update() -> Unit {
   }
   log("update: installing \{v}")
   update.set(Installing)
-  let done = ps_swap_exe(cstr(update_file.v), cstr(r.exe_sha))
+  let done = ps_swap_exe(update_file.v, r.exe_sha)
   if done == -1 {
     log("update: \{v} is not the file signed")
     update.set(Failed("下载的文件校验失败"))
@@ -385,7 +371,7 @@ fn install_update() -> Unit {
 
 fn update_windows_closed() -> Bool {
   !capturing.untracked() && exporting.v == "" && pins.length() == 0 && settings_wid.v == 0 &&
-  long_wid.v == 0 && rec_wid.v == 0 && rec_fps_wid.v == 0 && rec_size_wid.v == 0 &&
+  long_wid.v == 0 && rec_ui.wid == 0 && rec_ui.fps_wid == 0 && rec_ui.size_wid == 0 &&
   toast_wid.v == 0 && welcome_wid.v == 0
 }
 
@@ -401,8 +387,8 @@ fn install_when_idle() -> Unit {
   if !ready_noted.v && ps_epoch_s() - ready_at.v >= day_s {
     ready_noted.v = true
     ps_tray_note(
-      cstr("PinShot " + v + tr(" 已下载")),
-      cstr(tr("关闭全部贴图后会自动更新；也可以点这里在设置里立即更新。")),
+      "PinShot " + v + tr(" 已下载"),
+      tr("关闭全部贴图后会自动更新；也可以点这里在设置里立即更新。"),
     )
   }
 }
@@ -422,7 +408,7 @@ fn update_button_words() -> String {
 fn update_button_pressed() -> Unit {
   match update.untracked() {
     Unasked | Latest | Failed(_) => check_update(true)
-    Found(_, true) => ps_open_url(cstr(site_url))
+    Found(_, true) => ps_open_url(site_url)
     Found(_, false) => {
       update_asked.v = true
       download_update()
@@ -462,7 +448,7 @@ fn update_notes_url() -> String {
 fn update_settings(g : view::View) -> Unit {
   set_row(g, "版本", fn(r) {
     if updates_here() {
-      small_button(r, fn() { tr("更新内容") }, fn() { ps_open_url(cstr(update_notes_url())) }, shown=fn() {
+      small_button(r, fn() { tr("更新内容") }, fn() { ps_open_url(update_notes_url()) }, shown=fn() {
         match update.get() {
           Found(_, _) | Fetching(_, _) | Ready(_) => true
           _ => false

@@ -4,27 +4,21 @@ import "signals"
 import "ui"
 import "view"
 
-/// The capture's text: the part picked, read (and translated) where it is, held as a pin with no window yet; shown
-/// in its own window only when it is pinned.
 let cap_text : signals::Signal[Option[Pin]] = signals::signal_ref(None)
 
-/// A picture of the part asked for, to be read: the text shows once it comes.
 let cap_text_asked : signals::Ref[Bool] = signals::ref_new(false)
 
-/// Whether the in-flight `cap_text_asked` request should also start translation once ready.
 let cap_text_tr_asked : signals::Ref[Bool] = signals::ref_new(false)
 
 fn cap_text_on() -> Bool {
   cap_text.get().is_some()
 }
 
-/// Back from the text to marking the capture (a capture to translate becomes one to mark).
 fn cap_text_back() -> Unit {
   capture_translating.set(false)
   cap_text_drop()
 }
 
-/// The capture's text let go of: what is being read or translated for it no longer wanted.
 fn cap_text_drop() -> Unit {
   cap_text_asked.v = false
   cap_text_tr_asked.v = false
@@ -37,7 +31,6 @@ fn cap_text_drop() -> Unit {
   ui::forget_image(p.key_first)
 }
 
-/// Text of the part picked: read where it is (Ctrl+O; again, back to marking it).
 fn ocr_out(translate~ : Bool = false) -> Unit {
   if cap_text.untracked().is_some() {
     cap_text_back()
@@ -93,7 +86,6 @@ fn ocr_out(translate~ : Bool = false) -> Unit {
   })
 }
 
-/// The text chosen, or all of it, of the layer shown ("" none).
 fn pin_ocr_text_now(p : Pin) -> String {
   match (pin_sel_state(p), p.ocr_sel.untracked()) {
     (PinOcr::Ready(words, _), Some((a, b))) if words.length() > 0 => ocr_text_range(words, a, b)
@@ -102,7 +94,6 @@ fn pin_ocr_text_now(p : Pin) -> String {
   }
 }
 
-/// The text copied, and the capture done with.
 fn cap_copy_text(p : Pin) -> Unit {
   let text = pin_ocr_text_now(p)
   if text == "" {
@@ -110,7 +101,7 @@ fn cap_copy_text(p : Pin) -> Unit {
   }
   let test_to = ui::env("PINSHOT_TEST_COPY")
   if test_to != "" {
-    let _ = ps_write_file(cstr(test_to + ".txt"), utf8_encode(text))
+    let _ = ps_write_file(test_to + ".txt", text.to_bytes())
   } else {
     hostapi::clipboard_set(text)
   }
@@ -121,7 +112,6 @@ fn cap_copy_text(p : Pin) -> Unit {
   }
 }
 
-/// The picture copied as it shows (translated, while the translation is shown), and the capture done with.
 fn cap_copy_picture(p : Pin) -> Unit {
   let png = pin_out_picture(p)
   shutter()
@@ -133,7 +123,6 @@ fn cap_copy_picture(p : Pin) -> Unit {
   close_capture()
 }
 
-/// The capture's text shown as a pin where the part is, as it is (its layer, its reading and translation, carried on).
 fn cap_text_pin(p : Pin) -> Unit {
   if sel.untracked().is_none() { return }
   let r = signals::untracked(cap_text_rect)
@@ -146,7 +135,6 @@ fn cap_text_pin(p : Pin) -> Unit {
   close_capture()
 }
 
-/// A capture key while the text is shown: its own meaning, or none (marking is put away until it is gone).
 fn cap_text_action(name : String, p : Pin) -> Unit {
   match name {
     "close" =>
@@ -178,7 +166,6 @@ fn cap_text_rect() -> Rect {
   }
 }
 
-/// (`u`, `v`) of the part picked at `x`, `y` (pixels), and the part's size in points.
 fn cap_text_uv(r : Rect, x : Double, y : Double) -> (Double, Double, Double, Double) {
   let k = mon_scale.untracked()
   let w = dmax(1.0, r.w.to_double())
@@ -186,7 +173,6 @@ fn cap_text_uv(r : Rect, x : Double, y : Double) -> (Double, Double, Double, Dou
   (clamp((x - r.x.to_double()) / w, 0.0, 1.0), clamp((y - r.y.to_double()) / h, 0.0, 1.0), w / k, h / k)
 }
 
-/// The pointer over the capture's text, at `x`, `y` (pixels): the word under it lit.
 fn cap_text_hover(p : Pin, x : Double, y : Double) -> Unit {
   if sel.untracked().is_none() { return }
   let r = signals::untracked(cap_text_rect)
@@ -201,7 +187,6 @@ fn cap_text_hover(p : Pin, x : Double, y : Double) -> Unit {
   }
 }
 
-/// A drag over the capture while its text is shown: words chosen, as on a pin.
 fn cap_text_drag(p : Pin, d : view::Drag, x : Double, y : Double) -> Unit {
   if sel.untracked().is_none() { return }
   let r = signals::untracked(cap_text_rect)
@@ -228,7 +213,6 @@ fn cap_text_cursor(p : Pin) -> view::Cursor {
   }
 }
 
-/// Over the part picked: the translation while it is shown, the words lit, chosen or washed over.
 fn cap_text_layer(stage : view::View) -> Unit {
   let _ = stage.box(fn(o) {
     let _ = o
@@ -274,8 +258,6 @@ fn cap_text_layer(stage : view::View) -> Unit {
   })
 }
 
-/// The bar the capture's text is worked with, in the main bar's place: back to marking, which layer, copy the text,
-/// copy the picture, pin it, close.
 fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
   let _ = slot.box(fn(bar) {
     bar_panel(bar, bar_corner, bare=true)
@@ -344,14 +326,10 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
   })
 }
 
-/// The text bar's own width, in points, once it is laid (0 before).
 let cap_bar_w : signals::Signal[Double] = signals::signal(0.0)
 
-/// The text bar's length taken at once, not grown into (a capture to translate shows it first).
 let cap_bar_snap : signals::Ref[Bool] = signals::ref_new(false)
 
-/// The main bar and the text bar as one panel that changes its length from one to the other, its right edge kept
-/// where it is: the one leaving fades out as the panel closes over it, the one coming fades in as it opens.
 fn bar_swap(col : view::View, main : (view::View) -> Unit) -> Unit {
   let _ = col.box(fn(swap) {
     let tw = motion::NodeWay::new(if signals::untracked(cap_text_on) { 1.0 } else { 0.0 })
@@ -427,7 +405,6 @@ fn bar_swap(col : view::View, main : (view::View) -> Unit) -> Unit {
   })
 }
 
-/// The capture's text the bars show: the one there, or while it leaves, the last one there.
 let cap_text_last : signals::Ref[Option[Pin]] = signals::ref_new(None)
 
 fn cap_text_shown() -> Option[Pin] {
@@ -447,7 +424,6 @@ fn cap_text_shown_key() -> String {
   }
 }
 
-/// The text bar for `p`, its own length measured whenever what it shows changes.
 fn cap_text_bar_measured(t : view::View, p : Pin) -> Unit {
             cap_text_bar(t, p)
             let measure = fn() {
@@ -478,7 +454,6 @@ fn cap_text_bar_measured(t : view::View, p : Pin) -> Unit {
             }, fn(_) { measure() })
 }
 
-/// The translation's failure under (or over) the text bar, told whole.
 fn cap_text_error(col : view::View, up : () -> Bool, here_up : Bool) -> Unit {
   col.show(fn() {
     match cap_text.get() {
@@ -500,14 +475,10 @@ fn cap_text_error(col : view::View, up : () -> Bool, here_up : Bool) -> Unit {
   })
 }
 
-/// This capture is one to translate: the part picked is read and translated as soon as it is picked.
 let capture_translating : signals::Signal[Bool] = signals::signal(false)
 
-/// The capture-to-translate key or menu item: opens a capture whose picked part is translated at once;
-/// while another capture is already open, switches it to translate (starting OCR + translation right away
-/// if a region is already picked); pressed again once already in capture-to-translate, closes it.
 fn capture_to_translate() -> Unit {
-  if exporting.v != "" || rec_wid.v != 0 || long_wid.v != 0 {
+  if exporting.v != "" || rec_ui.wid != 0 || long_wid.v != 0 {
     return
   }
   if capturing.untracked() && !warming.v {
@@ -554,7 +525,6 @@ fn capture_to_translate() -> Unit {
   ps_capture_mode(1)
 }
 
-/// The part just picked in a capture to translate: its text read and translated where it is.
 fn capture_translate_picked() -> Unit {
   if !capture_translating.untracked() || cap_text.untracked().is_some() || cap_text_asked.v {
     return
@@ -564,41 +534,4 @@ fn capture_translate_picked() -> Unit {
   }
   cap_bar_snap.v = true
   ocr_out(translate=true)
-}
-
-/// While a capture to translate waits for its part: a word at the top of the screen that it is one.
-fn capture_translate_hint(stage : view::View) -> Unit {
-  let _ = stage.box(fn(o) {
-    let _ = o
-    .over(view::Live::Is(true))
-    .presses(view::Live::Is(false))
-    .lines_up(view::Live::Is(Some(view::Along::Middle)))
-    .padding(view::Live::Is((0.0, 28.0, 0.0, 0.0)))
-    .laid_nowhere(view::Live::By(fn() { !capture_translating.get() || sel.get().is_some() }))
-    let _ = o.box(fn(pill) {
-      enter_reveal(pill)
-      let _ = pill
-      .height(view::Live::Is(Some(34.0)))
-      .padding(view::Live::Is((14.0, 0.0, 14.0, 0.0)))
-      .gap(view::Live::Is(8.0))
-      .row(view::Live::Is(true))
-      .radius(view::Live::Is(ps_panel_r))
-      .lines_up(view::Live::Is(Some(view::Along::Middle)))
-      .ground(view::Live::Is(ps_badge_bg))
-      .edge(view::Live::Is((1.0, ps_badge_edge)))
-      .shadow(view::Live::Is(ps_badge_shadow))
-      let _ = pill.box(fn(g) {
-        let _ = g
-        .width(view::Live::Is(Some(18.0)))
-        .height(view::Live::Is(Some(18.0)))
-        .picture(view::Live::Is(Some(tr_glyph())))
-        .tint(view::Live::Is(ps_highlight))
-      })
-      let _ = pill.box(fn(t) {
-        let _ = t
-        .words(view::Live::By(fn() { tr("选择要翻译的区域") }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 17.0, wrap: false })
-        .ink(view::Live::Is(0xEDEEF0FFL))
-      })
-    })
-  })
 }

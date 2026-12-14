@@ -44,10 +44,10 @@ test "prop: rec_fmt_size shows under 1024 of its unit and close to the size" {
 // (ps_rec_prepare refuses a part under 16 x 16: below that 50% and 75% come out as 16, larger than the part)
 test "prop: a scaled recording export never exceeds the recording and keeps its shape" {
   let r = rng(63)
-  let keep = rec_part.v
+  let keep = rec.part.untracked()
   for i in 0..<20000 {
     let (sw, sh) = if i % 10 == 0 { (r.int(16, 40), r.int(16, 40)) } else { (r.int(16, 7680), r.int(16, 4320)) }
-    rec_part.v = Rect::{ x: 0, y: 0, w: sw, h: sh }
+    rec.part.set(Rect::{ x: 0, y: 0, w: sw, h: sh })
     for sp in [0, 50, 75, 100, 720, 1080] {
       let (ow, oh) = rec_out_dims(sp)
       if ow > sw || oh > sh || ow < 16 || oh < 16 {
@@ -68,7 +68,7 @@ test "prop: a scaled recording export never exceeds the recording and keeps its 
       }
     }
   }
-  rec_part.v = keep
+  rec.part.set(keep)
 }
 
 test "prop: rec_target_bps stays within its quality's floor and ceiling" {

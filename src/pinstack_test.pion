@@ -1,0 +1,21 @@
+test "pin stack keeps the newest fifty, last closed first" {
+  let one = fn(slot : Int) {
+    Shelved::{ slot, x: slot, y: 2, w: 30, h: 40, zx: 1.5, zy: 1.5, turns: 1, flipped: true, alpha: 204, top: false }
+  }
+  let mut items : Array[Shelved] = []
+  for i in 0..<shelf_most {
+    items = shelf_push(items, one(i))
+  }
+  assert_eq(items.length(), shelf_most)
+  assert_eq(shelf_free_slot(items), -1)
+  items = shelf_push(items, one(0))
+  assert_eq(items.length(), shelf_most)
+  assert_eq(items[0].slot, 1)
+  assert_eq(items[items.length() - 1].slot, 0)
+  let back = shelf_parse(shelf_text(items))
+  assert_eq(back.length(), shelf_most)
+  let last = back[back.length() - 1]
+  assert_true(last.slot == 0 && last.zx == 1.5 && last.turns == 1 && last.flipped && last.alpha == 204 && !last.top)
+  assert_eq(shelf_free_slot([one(0), one(2)]), 1)
+  assert_eq(shelf_parse("not json").length(), 0)
+}

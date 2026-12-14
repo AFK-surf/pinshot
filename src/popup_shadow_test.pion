@@ -6,9 +6,9 @@ test "floating popups: toast window passes 3-sigma shadow_clip audit" {
   t.dispose()
 }
 
-test "floating popups: rec_fps dropdown window passes 3-sigma shadow_clip audit" {
-  rec_wid.v = 0
-  rec_fps_wid.v = 0
+test "floating popups: rec.fps dropdown window passes 3-sigma shadow_clip audit" {
+  rec_ui.wid = 0
+  rec_ui.fps_wid = 0
   let w = rec_fps_card_w + rec_fps_pad_x * 2.0
   let h = rec_fps_card_h + rec_fps_pad_t + rec_fps_pad_b
   let t = ui::Tester::tree(rec_fps_window, w=w, h=h)
@@ -17,47 +17,46 @@ test "floating popups: rec_fps dropdown window passes 3-sigma shadow_clip audit"
 }
 
 test "floating popups: rec_window (ready, recording + discard pill, export card) passes 3-sigma shadow_clip audit" {
-  rec_wid.v = 0
-  rec_fps_open.set(false)
-  rec_morph_in.set(false)
-  rec_tip.set("")
+  rec_ui.wid = 0
+  rec_ui.fps_open.set(false)
+  rec_ui.morph_in.set(false)
 
-  rec_phase.set(0)
-  rec_confirm_discard.set(false)
+  rec.phase.set(RecPhase::Ready)
+  rec_ui.confirm_discard.set(false)
   let t = ui::Tester::tree(rec_window, w=480.0, h=bar_height + rec_pad_t + rec_pad_b)
   t.assert_shadow_clip(sigma=3.0, label="rec_window-ready")
   match t.find("60") {
     Some(fps_btn) => {
       t.tap(fps_btn.0, fps_btn.1)
       t.frame(ms=16.0)
-      if !rec_fps_open.get() {
-        panic("Toolbar fps button click did not toggle rec_fps_open (page must not be inert)")
+      if !rec_ui.fps_open.get() {
+        panic("Toolbar fps button click did not toggle rec_ui.fps_open (page must not be inert)")
       }
-      rec_fps_open.set(false)
+      rec_ui.fps_open.set(false)
       t.frame(ms=16.0)
     }
     None => ()
   }
 
-  rec_phase.set(1)
-  rec_ms.set(1500)
-  rec_confirm_discard.set(true)
+  rec.phase.set(RecPhase::Recording)
+  timeline.ms.set(1500)
+  rec_ui.confirm_discard.set(true)
   t.frame(ms=16.0)
   t.assert_shadow_clip(sigma=3.0, label="rec_window-discard-pill")
 
-  rec_confirm_discard.set(false)
-  rec_phase.set(4)
-  rec_ms.set(8000)
-  rec_trim_start.set(0)
-  rec_trim_end.set(8000)
-  rec_trim_at.set(0)
-  rec_path.set("")
-  rec_part.v = Rect::{ x: 0, y: 0, w: 1920, h: 1080 }
-  rec_work.v = Rect::{ x: 0, y: 0, w: 2560, h: 1400 }
-  rec_scale.v = 1.0
-  rec_master_bytes.set(4.0 * 1024.0 * 1024.0)
+  rec_ui.confirm_discard.set(false)
+  rec.phase.set(RecPhase::Editing)
+  timeline.ms.set(8000)
+  timeline.start.set(0)
+  timeline.end.set(8000)
+  timeline.at.set(0)
+  output.path.set("")
+  rec.part.set(Rect::{ x: 0, y: 0, w: 1920, h: 1080 })
+  rec.work = Rect::{ x: 0, y: 0, w: 2560, h: 1400 }
+  rec.scale = 1.0
+  rec.master_bytes.set(4.0 * 1024.0 * 1024.0)
   t.frame(ms=16.0)
-  let (cw, ch) = match rec_content.v {
+  let (cw, ch) = match rec_ui.content {
     Some(c) => c.laid_size()
     None => (960.0, 720.0)
   }
@@ -75,68 +74,68 @@ test "floating popups: rec_window (ready, recording + discard pill, export card)
   t.frame(ms=16.0)
   t.assert_shadow_clip(sigma=3.0, label="rec_window-unified-export")
   if t.query(view::Role::Button, label=tr("显示")).is_some() {
-    panic("Show button should be hidden before Save (rec_phase == 4)")
+    panic("Show button should be hidden before Save")
   }
   if t.query(view::Role::Button, label=tr("播放")).is_none() {
     panic("Play button should be visible on unified export/trim window")
   }
 
-  rec_path.set("/Users/test/Downloads/PinShot_test.mp4")
-  rec_phase.set(6)
+  output.path.set("/Users/test/Downloads/PinShot_test.mp4")
+  rec.phase.set(RecPhase::Saved)
   t.frame(ms=16.0)
   if t.query(view::Role::Button, label=tr("显示")).is_none() {
-    panic("Show button should be visible after Save (rec_phase == 6)")
+    panic("Show button should be visible after Save")
   }
 
-  rec_trim_start.set(1200)
-  rec_trim_end.set(6400)
-  rec_trim_at.set(2400)
-  rec_trim_drag.set(2)
+  timeline.start.set(1200)
+  timeline.end.set(6400)
+  timeline.at.set(2400)
+  timeline.drag.set(2)
   t.frame(ms=16.0)
   if t.query(view::Role::Button, label=tr("还原裁剪")).is_none() {
     panic("Reset button should be visible when trimmed")
   }
   t.assert_shadow_clip(sigma=3.0, label="rec_window-unified-trim-drag")
-  rec_trim_drag.set(4)
+  timeline.drag.set(4)
   t.frame(ms=16.0)
   t.assert_shadow_clip(sigma=3.0, label="rec_window-unified-range-drag")
 
-  rec_trim_drag.set(0)
-  rec_opts_open.set(true)
+  timeline.drag.set(0)
+  rec_ui.opts_open.set(true)
   t.frame(ms=300.0)
   t.assert_shadow_clip(sigma=3.0, label="rec_window-unified-options")
-  rec_opts_open.set(false)
-  rec_trim_start.set(0)
-  rec_trim_end.set(0)
-  rec_trim_at.set(0)
-  rec_path.set("")
-  rec_root.v = None
-  rec_content.v = None
-  rec_shell.v = None
-  rec_confirm_discard.set(false)
+  rec_ui.opts_open.set(false)
+  timeline.start.set(0)
+  timeline.end.set(0)
+  timeline.at.set(0)
+  output.path.set("")
+  rec_ui.root = None
+  rec_ui.content = None
+  rec_ui.shell = None
+  rec_ui.confirm_discard.set(false)
   t.dispose()
 }
 
 test "record: trim bounds, combo key, direct copy, and file_in path normalization" {
-  rec_part.v = Rect::{ x: 0, y: 0, w: 1920, h: 1080 }
-  rec_codec.set("HEVC (HW)")
-  rec_ms.set(10000)
-  rec_trim_start.set(0)
-  rec_trim_end.set(10000)
+  rec.part.set(Rect::{ x: 0, y: 0, w: 1920, h: 1080 })
+  rec.codec.set("HEVC (HW)")
+  timeline.ms.set(10000)
+  timeline.start.set(0)
+  timeline.end.set(10000)
   assert_false(rec_is_trimmed())
   assert_true(rec_is_direct_copy_for(0, 0, 0))
   let full_key = rec_combo_key(0, 0, 0, 15)
 
-  rec_trim_start.set(1500)
-  rec_trim_end.set(7500)
+  timeline.start.set(1500)
+  timeline.end.set(7500)
   assert_true(rec_is_trimmed())
   assert_eq(rec_trim_dur_ms(), 6000)
   assert_false(rec_is_direct_copy_for(0, 0, 0))
   let trim_key = rec_combo_key(0, 0, 0, 15)
   assert_true(trim_key != full_key)
 
-  rec_trim_start.set(0)
-  rec_trim_end.set(0)
+  timeline.start.set(0)
+  timeline.end.set(0)
   let joined = file_in("/Users/test/Pictures/", "PinShot_1.mp4")
   assert_eq(joined, "/Users/test/Pictures/PinShot_1.mp4")
   let joined_root = file_in("/", "PinShot_1.mp4")

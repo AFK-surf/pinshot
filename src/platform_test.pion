@@ -1,9 +1,13 @@
-test "platform: slice_to_str strips trailing NULs and preserves UTF-8" {
-  assert_eq(slice_to_str(cstr("hello")), "hello")
-  assert_eq(slice_to_str(cstr("截图/路径")), "截图/路径")
-  assert_eq(slice_to_str(utf8_encode("plain")), "plain")
-  assert_eq(slice_to_str(cstr("")), "")
-  assert_eq(slice_to_str("".to_bytes()), "")
+fn assert_eq[T](a : T, b : T) -> Unit {
+  debug_assert(a == b, "assert_eq failed")
+}
+
+fn assert_true(b : Bool) -> Unit {
+  debug_assert(b, "assert_true failed")
+}
+
+fn assert_false(b : Bool) -> Unit {
+  debug_assert(!b, "assert_false failed")
 }
 
 test "platform: parent_dir handles POSIX and Windows paths" {
@@ -15,12 +19,24 @@ test "platform: parent_dir handles POSIX and Windows paths" {
 }
 
 test "platform: ps_buf FFI roundtrip and monotonic clock work" {
-  let k = text_of(ps_key_name(65))
+  let k = ps_key_name(65)
   assert_eq(k, "A")
-  let stamp = text_of(ps_stamp())
+  let stamp = ps_stamp()
   assert_eq(stamp.length(), 15)
   let t0 = ps_now_ms()
   let t1 = ps_now_ms()
   assert_true(t0 > 0.0)
   assert_true(t1 >= t0)
+}
+
+test "platform: UTF-8 paths and data survive an atomic write in the isolated test directory" {
+  let dir = ps_data_dir()
+  if !dir.contains("PinShot-test") { panic("test directory is not isolated") }
+  let path = file_in(dir, "截图 你好.txt")
+  let text = "截图/路径 🍊"
+  assert_eq(ps_write_file(path, text.to_bytes()), 1)
+  match fs_mmap_ro(path) {
+    Ok(b) => assert_eq(b.to_string(), text)
+    Err(e) => panic(e)
+  }
 }

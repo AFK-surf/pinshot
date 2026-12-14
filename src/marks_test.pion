@@ -244,3 +244,63 @@ test "marks: multiline text hits the last line and stops at the widest line" {
     assert_true(!mark_hit(m, pt * 3.0, pt, k, false))
   }
 }
+
+test "arrow path open chevron" {
+  let d = arrow_path((0.0, 0.0), (100.0, 0.0), 4.0)
+  assert_true(d.starts_with("M"))
+  assert_true(d.contains("L"))
+  assert_eq(arrow_path((0.0, 0.0), (0.0, 0.0), 4.0), "")
+}
+
+test "snap45" {
+  let (x, y) = snap45(0.0, 0.0, 100.0, 7.0)
+  assert_true((y).abs() < 0.001 && x > 99.0)
+  let (x2, y2) = snap45(0.0, 0.0, 3.0, 100.0)
+  assert_true(x2.abs() < 0.001 && y2 > 99.0)
+}
+
+test "mark hit" {
+  let line = Mark::{ id: 1, tool: Line, pts: [(0.0, 0.0), (100.0, 0.0)], color: 0L, size: 1, n: 0, words: "" }
+  assert_true(mark_hit(line, 50.0, 4.0, 1.0, false))
+  assert_false(mark_hit(line, 50.0, 30.0, 1.0, false))
+  let box = Mark::{ ..line, tool: Box, pts: [(0.0, 0.0), (100.0, 100.0)] }
+  assert_true(mark_hit(box, 100.0, 50.0, 1.0, false))
+  assert_false(mark_hit(box, 50.0, 50.0, 1.0, false))
+  assert_true(mark_hit(box, 50.0, 50.0, 1.0, true))
+  let oval = Mark::{ ..line, tool: Oval, pts: [(0.0, 0.0), (100.0, 50.0)] }
+  assert_true(mark_hit(oval, 50.0, 1.0, 1.0, false))
+  assert_false(mark_hit(oval, 50.0, 25.0, 1.0, false))
+  let moved = moved_by(line, 10.0, 5.0)
+  assert_true(moved.pts[1].0 == 110.0 && moved.pts[1].1 == 5.0)
+}
+
+test "oval hit: a flat ellipse does not grab presses past its ends" {
+  let m = Mark::{ id: 1, tool: Oval, pts: [(0.0, 0.0), (200.0, 20.0)], color: 0L, size: 1, n: 0, words: "" }
+  assert_false(mark_hit(m, 230.0, 10.0, 1.0, false))
+  assert_false(mark_hit(m, 230.0, 10.0, 1.0, true))
+  assert_true(mark_hit(m, 200.0, 10.0, 1.0, false))
+  assert_true(mark_hit(m, 100.0, 25.0, 1.0, false))
+  assert_true(mark_hit(m, 100.0, 10.0, 1.0, true))
+  assert_false(mark_hit(m, 100.0, 10.0, 1.0, false))
+}
+
+test "split_pen_erased" {
+  let stroke = [(0.0, 0.0), (100.0, 0.0)]
+  let (hit, runs) = split_pen_erased(stroke, (50.0, -5.0), (50.0, 5.0), 12.0)
+  assert_true(hit)
+  assert_eq(runs.length(), 2)
+  assert_true(runs[0][runs[0].length() - 1].0 < 40.0)
+  assert_true(runs[1][0].0 > 60.0)
+  let (miss, runs2) = split_pen_erased(stroke, (50.0, 40.0), (60.0, 40.0), 12.0)
+  assert_false(miss)
+  assert_eq(runs2.length(), 1)
+}
+
+test "reshaped" {
+  let box = Mark::{ id: 1, tool: Box, pts: [(0.0, 0.0), (100.0, 100.0)], color: 0L, size: 1, n: 0, words: "" }
+  let b = reshaped(box, 1, 0, 150.0, -20.0)
+  assert_true(b.pts.length() == 2 && b.pts[0].0 == 0.0 && b.pts[0].1 == -20.0 && b.pts[1].0 == 150.0 && b.pts[1].1 == 100.0)
+  let line = Mark::{ ..box, tool: Line }
+  let l = reshaped(line, 1, 1, 30.0, 40.0)
+  assert_true(l.pts.length() == 2 && l.pts[0].0 == 0.0 && l.pts[0].1 == 0.0 && l.pts[1].0 == 30.0 && l.pts[1].1 == 40.0)
+}

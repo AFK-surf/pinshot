@@ -1,0 +1,1384 @@
+let rec_exporting : signals::Computed[Bool] = signals::computed(fn(_) { rec.phase.get() == RecPhase::Exporting })
+
+let rec_ed_min_w : Double = 560.0
+
+let rec_ed_min_h : Double = 80.0
+
+let rec_ed_chrome_h : Double = 112.0
+
+let rec_ed_frame_min_w : Double = 160.0
+
+let rec_primary_w : Double = 88.0
+
+fn rec_video_fit(asp : Double, max_w : Double, max_h : Double, src_w : Double, src_h : Double) -> (Double, Double) {
+  let a = if asp > 0.0 { asp } else { 16.0 / 9.0 }
+  let cap_w = if src_w > 0.0 { dmin(max_w, src_w) } else { max_w }
+  let cap_h = if src_h > 0.0 { dmin(max_h, src_h) } else { max_h }
+  let mut w = cap_w
+  let mut h = w / a
+  if h > cap_h {
+    h = cap_h
+    w = h * a
+  }
+  (dmax(1.0, w.round()), dmax(1.0, h.round()))
+}
+
+fn rec_video_max() -> (Double, Double) {
+  let k = if rec.scale > 0.0 { rec.scale } else { 1.0 }
+  let wk = rec.work
+  let max_w = if wk.w > 0 { clamp(wk.w.to_double() / k * 0.52, 660.0, 760.0) } else { 760.0 }
+  let max_h = if wk.h > 0 { clamp(dmin(wk.h.to_double() / k * 0.46, wk.h.to_double() / k - 300.0), 220.0, 428.0) } else { 428.0 }
+  (max_w, max_h)
+}
+
+fn rec_video_asp() -> Double {
+  let part = rec.part.untracked()
+  let sw = if part.w > 0 { part.w.to_double() } else { 16.0 }
+  let sh = if part.h > 0 { part.h.to_double() } else { 9.0 }
+  sw / sh
+}
+
+fn rec_trim_viewport_size() -> (Double, Double) {
+  let k = if rec.scale > 0.0 { rec.scale } else { 1.0 }
+  let (max_w, max_h) = rec_video_max()
+  let part = rec.part.untracked()
+  let src_w = if part.w > 0 { part.w.to_double() / k } else { 0.0 }
+  let src_h = if part.h > 0 { part.h.to_double() / k } else { 0.0 }
+  rec_video_fit(rec_video_asp(), max_w, max_h, src_w, src_h)
+}
+
+fn rec_stage_dims(vw : Double, vh : Double) -> (Double, Double) {
+  (dmax(rec_ed_min_w, vw), dmax(rec_ed_min_h, vh))
+}
+
+fn rec_card_dims(vw : Double, vh : Double) -> (Double, Double) {
+  let (sw, sh) = rec_stage_dims(vw, vh)
+  (sw + 20.0, sh + rec_ed_chrome_h)
+}
+
+fn rec_video_resized(
+  asp : Double,
+  w0 : Double,
+  h0 : Double,
+  dx : Double,
+  dy : Double,
+  mask : Int,
+  max_w : Double,
+  max_h : Double,
+) -> (Double, Double) {
+  let a = if asp > 0.0 { asp } else { 16.0 / 9.0 }
+  let horiz = (mask & 3) != 0
+  let vert = (mask & 12) != 0
+  let gw = if (mask & 1) != 0 { -dx } else if (mask & 2) != 0 { dx } else { 0.0 }
+  let gh = if (mask & 4) != 0 { -dy } else if (mask & 8) != 0 { dy } else { 0.0 }
+  let from_w = w0 + gw
+  let from_h = (h0 + gh) * a
+  let want = if horiz && vert {
+    if (from_w - w0).abs() >= (from_h - w0).abs() { from_w } else { from_h }
+  } else if horiz {
+    from_w
+  } else if vert {
+    from_h
+  } else {
+    w0
+  }
+  let lo = dmin(w0, dmax(rec_ed_frame_min_w, 90.0 * a))
+  let hi = dmax(lo, dmin(max_w, max_h * a))
+  let w = dmax(1.0, clamp(want, lo, hi).round())
+  (w, dmax(1.0, (w / a).round()))
+}
+
+fn rec_folder_label(path : String) -> String {
+  let mut p = path
+  if p == "" {
+    p = settings.get().save_dir
+  }
+  let n = p.length()
+  let mut last_sep = -1
+  for i in 0..<n {
+    let c = p[i].to_int()
+    if c == 47 || c == 92 {
+      last_sep = i
+    }
+  }
+  let mut dir_end = if path != "" && last_sep > 0 { last_sep } else { n }
+  while dir_end > 1 {
+    let c = p[dir_end - 1].to_int()
+    if c == 47 || c == 92 {
+      dir_end = dir_end - 1
+    } else {
+      break
+    }
+  }
+  let mut dir_start = 0
+  for i in 0..<dir_end {
+    let c = p[i].to_int()
+    if c == 47 || c == 92 {
+      dir_start = i + 1
+    }
+  }
+  let name = if dir_end > dir_start { str_slice_bytes(p, dir_start, dir_end) } else { p }
+  if english.get() {
+    name
+  } else {
+    match name {
+      "Downloads" => "下载"
+      "Pictures" => "图片"
+      "Desktop" => "桌面"
+      "Movies" => "影片"
+      "Videos" => "视频"
+      _ => name
+    }
+  }
+}
+
+fn rec_fmt_time(ms : Int) -> String {
+  let total_s = ms / 1000
+  let mins = total_s / 60
+  let secs = total_s % 60
+  let m_s = if mins < 10 { "0" + mins.to_string() } else { mins.to_string() }
+  let s_s = if secs < 10 { "0" + secs.to_string() } else { secs.to_string() }
+  "\{m_s}:\{s_s}"
+}
+
+fn rec_fmt_time_short_tenth(ms : Int) -> String {
+  let clamped = if ms < 0 { 0 } else { ms }
+  let tenths_total = (clamped + 50) / 100
+  let t = tenths_total % 10
+  let total_s = tenths_total / 10
+  let mins = total_s / 60
+  let secs = total_s % 60
+  let s_s = if secs < 10 { "0" + secs.to_string() } else { secs.to_string() }
+  "\{mins}:\{s_s}.\{t}"
+}
+
+fn rec_fmt_secs_tenth(ms : Int) -> String {
+  let clamped = if ms < 0 { 0 } else { ms }
+  let tenths = (clamped + 50) / 100
+  let whole = tenths / 10
+  let frac = tenths % 10
+  "\{whole}.\{frac}" + tr(" 秒")
+}
+
+fn rec_fmt_size(bytes : Double) -> String {
+  if bytes < 1024.0 {
+    "\{bytes.to_int()} B"
+  } else if (bytes / 1024.0).round() < 1024.0 {
+    let kb = (bytes / 1024.0).round().to_int()
+    "\{kb} KB"
+  } else {
+    let mb10 = (bytes / (1024.0 * 1024.0) * 10.0).round().to_int()
+    let whole = mb10 / 10
+    let frac = mb10 % 10
+    "\{whole}.\{frac} MB"
+  }
+}
+
+fn rec_current_est_bytes() -> Double {
+  let fmt = output.fmt.get()
+  rec_est_bytes(fmt, output.qual.get(), rec_active_scale(fmt), output.gif_fps.get())
+}
+
+fn rec_seg_item(
+  row : view::View,
+  key : Int,
+  views : Map[Int, view::View],
+  label_fn : () -> String,
+  active : () -> Bool,
+  press : () -> Unit,
+) -> Unit {
+  let _ = row.box(fn(b) {
+    views[key] = b
+    let hov = smooth_hover(b)
+    let act = motion::eased_on(b, active, motion_tween(130.0))
+    tactile_press(b, sink_px=0.9)
+    hig_focus(b)
+    let _ = b
+    .row(view::Live::Is(true))
+    .height(view::Live::Is(Some(24.0)))
+    .padding(view::Live::Is((9.0, 0.0, 9.0, 0.0)))
+    .shrink(view::Live::Is(0.0))
+    .radius(view::Live::Is(6.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .lies_along(view::Live::Is(view::Lies::Middle))
+    .presses(view::Live::Is(true))
+    .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=label_fn())) }))
+    .on_press(fn() {
+      if rec.phase.untracked() != RecPhase::Exporting {
+        rec_disarm_discard()
+        press()
+        rec_sync_combo_state()
+        save_settings()
+      }
+    })
+    .ground(view::Live::By(fn() { if active() { 0L } else { mix_rgba(0L, 0xFFFFFF14L, hov()) } }))
+    let _ = b.box(fn(t) {
+      let _ = t
+      .shrink(view::Live::Is(0.0))
+      .words(view::Live::By(label_fn), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false })
+      .ink(view::Live::By(fn() {
+        let rest = mix_rgba(0xA6ADBCFFL, 0xE2E6F0FFL, hov())
+        mix_rgba(rest, 0xFFFFFFFFL, act.shown(t))
+      }))
+    })
+  })
+}
+
+fn rec_opt_row(
+  pop : view::View,
+  label_key : String,
+  active_key : () -> Int,
+  build : (view::View, Map[Int, view::View]) -> Unit,
+) -> Unit {
+  let _ = pop.box(fn(r) {
+    let _ = r.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).shrink(view::Live::Is(0.0))
+    let _ = r.box(fn(t) {
+      let _ = t
+      .min_width(view::Live::Is(Some(46.0)))
+      .shrink(view::Live::Is(0.0))
+      .words(view::Live::By(fn() { tr(label_key) }), look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 500, line: 14.0, wrap: false })
+      .ink(view::Live::Is(0x7F8796FFL))
+    })
+    ps_segments(r, active_key, build, watch=fn() { if output.has_av1.get() { 1 } else { 0 } })
+  })
+}
+
+fn rec_qual_label(q : Int) -> String {
+  match q {
+    0 => tr("原画")
+    1 => tr("高")
+    2 => tr("标准")
+    _ => tr("小体积")
+  }
+}
+
+fn rec_opts_summary() -> String {
+  let fmt = output.fmt.get()
+  let (ow, oh) = rec_out_dims(rec_active_scale(fmt))
+  if fmt == 2 {
+    "\{output.gif_fps.get()} fps · \{ow}×\{oh}"
+  } else {
+    rec_qual_label(output.qual.get()) + " · \{ow}×\{oh}"
+  }
+}
+
+fn rec_editor(shell : view::View) -> Unit {
+  shell.show(fn() { rec.phase.get().has_master() }, fn(ed) {
+    enter_reveal(ed, ms=150.0, dy=6.0, from_scale=0.975)
+    let (init_w, init_h) = rec_trim_viewport_size()
+    rec_ui.vid_w.set(init_w)
+    rec_ui.vid_h.set(init_h)
+    let stage_w = fn() { rec_stage_dims(rec_ui.vid_w.get(), rec_ui.vid_h.get()).0 }
+    let busy_p = motion::eased_on(ed, fn() { rec_exporting.get() }, motion_tween(160.0))
+    let idle_alpha = fn(v : view::View) -> Double { 1.0 - 0.6 * busy_p.shown(v) }
+    let _ = ed
+    .width(view::Live::By(fn() { Some(stage_w() + 20.0) }))
+    .shrink(view::Live::Is(0.0))
+    .padding(view::Live::Is((10.0, 10.0, 10.0, 10.0)))
+    .gap(view::Live::Is(8.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .laid_nowhere(view::Live::By(rec_compact_shown))
+    .presses(view::Live::Is(true))
+    .cursor(view::Live::By(fn() { if rec_ui.moving.get() { Some(view::Cursor::Grabbing) } else { None } }))
+    .on_drag(fn(d) { rec_move_drag(d, fn() {}) })
+
+    rec_video(ed, idle_alpha)
+    rec_timeline(ed, stage_w, idle_alpha)
+    rec_export_bar(ed, stage_w, idle_alpha)
+    rec_options(ed)
+    rec_resize_handles(ed)
+  }, at_once=true)
+}
+
+fn rec_video(ed : view::View, idle_alpha : (view::View) -> Double) -> Unit {
+  let vid_w = rec_ui.vid_w
+  let vid_h = rec_ui.vid_h
+  let stage_w = fn() { rec_stage_dims(vid_w.get(), vid_h.get()).0 }
+  let stage_h = fn() { rec_stage_dims(vid_w.get(), vid_h.get()).1 }
+  let frame_w = fn() { dmax(rec_ed_frame_min_w, vid_w.get()) }
+  let frame_h = fn() { dmax(rec_ed_min_h, vid_h.get()) }
+  let _ = ed.box(fn(stage) {
+    let _ = stage
+    .row(view::Live::Is(true))
+    .width(view::Live::By(fn() { Some(stage_w()) }))
+    .height(view::Live::By(fn() { Some(stage_h()) }))
+    .shrink(view::Live::Is(0.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+    let _ = stage.box(fn(ml) { let _ = ml.grow(view::Live::Is(1.0)).height(view::Live::By(fn() { Some(stage_h()) })) })
+
+    let _ = stage.box(fn(frame) {
+      let live = fn() { !rec_exporting.get() }
+      let hov = smooth_hover(frame, live=live, ms=120.0)
+      let _ = frame
+      .width(view::Live::By(fn() { Some(frame_w()) }))
+      .height(view::Live::By(fn() { Some(frame_h()) }))
+      .shrink(view::Live::Is(0.0))
+      .radius(view::Live::Is(ps_control_r))
+      .clips(view::Live::Is(true))
+      .ground(view::Live::By(fn() { if vid_w.get() < frame_w() - 0.5 || vid_h.get() < frame_h() - 0.5 { 0x0A0B0FFFL } else { 0L } }))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .lies_along(view::Live::Is(view::Lies::Middle))
+      .presses(view::Live::Is(true))
+      .cursor(view::Live::By(fn() {
+        if rec_ui.moving.get() {
+          Some(view::Cursor::Grabbing)
+        } else if rec_exporting.get() {
+          None
+        } else {
+          Some(view::Cursor::Hand)
+        }
+      }))
+      .on_drag(fn(d) {
+        rec_move_drag(d, fn() {
+          if rec.phase.untracked() != RecPhase::Exporting {
+            rec_trim_set_playing(!timeline.playing.untracked())
+          }
+        })
+      })
+
+      frame.show(fn() { !player.has_frame.get() }, fn(pic_wrap) {
+        let asp = rec_video_asp()
+        let fit_dims = fn() -> (Double, Double) {
+          let cw = vid_w.get()
+          let ch = vid_h.get()
+          if cw / ch > asp { (ch * asp, ch) } else { (cw, cw / asp) }
+        }
+        let _ = pic_wrap
+        .over(view::Live::Is(true))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .presses(view::Live::Is(false))
+        let _ = pic_wrap.box(fn(pic) {
+          let _ = pic
+          .width(view::Live::By(fn() { Some(fit_dims().0) }))
+          .height(view::Live::By(fn() { Some(fit_dims().1) }))
+          .presses(view::Live::Is(false))
+          .image(view::Live::By(fn() {
+            let fk = rec.trim_frame_key.get()
+            if fk != "" {
+              Some((fk, "", 1280))
+            } else {
+              let pk = rec.preview_key.get()
+              if pk != "" { Some((pk, "", 384)) } else { None }
+            }
+          }))
+          .image_covers(view::Live::Is(false))
+          .image_fades(view::Live::Is(false))
+        })
+      }, at_once=true)
+
+      frame.show(fn() { player.ready.get() }, fn(sv) {
+        let _ = sv.over(view::Live::Is(true)).presses(view::Live::Is(false))
+        match player.stream {
+          Some(s) => {
+            let _ = ui::stream(sv, s, fit=ui::Fit::FitContain, closes=false)
+            .over(view::Live::Is(true))
+            .presses(view::Live::Is(false))
+          }
+          None => ()
+        }
+      }, at_once=true)
+
+      let _ = frame.box(fn(play_ov) {
+        let _ = play_ov
+        .width(view::Live::Is(Some(44.0)))
+        .height(view::Live::Is(Some(44.0)))
+        .radius(view::Live::Is(22.0))
+        .ground(view::Live::Is(0x10121AB8L))
+        .edge(view::Live::Is((1.0, 0xFFFFFF38L)))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .presses(view::Live::Is(false))
+        .alpha(view::Live::By(fn() {
+          if timeline.playing.get() || frame_h() < 120.0 { 0.0 } else { hov() }
+        }))
+        .scale(view::Live::By(fn() {
+          if timeline.playing.get() { 0.85 } else { 0.96 + 0.04 * hov() }
+        }))
+        let _ = play_ov.box(fn(ic) {
+          let _ = ic
+          .width(view::Live::Is(Some(18.0)))
+          .height(view::Live::Is(Some(18.0)))
+          .picture(view::Live::Is(Some(glyph("play"))))
+          .tint(view::Live::Is(0xFFFFFFFFL))
+        })
+      })
+
+      let _ = frame.box(fn(pills) {
+        let _ = pills
+        .over_at(view::Live::Is((Some(8.0), None, None, Some(8.0))))
+        .row(view::Live::Is(true))
+        .gap(view::Live::Is(6.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        let _ = pills.box(fn(cur_pill) {
+          let _ = cur_pill
+          .row(view::Live::Is(true))
+          .gap(view::Live::Is(5.0))
+          .height(view::Live::Is(Some(20.0)))
+          .padding(view::Live::Is((7.0, 0.0, 7.0, 0.0)))
+          .shrink(view::Live::Is(0.0))
+          .radius(view::Live::Is(6.0))
+          .ground(view::Live::Is(0x0B0C10B8L))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .presses(view::Live::Is(false))
+          let _ = cur_pill.box(fn(tx) {
+            let _ = tx
+            .shrink(view::Live::Is(0.0))
+            .words(view::Live::By(fn() {
+              let ms = if player.ready.get() {
+                rec_player_pos_drawn(tx).round().to_int()
+              } else {
+                timeline.at.get()
+              }
+              rec_fmt_time_short_tenth(ms) + " / " + rec_fmt_time_short_tenth(timeline.ms.get())
+            }), look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 600, line: 14.0, wrap: false })
+            .ink(view::Live::Is(0xF2F4F8FFL))
+          })
+          cur_pill.show(fn() { rec.master_audio.get() }, fn(sp_ic) {
+            let _ = sp_ic
+            .width(view::Live::Is(Some(11.0)))
+            .height(view::Live::Is(Some(11.0)))
+            .shrink(view::Live::Is(0.0))
+            .picture(view::Live::Is(Some(glyph("speaker"))))
+            .tint(view::Live::Is(0xC9CED9FFL))
+          }, at_once=true)
+        })
+        pills.show(rec_is_trimmed, fn(rst) {
+          let live = fn() { !rec_exporting.get() }
+          let hov = smooth_hover(rst, live=live)
+          tactile_press(rst, live=live, sink_px=0.8)
+          hig_focus(rst)
+          rec_tip_follow(rst, fn() { "还原裁剪" }, live=live)
+          let _ = rst
+          .row(view::Live::Is(true))
+          .gap(view::Live::Is(4.0))
+          .height(view::Live::Is(Some(20.0)))
+          .padding(view::Live::Is((6.0, 0.0, 6.0, 0.0)))
+          .shrink(view::Live::Is(0.0))
+          .radius(view::Live::Is(6.0))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .presses(view::Live::Is(true))
+          .cursor(view::Live::By(fn() { if rec_exporting.get() { None } else { Some(view::Cursor::Hand) } }))
+          .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("还原裁剪"))) }))
+          .on_press(fn() {
+            if rec.phase.untracked() != RecPhase::Exporting {
+              rec_ui.opts_open.set(false)
+              rec_trim_set_playing(false)
+              rec_trim_reset_bounds()
+              rec_trim_request_frame(0, force=true)
+            }
+          })
+          .alpha(view::Live::By(fn() { idle_alpha(rst) }))
+          .ground(view::Live::By(fn() { mix_rgba(0x0B0C10B8L, 0x2A2310E8L, hov()) }))
+          let _ = rst.box(fn(tx) {
+            let _ = tx
+            .shrink(view::Live::Is(0.0))
+            .words(view::Live::By(fn() { rec_fmt_secs_tenth(rec_trim_dur_ms()) }), look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 600, line: 14.0, wrap: false })
+            .ink(view::Live::Is(0xFDE68AFFL))
+          })
+          let _ = rst.box(fn(ic) {
+            let _ = ic
+            .width(view::Live::Is(Some(10.0)))
+            .height(view::Live::Is(Some(10.0)))
+            .shrink(view::Live::Is(0.0))
+            .picture(view::Live::Is(Some(glyph("undo"))))
+            .tint(view::Live::By(fn() { mix_rgba(0xFDE68AB0L, 0xFDE68AFFL, hov()) }))
+          })
+        }, at_once=true)
+      })
+
+      let _ = frame.box(fn(cb) {
+        let hov = smooth_hover(cb)
+        tactile_press(cb, sink_px=0.9)
+        hig_focus(cb)
+        rec_tip_follow(
+          cb,
+          fn() {
+            if rec_ui.confirm_discard.get() {
+              "再按一次丢弃"
+            } else if rec_exporting.get() {
+              "取消编码"
+            } else {
+              "关闭"
+            }
+          },
+          keys=fn() { if rec_ui.confirm_discard.get() { "" } else { "Esc" } },
+        )
+        let _ = cb
+        .over_at(view::Live::Is((None, Some(8.0), Some(8.0), None)))
+        .row(view::Live::Is(true))
+        .min_width(view::Live::Is(Some(28.0)))
+        .height(view::Live::Is(Some(28.0)))
+        .gap(view::Live::Is(4.0))
+        .padding(view::Live::By(fn() { if rec_ui.confirm_discard.get() { (9.0, 0.0, 10.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }))
+        .shrink(view::Live::Is(0.0))
+        .radius(view::Live::Is(14.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .presses(view::Live::Is(true))
+        .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+        .says(view::Live::By(fn() {
+          let label = if rec_ui.confirm_discard.get() {
+            tr("再按一次丢弃")
+          } else if rec_exporting.get() {
+            tr("取消编码")
+          } else {
+            tr("关闭 Esc")
+          }
+          Some(view::said(view::Role::Button, label=label))
+        }))
+        .on_press(fn() {
+          rec_ui.opts_open.set(false)
+          rec_cancel()
+        })
+        .ground(view::Live::By(fn() {
+          if rec_ui.confirm_discard.get() {
+            mix_rgba(ps_danger_fill, ps_danger_hover, hov())
+          } else if cb.pressed() {
+            0x0B0C10F0L
+          } else {
+            mix_rgba(0x0B0C1099L, 0x0B0C10E0L, hov())
+          }
+        }))
+        .edge(view::Live::By(fn() { if rec_ui.confirm_discard.get() { (1.0, 0xFCA5A588L) } else { (1.0, 0xFFFFFF1AL) } }))
+        let _ = cb.box(fn(g) {
+          let _ = g
+          .width(view::Live::Is(Some(12.0)))
+          .height(view::Live::Is(Some(12.0)))
+          .shrink(view::Live::Is(0.0))
+          .picture(view::Live::Is(Some(glyph("close"))))
+          .tint(view::Live::By(fn() { if rec_ui.confirm_discard.get() { 0xFFFFFFFFL } else { mix_rgba(0xC9CED9FFL, 0xFFFFFFFFL, hov()) } }))
+        })
+        cb.show(fn() { rec_ui.confirm_discard.get() }, fn(lbl) {
+          let _ = lbl
+          .shrink(view::Live::Is(0.0))
+          .words(view::Live::By(fn() { tr("丢弃？") }), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 600, line: 15.0, wrap: false })
+          .ink(view::Live::Is(0xFFFFFFFFL))
+        }, at_once=true)
+      })
+    })
+
+    let _ = stage.box(fn(mr) { let _ = mr.grow(view::Live::Is(1.0)).height(view::Live::By(fn() { Some(stage_h()) })) })
+  })
+}
+
+fn rec_timeline(ed : view::View, stage_w : () -> Double, idle_alpha : (view::View) -> Double) -> Unit {
+  let handle_w = 10.0
+  let track_w_fn = fn() { stage_w() - 40.0 }
+  let film_w_fn = fn() { dmax(40.0, track_w_fn() - handle_w * 2.0) }
+  let _ = ed.box(fn(tl_row) {
+    let _ = tl_row
+    .row(view::Live::Is(true))
+    .width(view::Live::By(fn() { Some(stage_w()) }))
+    .height(view::Live::Is(Some(40.0)))
+    .gap(view::Live::Is(8.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .shrink(view::Live::Is(0.0))
+    .alpha(view::Live::By(fn() { idle_alpha(tl_row) }))
+
+    let _ = tl_row.box(fn(pb) {
+      let live = fn() { !rec_exporting.get() }
+      let hov = smooth_hover(pb, live=live)
+      tactile_press(pb, live=live, sink_px=0.8)
+      hig_focus(pb)
+      rec_tip_follow(pb, fn() { if timeline.playing.get() { "暂停" } else { "播放" } }, keys=fn() { "Space" }, live=live)
+      let _ = pb
+      .width(view::Live::Is(Some(32.0)))
+      .height(view::Live::Is(Some(32.0)))
+      .shrink(view::Live::Is(0.0))
+      .radius(view::Live::Is(ps_control_r))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .lies_along(view::Live::Is(view::Lies::Middle))
+      .presses(view::Live::Is(true))
+      .cursor(view::Live::By(fn() { if rec_exporting.get() { None } else { Some(view::Cursor::Hand) } }))
+      .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=if timeline.playing.get() { tr("暂停") } else { tr("播放") })) }))
+      .on_press(fn() {
+        if rec.phase.untracked() != RecPhase::Exporting {
+          rec_ui.opts_open.set(false)
+          rec_disarm_discard()
+          rec_trim_set_playing(!timeline.playing.untracked())
+        }
+      })
+      .ground(view::Live::By(fn() {
+        if pb.pressed() {
+          0xFFFFFF2CL
+        } else {
+          mix_rgba(0xFFFFFF12L, 0xFFFFFF22L, hov())
+        }
+      }))
+      let _ = pb.box(fn(ic) {
+        let _ = ic
+        .width(view::Live::Is(Some(14.0)))
+        .height(view::Live::Is(Some(14.0)))
+        .picture(view::Live::By(fn() { Some(glyph(if timeline.playing.get() { "pause" } else { "play" })) }))
+        .tint(view::Live::Is(0xFFFFFFFFL))
+      })
+    })
+
+    let _ = tl_row.box(fn(track) {
+      let total_d = fn() -> Double {
+        let t = timeline.ms.get()
+        if t > 0 { t.to_double() } else { 1.0 }
+      }
+      let in_px_fn = fn() -> Double {
+        let (s, _) = rec_trim_bounds()
+        clamp(s.to_double() / total_d(), 0.0, 1.0) * film_w_fn()
+      }
+      let out_px_fn = fn() -> Double {
+        let (_, e) = rec_trim_bounds()
+        clamp(e.to_double() / total_d(), 0.0, 1.0) * film_w_fn()
+      }
+      let play_px_of = fn(v : view::View) -> Double {
+        let at = if player.ready.get() {
+          rec_player_pos_drawn(v)
+        } else {
+          timeline.at.get().to_double()
+        }
+        clamp(at / total_d(), 0.0, 1.0) * film_w_fn()
+      }
+      let ms_from_x = fn(x : Double, w : Double) -> Int {
+        let fw = dmax(1.0, w - handle_w * 2.0)
+        let u = clamp((x - handle_w) / fw, 0.0, 1.0)
+        let total = timeline.ms.untracked()
+        clampi((u * total.to_double()).round().to_int(), 0, total)
+      }
+      let drag_down_x : signals::Ref[Double] = signals::ref_new(0.0)
+      let drag_grab_dx : signals::Ref[Double] = signals::ref_new(0.0)
+      let drag_orig_s : signals::Ref[Int] = signals::ref_new(0)
+      let drag_orig_e : signals::Ref[Int] = signals::ref_new(0)
+      let drag_orig_at : signals::Ref[Int] = signals::ref_new(0)
+      let drag_moved : signals::Ref[Bool] = signals::ref_new(false)
+      let apply_drag = fn(mode : Int, x : Double, w : Double) -> Unit {
+        let total = timeline.ms.untracked()
+        if total <= 0 {
+          return
+        }
+        let (s, e) = timeline.bounds()
+        let min_gap = rec_min_trim_ms()
+        if mode == 1 {
+          let tms = ms_from_x(x + drag_grab_dx.v, w)
+          let ns = clampi(tms, 0, if e > min_gap { e - min_gap } else { 0 })
+          signals::start_batch()
+          timeline.start.set(ns)
+          timeline.at.set(ns)
+          signals::end_batch()
+          rec_trim_request_frame(ns)
+        } else if mode == 2 {
+          let tms = ms_from_x(x + drag_grab_dx.v, w)
+          let ne = clampi(tms, clampi(s + min_gap, 0, total), total)
+          signals::start_batch()
+          timeline.end.set(ne)
+          timeline.at.set(ne)
+          signals::end_batch()
+          rec_trim_request_frame(ne)
+        } else if mode == 3 {
+          let na = clampi(ms_from_x(x, w), 0, total)
+          timeline.at.set(na)
+          rec_trim_request_frame(na)
+        } else if mode == 4 {
+          if !drag_moved.v {
+            if (x - drag_down_x.v).abs() < 4.0 {
+              return
+            }
+            drag_moved.v = true
+          }
+          let fw = dmax(1.0, w - handle_w * 2.0)
+          let delta_ms = ((x - drag_down_x.v) / fw * total.to_double()).round().to_int()
+          let dur = drag_orig_e.v - drag_orig_s.v
+          let ns = clampi(drag_orig_s.v + delta_ms, 0, if total > dur { total - dur } else { 0 })
+          let ne = ns + dur
+          let na = clampi(drag_orig_at.v + (ns - drag_orig_s.v), ns, ne)
+          signals::start_batch()
+          timeline.start.set(ns)
+          timeline.end.set(ne)
+          timeline.at.set(na)
+          signals::end_batch()
+          rec_trim_request_frame(if delta_ms >= 0 { ne } else { ns })
+        }
+      }
+      let _ = track
+      .width(view::Live::By(fn() { Some(track_w_fn()) }))
+      .height(view::Live::Is(Some(40.0)))
+      .shrink(view::Live::Is(0.0))
+      .presses(view::Live::Is(true))
+      .cursor(view::Live::By(fn() {
+        if rec_exporting.get() {
+          None
+        } else {
+          match timeline.drag.get() {
+            1 | 2 => Some(view::Cursor::ResizeX)
+            4 => Some(view::Cursor::Grabbing)
+            _ => Some(if rec_is_trimmed() { view::Cursor::Grab } else { view::Cursor::Hand })
+          }
+        }
+      }))
+      .on_drag(fn(d) {
+        if rec.phase.untracked() == RecPhase::Exporting {
+          return
+        }
+        let w = if d.w > 1.0 { d.w } else { signals::untracked(track_w_fn) }
+        let fw = dmax(1.0, w - handle_w * 2.0)
+        match d.kind {
+          view::DragIs::Down => {
+            rec_ui.opts_open.set(false)
+            rec_disarm_discard()
+            rec_trim_set_playing(false)
+            let total = timeline.ms.untracked()
+            let td = if total > 0 { total.to_double() } else { 1.0 }
+            let (s, e) = timeline.bounds()
+            let at_now = if player.ready.untracked() {
+              rec_player_pos_now().round().to_int()
+            } else {
+              timeline.at.untracked()
+            }
+            let ix = clamp(s.to_double() / td, 0.0, 1.0) * fw
+            let ox = handle_w + clamp(e.to_double() / td, 0.0, 1.0) * fw
+            let px = handle_w + clamp(at_now.to_double() / td, 0.0, 1.0) * fw
+            let dist_in = (d.x - (ix + handle_w * 0.5)).abs()
+            let dist_out = (d.x - (ox + handle_w * 0.5)).abs()
+            let dist_play = (d.x - px).abs()
+            let reach = handle_w * 0.5 + 8.0
+            let in_sel = d.x > ix + handle_w && d.x < ox && (e - s) < total
+            let mode = if dist_in <= reach && dist_in <= dist_out {
+              1
+            } else if dist_out <= reach {
+              2
+            } else if dist_play <= 7.0 {
+              3
+            } else if in_sel {
+              4
+            } else {
+              3
+            }
+            drag_down_x.v = d.x
+            drag_grab_dx.v = if mode == 1 {
+              ix + handle_w - d.x
+            } else if mode == 2 {
+              ox - d.x
+            } else {
+              0.0
+            }
+            drag_orig_s.v = s
+            drag_orig_e.v = e
+            drag_orig_at.v = at_now
+            drag_moved.v = false
+            timeline.drag.set(mode)
+            if mode == 1 {
+              timeline.at.set(s)
+              rec_trim_request_frame(s, force=true)
+            } else if mode == 2 {
+              timeline.at.set(e)
+              rec_trim_request_frame(e, force=true)
+            } else if mode == 3 && total > 0 {
+              let na = clampi(ms_from_x(d.x, w), 0, total)
+              timeline.at.set(na)
+              rec_trim_request_frame(na, force=true)
+            }
+          }
+          view::DragIs::Moved => {
+            let mode = timeline.drag.untracked()
+            if mode != 0 {
+              apply_drag(mode, d.x, w)
+            }
+          }
+          view::DragIs::Up | view::DragIs::Off => {
+            let mode = timeline.drag.untracked()
+            let moved = drag_moved.v
+            timeline.drag.set(0)
+            if mode == 4 && !moved {
+              let (s, e) = timeline.bounds()
+              let na = clampi(ms_from_x(d.x, w), s, e)
+              timeline.at.set(na)
+              rec_trim_request_frame(na, force=true)
+            } else if mode == 1 || mode == 2 || mode == 4 {
+              rec_sync_combo_state()
+              rec_trim_request_frame(timeline.at.untracked(), force=true)
+            } else if mode == 3 {
+              rec_trim_request_frame(timeline.at.untracked(), force=true)
+            }
+          }
+        }
+      }, whole=true)
+
+      let _ = track.box(fn(film_box) {
+        let _ = film_box
+        .over_at(view::Live::Is((Some(handle_w), Some(3.0), Some(handle_w), Some(3.0))))
+        .radius(view::Live::Is(ps_control_r))
+        .clips(view::Live::Is(true))
+        .ground(view::Live::Is(0x0E1016FFL))
+        .edge(view::Live::Is((1.0, 0xFFFFFF1EL)))
+        .presses(view::Live::Is(false))
+
+        let _ = film_box.box(fn(strip_img) {
+          let _ = strip_img
+          .over(view::Live::Is(true))
+          .presses(view::Live::Is(false))
+          .image(view::Live::By(fn() {
+            let sk = rec.trim_strip_key.get()
+            if sk != "" { Some((sk, "", 1280)) } else { None }
+          }))
+          .image_covers(view::Live::Is(true))
+          .image_fades(view::Live::Is(false))
+        })
+
+        let _ = film_box.box(fn(mask_l) {
+          let _ = mask_l
+          .over_at(view::Live::Is((Some(0.0), Some(0.0), None, Some(0.0))))
+          .width(view::Live::By(fn() { Some(dmax(0.0, in_px_fn())) }))
+          .ground(view::Live::Is(0x0A0B0FB8L))
+          .presses(view::Live::Is(false))
+        })
+
+        let _ = film_box.box(fn(mask_r) {
+          let _ = mask_r
+          .over_at(view::Live::By(fn() { (Some(out_px_fn()), Some(0.0), Some(0.0), Some(0.0)) }))
+          .ground(view::Live::Is(0x0A0B0FB8L))
+          .presses(view::Live::Is(false))
+        })
+      })
+
+      let _ = track.box(fn(rail_t) {
+        let _ = rail_t
+        .over_at(view::Live::By(fn() { (Some(handle_w + in_px_fn()), Some(3.0), None, None) }))
+        .width(view::Live::By(fn() { Some(dmax(0.0, out_px_fn() - in_px_fn())) }))
+        .height(view::Live::Is(Some(2.0)))
+        .ground(view::Live::By(fn() { if timeline.drag.get() == 4 { 0xFCD34DFFL } else { 0xF5B82EFFL } }))
+        .presses(view::Live::Is(false))
+      })
+
+      let _ = track.box(fn(rail_b) {
+        let _ = rail_b
+        .over_at(view::Live::By(fn() { (Some(handle_w + in_px_fn()), None, None, Some(3.0)) }))
+        .width(view::Live::By(fn() { Some(dmax(0.0, out_px_fn() - in_px_fn())) }))
+        .height(view::Live::Is(Some(2.0)))
+        .ground(view::Live::By(fn() { if timeline.drag.get() == 4 { 0xFCD34DFFL } else { 0xF5B82EFFL } }))
+        .presses(view::Live::Is(false))
+      })
+
+      let _ = track.box(fn(hl) {
+        let _ = hl
+        .over_at(view::Live::By(fn() { (Some(in_px_fn()), Some(3.0), None, Some(3.0)) }))
+        .width(view::Live::Is(Some(handle_w)))
+        .corners(view::Live::Is(Some((8.0, 0.0, 0.0, 8.0))))
+        .ground(view::Live::By(fn() { if timeline.drag.get() == 1 || timeline.drag.get() == 4 { 0xFCD34DFFL } else { 0xF5B82EFFL } }))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .presses(view::Live::Is(false))
+        let _ = hl.box(fn(grip) {
+          let _ = grip
+          .width(view::Live::Is(Some(2.0)))
+          .height(view::Live::Is(Some(14.0)))
+          .radius(view::Live::Is(1.0))
+          .ground(view::Live::Is(0x3A2A0599L))
+        })
+      })
+
+      let _ = track.box(fn(hr) {
+        let _ = hr
+        .over_at(view::Live::By(fn() { (Some(handle_w + out_px_fn()), Some(3.0), None, Some(3.0)) }))
+        .width(view::Live::Is(Some(handle_w)))
+        .corners(view::Live::Is(Some((0.0, 8.0, 8.0, 0.0))))
+        .ground(view::Live::By(fn() { if timeline.drag.get() == 2 || timeline.drag.get() == 4 { 0xFCD34DFFL } else { 0xF5B82EFFL } }))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .presses(view::Live::Is(false))
+        let _ = hr.box(fn(grip) {
+          let _ = grip
+          .width(view::Live::Is(Some(2.0)))
+          .height(view::Live::Is(Some(14.0)))
+          .radius(view::Live::Is(1.0))
+          .ground(view::Live::Is(0x3A2A0599L))
+        })
+      })
+
+      let _ = track.box(fn(needle) {
+        let _ = needle
+        .over_at(view::Live::Is((Some(handle_w - 1.5), Some(0.0), None, Some(0.0))))
+        .width(view::Live::Is(Some(3.0)))
+        .radius(view::Live::Is(1.5))
+        .ground(view::Live::Is(0xFFFFFFFFL))
+        .edge(view::Live::Is((0.75, 0x00000088L)))
+        .drawn_off(view::Live::By(fn() { (play_px_of(needle), 0.0) }), exact=true)
+        .presses(view::Live::Is(false))
+      })
+
+      track.show(fn() { timeline.drag.get() == 1 || timeline.drag.get() == 2 || timeline.drag.get() == 4 }, fn(bub) {
+        let _ = bub
+        .over_at(view::Live::By(fn() {
+          let mode = timeline.drag.get()
+          let (cx, bw) = if mode == 1 {
+            (in_px_fn() + handle_w * 0.5, 48.0)
+          } else if mode == 2 {
+            (handle_w + out_px_fn() + handle_w * 0.5, 48.0)
+          } else {
+            (handle_w + (in_px_fn() + out_px_fn()) * 0.5, 96.0)
+          }
+          let bx = clamp(cx - bw * 0.5, 0.0, dmax(0.0, track_w_fn() - bw))
+          (Some(bx), Some(-22.0), None, None)
+        }))
+        .height(view::Live::Is(Some(20.0)))
+        .padding(view::Live::Is((6.0, 0.0, 6.0, 0.0)))
+        .radius(view::Live::Is(6.0))
+        .ground(view::Live::Is(0x26282FF7L))
+        .edge(view::Live::Is((1.0, 0xFFFFFF22L)))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .presses(view::Live::Is(false))
+        let _ = bub.box(fn(tx) {
+          let _ = tx
+          .shrink(view::Live::Is(0.0))
+          .words(
+            view::Live::By(fn() {
+              let (s, e) = rec_trim_bounds()
+              let mode = timeline.drag.get()
+              if mode == 4 {
+                rec_fmt_time_short_tenth(s) + " – " + rec_fmt_time_short_tenth(e)
+              } else {
+                rec_fmt_time_short_tenth(if mode == 1 { s } else { e })
+              }
+            }),
+            look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 600, line: 13.0, wrap: false },
+          )
+          .ink(view::Live::Is(0xFFFFFFFFL))
+        })
+      }, at_once=true)
+    })
+  })
+}
+
+fn rec_export_bar(ed : view::View, stage_w : () -> Double, idle_alpha : (view::View) -> Double) -> Unit {
+  let _ = ed.box(fn(bar) {
+    let _ = bar
+    .row(view::Live::Is(true))
+    .width(view::Live::By(fn() { Some(stage_w()) }))
+    .height(view::Live::Is(Some(36.0)))
+    .gap(view::Live::Is(8.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .shrink(view::Live::Is(0.0))
+
+    let _ = bar.box(fn(left) {
+      let _ = left
+      .row(view::Live::Is(true))
+      .gap(view::Live::Is(8.0))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .shrink(view::Live::Is(0.0))
+      .alpha(view::Live::By(fn() { idle_alpha(left) }))
+      .presses(view::Live::By(fn() { !rec_exporting.get() }))
+      ps_segments(left, fn() { if output.fmt.get() == 2 { 1 } else { 0 } }, fn(opts, views) {
+        rec_seg_item(opts, 0, views, fn() { "MP4" }, fn() { output.fmt.get() != 2 }, fn() {
+          let f = output.mp4_fmt
+          output.fmt.set(if f == 3 && !output.has_av1.untracked() { 0 } else if f == 2 { 0 } else { f })
+        })
+        rec_seg_item(opts, 1, views, fn() { "GIF" }, fn() { output.fmt.get() == 2 }, fn() { output.fmt.set(2) })
+      })
+      let _ = left.box(fn(chip) {
+        let live = fn() { !rec_exporting.get() }
+        let hov = smooth_hover(chip, live=live)
+        tactile_press(chip, live=live, sink_px=0.9)
+        hig_focus(chip)
+        rec_tip_follow(chip, fn() { "导出参数" }, live=fn() { live() && !rec_ui.opts_open.get() })
+        let _ = chip
+        .row(view::Live::Is(true))
+        .gap(view::Live::Is(6.0))
+        .height(view::Live::Is(Some(28.0)))
+        .padding(view::Live::Is((10.0, 0.0, 9.0, 0.0)))
+        .shrink(view::Live::Is(0.0))
+        .radius(view::Live::Is(ps_control_r))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .presses(view::Live::Is(true))
+        .cursor(view::Live::By(fn() { if rec_exporting.get() { None } else { Some(view::Cursor::Hand) } }))
+        .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("导出参数") + " " + rec_opts_summary())) }))
+        .on_press(fn() {
+          if rec.phase.untracked() != RecPhase::Exporting {
+            rec_disarm_discard()
+            rec_ui.opts_open.set(!rec_ui.opts_open.untracked())
+          }
+        })
+        .ground(view::Live::By(fn() {
+          if rec_ui.opts_open.get() || chip.pressed() {
+            0xFFFFFF24L
+          } else {
+            mix_rgba(0xFFFFFF0FL, 0xFFFFFF1CL, hov())
+          }
+        }))
+        let _ = chip.box(fn(tx) {
+          let _ = tx
+          .shrink(view::Live::Is(0.0))
+          .words(view::Live::By(rec_opts_summary), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false })
+          .ink(view::Live::By(fn() { mix_rgba(0xC9CED9FFL, 0xFFFFFFFFL, if rec_ui.opts_open.get() { 1.0 } else { hov() }) }))
+        })
+        let _ = chip.box(fn(ic) {
+          let _ = ic
+          .width(view::Live::Is(Some(10.0)))
+          .height(view::Live::Is(Some(10.0)))
+          .shrink(view::Live::Is(0.0))
+          .picture(view::Live::Is(Some(glyph("chevron-down"))))
+          .tint(view::Live::Is(0x8E96A6FFL))
+        })
+      })
+    })
+
+    let _ = bar.box(fn(sp) { let _ = sp.grow(view::Live::Is(1.0)).height(view::Live::Is(Some(36.0))) })
+
+    let _ = bar.box(fn(st) {
+      let _ = st.shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::End)))
+
+      st.show(fn() { rec.phase.get() == RecPhase::Editing || rec_exporting.get() }, fn(rdy) {
+        let _ = rdy.alpha(view::Live::By(fn() { idle_alpha(rdy) }))
+        rolling_label(
+          rdy,
+          rec_current_est_bytes,
+          fn(b) {
+            if b <= 0.0 {
+              "—"
+            } else if signals::untracked(fn() {
+              let fmt = output.fmt.untracked()
+              rec_is_direct_copy_for(fmt, output.qual.untracked(), rec_active_scale_now(fmt))
+            }) {
+              rec_fmt_size(b)
+            } else {
+              "≈" + rec_fmt_size(b)
+            }
+          },
+          11.5,
+          15.0,
+          500,
+          fn() { 0xA6ADBCFFL },
+        )
+      }, at_once=true)
+
+      st.show(fn() { rec.phase.get() == RecPhase::Saved }, fn(done_v) {
+        enter_reveal(done_v, ms=140.0, dy=3.0, from_scale=0.985)
+        let _ = done_v.gap(view::Live::Is(1.0)).lines_up(view::Live::Is(Some(view::Along::End)))
+        let _ = done_v.box(fn(l1) {
+          let _ = l1.row(view::Live::Is(true)).gap(view::Live::Is(4.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).shrink(view::Live::Is(0.0))
+          let _ = l1.box(fn(ck) {
+            let _ = ck
+            .width(view::Live::Is(Some(10.0)))
+            .height(view::Live::Is(Some(10.0)))
+            .shrink(view::Live::Is(0.0))
+            .picture(view::Live::Is(Some(glyph("check"))))
+            .tint(view::Live::Is(ps_success))
+          })
+          let _ = l1.box(fn(t) {
+            let _ = t
+            .shrink(view::Live::Is(0.0))
+            .words(view::Live::By(fn() {
+              let status = if output.copied_note.get() { tr("已复制") } else { tr("已导出") }
+              status + " · " + rec_fmt_size(output.bytes.get())
+            }), look=view::WordsLook::{ ..view::words_plain,
+              size: 11.5,
+              weight: 600,
+              line: 15.0,
+              wrap: false,
+            })
+            .ink(view::Live::Is(0xE8ECF4FFL))
+          })
+        })
+        let _ = done_v.box(fn(l2) {
+          let _ = l2
+          .shrink(view::Live::Is(0.0))
+          .words(view::Live::By(fn() {
+            let max_w = dmax(110.0, stage_w() - 380.0)
+            rec_fit_line(tr("已存到 ") + rec_folder_label(output.path.get()), 10.5, 400, max_w)
+          }), look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 400, line: 13.0, wrap: false })
+          .ink(view::Live::Is(0x9FA6B5FFL))
+        })
+      }, at_once=true)
+
+      st.show(fn() { rec.phase.get() == RecPhase::ExportFailed }, fn(err_v) {
+        enter_reveal(err_v, ms=130.0, dy=3.0, from_scale=0.985)
+        let _ = err_v
+        .shrink(view::Live::Is(0.0))
+        .max_width(view::Live::Is(Some(220.0)))
+        .words(view::Live::By(fn() { rec.err.get() }), look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 500, line: 14.0, wrap: true })
+        .ink(view::Live::Is(ps_danger))
+      }, at_once=true)
+    })
+
+    bar.show(fn() { rec.phase.get() == RecPhase::Saved && output.path.get() != "" }, fn(sh) {
+      rec_reveal_button(sh, 32.0, 15.0)
+    }, at_once=true)
+
+    let _ = bar.box(fn(pri) {
+      let hov = smooth_hover(pri)
+      let ok_p = motion::eased_on(pri, fn() { rec.phase.get() == RecPhase::Saved }, motion_tween(160.0))
+      tactile_press(pri, live=fn() { !rec_exporting.get() })
+      hig_focus(pri)
+      rec_tip_follow(
+        pri,
+        fn() {
+          match rec.phase.get() {
+            Exporting => "取消编码"
+            Saved => "复制并关闭"
+            ExportFailed => "重试"
+            _ => "导出到文件夹"
+          }
+        },
+        keys=fn() { if rec_exporting.get() { "Esc" } else { "Enter" } },
+      )
+      let prog_w = motion::NodeWay::new(rec_primary_w * output.pct.untracked().to_double() / 100.0)
+      pri.reacts(fn() { output.pct.get() }, at_start=false, fn(p) {
+        prog_w.go_ms(pri, rec_primary_w * p.to_double() / 100.0, 160.0)
+      })
+      let label = fn() -> String {
+        match rec.phase.get() {
+          Exporting => if hov() > 0.5 { tr("取消") } else { output.pct.get().to_string() + "%" }
+          Saved => tr("复制")
+          ExportFailed => tr("重试")
+          _ => tr("导出")
+        }
+      }
+      let _ = pri
+      .row(view::Live::Is(true))
+      .gap(view::Live::Is(5.0))
+      .width(view::Live::Is(Some(rec_primary_w)))
+      .height(view::Live::Is(Some(32.0)))
+      .shrink(view::Live::Is(0.0))
+      .radius(view::Live::Is(ps_control_r))
+      .clips(view::Live::Is(true))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .lies_along(view::Live::Is(view::Lies::Middle))
+      .presses(view::Live::Is(true))
+      .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+      .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=if rec_exporting.get() { tr("取消编码") } else { label() })) }))
+      .on_press(fn() {
+        match rec.phase.untracked() {
+          Exporting => ps_rec_export_cancel()
+          Saved => rec_copy_current_file(close_after=true)
+          _ => rec_run_export()
+        }
+      })
+      .ground(view::Live::By(fn() {
+        if rec_exporting.get() {
+          mix_rgba(0x1472E040L, 0x1472E066L, hov())
+        } else {
+          let p = ok_p.shown(pri)
+          let rdy_bg = ps_action_bg(pri, hov())
+          let ok_bg = if pri.pressed() { 0xDCE0E8FFL } else { mix_rgba(0xF2F3F6FFL, 0xFFFFFFFFL, hov()) }
+          mix_rgba(rdy_bg, ok_bg, p)
+        }
+      }))
+      pri.show(fn() { rec_exporting.get() }, fn(fill) {
+        let _ = fill
+        .over_at(view::Live::Is((Some(0.0), Some(0.0), None, Some(0.0))))
+        .width(view::Live::Is(Some(0.0)))
+        .ground(view::Live::Is(ps_primary))
+        .presses(view::Live::Is(false))
+        .ground_drawn(view::Live::By(fn() {
+          { dx: 0.0, dy: 0.0, dw: prog_w.shown(fill), dh: 0.0, corners: None }
+        }))
+      }, at_once=true)
+      pri.show(fn() { !rec_exporting.get() }, fn(ic) {
+        let _ = ic
+        .width(view::Live::Is(Some(13.0)))
+        .height(view::Live::Is(Some(13.0)))
+        .shrink(view::Live::Is(0.0))
+        .picture(view::Live::By(fn() {
+          Some(glyph(match rec.phase.get() {
+            Saved => if output.copied_note.get() { "check" } else { "copy" }
+            ExportFailed => "reset"
+            _ => "save"
+          }))
+        }))
+        .tint(view::Live::By(fn() { mix_rgba(0xFFFFFFFFL, 0x121317FFL, ok_p.shown(ic)) }))
+      }, at_once=true)
+      let _ = pri.box(fn(t) {
+        let _ = t
+        .shrink(view::Live::Is(0.0))
+        .words(view::Live::By(label), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 15.0, wrap: false })
+        .ink(view::Live::By(fn() { mix_rgba(0xFFFFFFFFL, 0x121317FFL, ok_p.shown(t)) }))
+      })
+    })
+  })
+}
+
+fn rec_options(ed : view::View) -> Unit {
+  ed.show(fn() { rec_ui.opts_open.get() && !rec_exporting.get() }, fn(pop) {
+    enter_reveal(pop, ms=130.0, dy=4.0, from_scale=0.98)
+    let _ = pop
+    .over_at(view::Live::Is((Some(10.0), None, None, Some(52.0))))
+    .gap(view::Live::Is(6.0))
+    .padding(view::Live::Is((10.0, 10.0, 10.0, 10.0)))
+    .radius(view::Live::Is(ps_panel_r))
+    .ground(view::Live::Is(ps_panel_bg))
+    .edge(view::Live::Is((1.0, ps_panel_edge)))
+    .shadow(view::Live::Is(ps_panel_shadow))
+    .lines_up(view::Live::Is(Some(view::Along::Start)))
+    .presses(view::Live::Is(true))
+    .on_press(fn() {})
+    pop.show(fn() { output.fmt.get() != 2 }, fn(mp4) {
+      let _ = mp4.gap(view::Live::Is(6.0)).lines_up(view::Live::Is(Some(view::Along::Start)))
+      rec_opt_row(mp4, "画质", fn() { output.qual.get() }, fn(opts, views) {
+        let add = fn(q : Int) {
+          rec_seg_item(opts, q, views, fn() { rec_qual_label(q) }, fn() { output.qual.get() == q }, fn() { output.qual.set(q) })
+        }
+        add(0)
+        add(1)
+        add(2)
+        add(3)
+      })
+      rec_opt_row(mp4, "尺寸", fn() { output.scale.get() }, fn(opts, views) {
+        let add = fn(sc : Int) {
+          rec_seg_item(opts, sc, views, fn() { if sc == 0 { "100%" } else { "\{sc}%" } }, fn() { output.scale.get() == sc }, fn() { output.scale.set(sc) })
+        }
+        add(0)
+        add(75)
+        add(50)
+      })
+      rec_opt_row(mp4, "编码", fn() { output.fmt.get() }, fn(opts, views) {
+        rec_seg_item(opts, 1, views, fn() { "H.264" }, fn() { output.fmt.get() == 1 }, fn() { output.fmt.set(1) })
+        rec_seg_item(opts, 0, views, fn() { "H.265" }, fn() { output.fmt.get() == 0 }, fn() { output.fmt.set(0) })
+        opts.show(fn() { output.has_av1.get() }, fn(av1_slot) {
+          let _ = av1_slot.row(view::Live::Is(true)).shrink(view::Live::Is(0.0))
+          rec_seg_item(av1_slot, 3, views, fn() { "AV1" }, fn() { output.fmt.get() == 3 }, fn() { output.fmt.set(3) })
+        }, at_once=true)
+      })
+      let _ = mp4.box(fn(note) {
+        let _ = note
+        .shrink(view::Live::Is(0.0))
+        .words(view::Live::By(fn() { tr("H.264 兼容性最好；H.265 / AV1 体积更小") }), look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 400, line: 13.0, wrap: false })
+        .ink(view::Live::Is(0x7F8796FFL))
+      })
+    }, at_once=true)
+    pop.show(fn() { output.fmt.get() == 2 }, fn(gif) {
+      let _ = gif.gap(view::Live::Is(6.0)).lines_up(view::Live::Is(Some(view::Along::Start)))
+      rec_opt_row(gif, "帧率", fn() { output.gif_fps.get() }, fn(opts, views) {
+        let add = fn(f : Int) {
+          rec_seg_item(opts, f, views, fn() { "\{f} fps" }, fn() { output.gif_fps.get() == f }, fn() { output.gif_fps.set(f) })
+        }
+        add(10)
+        add(15)
+        add(20)
+      })
+      rec_opt_row(gif, "尺寸", fn() { output.gif_scale.get() }, fn(opts, views) {
+        let add = fn(gs : Int) {
+          rec_seg_item(opts, gs, views, fn() { if gs == 0 { tr("原尺寸") } else { "\{gs}px" } }, fn() { output.gif_scale.get() == gs }, fn() { output.gif_scale.set(gs) })
+        }
+        add(1080)
+        add(720)
+        add(0)
+      })
+    }, at_once=true)
+  }, at_once=true)
+}
+
+fn rec_resize_handles(ed : view::View) -> Unit {
+  let vid_w = rec_ui.vid_w
+  let vid_h = rec_ui.vid_h
+  let rsz_px : signals::Ref[Double] = signals::ref_new(0.0)
+  let rsz_py : signals::Ref[Double] = signals::ref_new(0.0)
+  let rsz_wx : signals::Ref[Double] = signals::ref_new(0.0)
+  let rsz_wy : signals::Ref[Double] = signals::ref_new(0.0)
+  let rsz_vw : signals::Ref[Double] = signals::ref_new(0.0)
+  let rsz_vh : signals::Ref[Double] = signals::ref_new(0.0)
+  let rsz_active : signals::Ref[Bool] = signals::ref_new(false)
+  let add_resize = fn(
+    mask : Int,
+    at : (Option[Double], Option[Double], Option[Double], Option[Double]),
+    w : Option[Double],
+    h : Option[Double],
+    show_grip : Bool,
+  ) {
+    let _ = ed.box(fn(hz) {
+      let hov = if show_grip { smooth_hover(hz, ms=120.0) } else { fn() { 0.0 } }
+      let _ = hz
+      .over_at(view::Live::Is(at))
+      .width(view::Live::Is(w))
+      .height(view::Live::Is(h))
+      .presses(view::Live::Is(true))
+      .cursor(view::Live::Is(Some(edge_cursor(mask))))
+      .on_drag(fn(d) {
+        if rec_ui.wid == 0 {
+          return
+        }
+        match d.kind {
+          view::DragIs::Down => {
+            let q = numbers_of(ps_pointer())
+            let r = numbers_of(ps_window_rect(rec_ui.wid))
+            if q.length() >= 2 && r.length() >= 4 {
+              rec_ui.opts_open.set(false)
+              rec_disarm_discard()
+              rsz_px.v = q[0]
+              rsz_py.v = q[1]
+              rsz_wx.v = r[0]
+              rsz_wy.v = r[1]
+              rsz_vw.v = vid_w.untracked()
+              rsz_vh.v = vid_h.untracked()
+              rsz_active.v = true
+            }
+          }
+          view::DragIs::Moved => {
+            if !rsz_active.v {
+              return
+            }
+            let q = numbers_of(ps_pointer())
+            if q.length() < 2 {
+              return
+            }
+            let k = if rec.scale > 0.0 { rec.scale } else { 1.0 }
+            let dx = (q[0] - rsz_px.v) / k
+            let dy = (q[1] - rsz_py.v) / k
+            let wk = rec.work
+            let max_w = if wk.w > 0 { dmax(rec_ed_min_w, wk.w.to_double() / k - 60.0) } else { 1600.0 }
+            let max_h = if wk.h > 0 {
+              dmax(rec_ed_min_h, wk.h.to_double() / k - rec_ed_chrome_h - rec_pad_t - rec_pad_b)
+            } else {
+              1000.0
+            }
+            let (nw, nh) = rec_video_resized(rec_video_asp(), rsz_vw.v, rsz_vh.v, dx, dy, mask, max_w, max_h)
+            let (cw0, ch0) = rec_card_dims(rsz_vw.v, rsz_vh.v)
+            let (cw1, ch1) = rec_card_dims(nw, nh)
+            let win_w = ((cw1 + rec_pad_l + rec_pad_r) * k).ceil().to_int()
+            let win_h = ((ch1 + rec_pad_t + rec_pad_b) * k).ceil().to_int()
+            let nx = if (mask & 1) != 0 {
+              rsz_wx.v.round().to_int() + ((cw0 - cw1) * k).round().to_int()
+            } else {
+              rsz_wx.v.round().to_int()
+            }
+            let ny = if (mask & 4) != 0 {
+              rsz_wy.v.round().to_int() + ((ch0 - ch1) * k).round().to_int()
+            } else {
+              rsz_wy.v.round().to_int()
+            }
+            signals::start_batch()
+            vid_w.set(nw)
+            vid_h.set(nh)
+            signals::end_batch()
+            rec_ui.placed_size = (win_w, win_h)
+            ps_place(rec_ui.wid, nx, ny, win_w, win_h, 1, 0)
+            ps_hit_inset(
+              rec_ui.wid,
+              (rec_pad_l * k).round().to_int(),
+              (rec_pad_t * k).round().to_int(),
+              (rec_pad_r * k).round().to_int(),
+              (rec_pad_b * k).round().to_int(),
+            )
+          }
+          view::DragIs::Up | view::DragIs::Off => rsz_active.v = false
+        }
+      }, whole=true)
+      if show_grip {
+        let _ = hz.box(fn(g) {
+          let _ = g
+          .over_at(view::Live::Is((None, None, Some(3.0), Some(3.0))))
+          .width(view::Live::Is(Some(5.0)))
+          .height(view::Live::Is(Some(5.0)))
+          .radius(view::Live::Is(1.5))
+          .ground(view::Live::By(fn() { mix_rgba(0xFFFFFF24L, 0xFFFFFF70L, hov()) }))
+          .presses(view::Live::Is(false))
+        })
+      }
+    })
+  }
+  add_resize(1, (Some(0.0), Some(10.0), None, Some(10.0)), Some(8.0), None, false)
+  add_resize(2, (None, Some(10.0), Some(0.0), Some(10.0)), Some(8.0), None, false)
+  add_resize(4, (Some(10.0), Some(0.0), Some(10.0), None), None, Some(8.0), false)
+  add_resize(8, (Some(10.0), None, Some(10.0), Some(0.0)), None, Some(8.0), false)
+  add_resize(5, (Some(0.0), Some(0.0), None, None), Some(10.0), Some(10.0), false)
+  add_resize(6, (None, Some(0.0), Some(0.0), None), Some(10.0), Some(10.0), false)
+  add_resize(9, (Some(0.0), None, None, Some(0.0)), Some(10.0), Some(10.0), false)
+  add_resize(10, (None, None, Some(0.0), Some(0.0)), Some(10.0), Some(10.0), true)
+}

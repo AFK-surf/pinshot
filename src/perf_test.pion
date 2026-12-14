@@ -22,7 +22,7 @@ fn old_shown_bytes(w : Int, h : Int, px : Bytes) -> Bytes {
       break
     }
   }
-  if !solid || hostapi::platform() != 3 {
+  if !solid || !is_win() {
     return pixels::png(w, h, pixels::bytes_to_fixed(px))
   }
   let size = 54 + n * 4

@@ -1,0 +1,1089 @@
+#derive(Eq)
+enum RecPhase {
+  Ready
+  Recording
+  Paused
+  Finishing
+  Editing
+  Exporting
+  Saved
+  CaptureFailed
+  ExportFailed
+}
+
+fn RecPhase::in_hud(self : RecPhase) -> Bool {
+  match self {
+    Ready | Recording | Paused | Finishing => true
+    _ => false
+  }
+}
+
+fn RecPhase::has_master(self : RecPhase) -> Bool {
+  match self {
+    Editing | Exporting | Saved | ExportFailed => true
+    _ => false
+  }
+}
+
+fn RecPhase::can_edit(self : RecPhase) -> Bool {
+  self.has_master() && self != RecPhase::Exporting
+}
+
+struct RecSession {
+  part : signals::Signal[Rect]
+  mut mon : Rect
+  mut work : Rect
+  mut scale : Double
+  phase : signals::Signal[RecPhase]
+  fps : signals::Signal[Int]
+  cursor : signals::Signal[Bool]
+  audio : signals::Signal[Bool]
+  input : signals::Signal[Bool]
+  master_bytes : signals::Signal[Double]
+  master_audio : signals::Signal[Bool]
+  codec : signals::Signal[String]
+  err : signals::Signal[String]
+  preview_key : signals::Signal[String]
+  mut preview_seq : Int
+  trim_strip_key : signals::Signal[String]
+  mut trim_strip_gen : Int
+  trim_frame_key : signals::Signal[String]
+  trim_frame_pending : signals::Signal[(String, Int, Int)]
+  mut trim_frame_req : Int
+  mut trim_frame_in_flight : Bool
+  mut trim_frame_want : Int
+  mut trim_play_cancel : () -> Unit
+  mut trim_play_last : Double
+}
+
+let rec : RecSession = RecSession::{
+  part: signals::signal(Rect::{ x: 0, y: 0, w: 0, h: 0 }),
+  mon: Rect::{ x: 0, y: 0, w: 0, h: 0 },
+  work: Rect::{ x: 0, y: 0, w: 0, h: 0 },
+  scale: 1.0,
+  phase: signals::signal(RecPhase::Ready),
+  fps: signals::signal(60),
+  cursor: signals::signal(true),
+  audio: signals::signal(false),
+  input: signals::signal(false),
+  master_bytes: signals::signal(0.0),
+  master_audio: signals::signal(false),
+  codec: signals::signal(""),
+  err: signals::signal(""),
+  preview_key: signals::signal(""),
+  preview_seq: 0,
+  trim_strip_key: signals::signal(""),
+  trim_strip_gen: 0,
+  trim_frame_key: signals::signal(""),
+  trim_frame_pending: signals::signal(("", 0, 0)),
+  trim_frame_req: 0,
+  trim_frame_in_flight: false,
+  trim_frame_want: -1,
+  trim_play_cancel: fn() {},
+  trim_play_last: 0.0,
+}
+
+struct RecWindows {
+  mut wid : Int
+  mut fit_cancel : () -> Unit
+  mut fit_focus : Bool
+  discard_up : signals::Signal[Bool]
+  mut fps_wid : Int
+  mut size_wid : Int
+  mut size_placed : (Int, Int, Int, Int)
+  mut root : Option[view::View]
+  mut content : Option[view::View]
+  mut shell : Option[view::View]
+  mut from_bar : Option[(Double, Double, Double, Double)]
+  mut closing_overlay : Bool
+  morph_in : signals::Signal[Bool]
+  mut handoff_cancel : () -> Unit
+  mut placed_size : (Int, Int)
+  confirm_discard : signals::Signal[Bool]
+  opts_open : signals::Signal[Bool]
+  compact : signals::Signal[Bool]
+  mut compact_gen : Int
+  mut compact_cancel : () -> Unit
+  mut compact_place_cancel : () -> Unit
+  mut compact_editor_size : (Int, Int)
+  mut compact_fold_due : Bool
+  mut compact_shrink_due : Bool
+  vid_w : signals::Signal[Double]
+  vid_h : signals::Signal[Double]
+  moving : signals::Signal[Bool]
+  mut move_from : (Double, Double)
+  mut move_ptr : Option[((Double, Double), (Int, Int))]
+  mut discard_cancel : () -> Unit
+  tips : kit::TipLayer
+  fps_open : signals::Signal[Bool]
+  fps_up : signals::Signal[Bool]
+  aspect_open : signals::Signal[Bool]
+  mut shrink_cancel : () -> Unit
+}
+
+let rec_ui : RecWindows = RecWindows::{
+  wid: 0,
+  fit_cancel: fn() {},
+  fit_focus: false,
+  discard_up: signals::signal(false),
+  fps_wid: 0,
+  size_wid: 0,
+  size_placed: (0, 0, 0, 0),
+  root: None,
+  content: None,
+  shell: None,
+  from_bar: None,
+  closing_overlay: false,
+  morph_in: signals::signal(false),
+  handoff_cancel: fn() {},
+  placed_size: (0, 0),
+  confirm_discard: signals::signal(false),
+  opts_open: signals::signal(false),
+  compact: signals::signal(false),
+  compact_gen: 0,
+  compact_cancel: fn() {},
+  compact_place_cancel: fn() {},
+  compact_editor_size: (0, 0),
+  compact_fold_due: false,
+  compact_shrink_due: false,
+  vid_w: signals::signal(0.0),
+  vid_h: signals::signal(0.0),
+  moving: signals::signal(false),
+  move_from: (0.0, 0.0),
+  move_ptr: None,
+  discard_cancel: fn() {},
+  tips: kit::TipLayer::new(),
+  fps_open: signals::signal(false),
+  fps_up: signals::signal(false),
+  aspect_open: signals::signal(false),
+  shrink_cancel: fn() {},
+}
+
+struct RecOutput {
+  fmt : signals::Signal[Int]
+  qual : signals::Signal[Int]
+  scale : signals::Signal[Int]
+  gif_scale : signals::Signal[Int]
+  gif_fps : signals::Signal[Int]
+  bytes : signals::Signal[Double]
+  pct : signals::Signal[Int]
+  path : signals::Signal[String]
+  exports : Map[String, (String, Double)]
+  exports_ver : signals::Signal[Int]
+  mut exporting_key : String
+  mut copy_after_export : Bool
+  copied_note : signals::Signal[Bool]
+  mut copied_cancel : () -> Unit
+  has_av1 : signals::Signal[Bool]
+  mut mp4_fmt : Int
+}
+
+let output : RecOutput = RecOutput::{
+  fmt: signals::signal(0),
+  qual: signals::signal(2),
+  scale: signals::signal(0),
+  gif_scale: signals::signal(1080),
+  gif_fps: signals::signal(15),
+  bytes: signals::signal(0.0),
+  pct: signals::signal(0),
+  path: signals::signal(""),
+  exports: Map::new(),
+  exports_ver: signals::signal(0),
+  exporting_key: "",
+  copy_after_export: false,
+  copied_note: signals::signal(false),
+  copied_cancel: fn() {},
+  has_av1: signals::signal(false),
+  mp4_fmt: 0,
+}
+
+fn rec_here() -> Bool {
+  is_win() || is_mac()
+}
+
+fn rec_active_scale(fmt : Int) -> Int {
+  if fmt == 2 { output.gif_scale.get() } else { output.scale.get() }
+}
+
+fn rec_active_scale_now(fmt : Int) -> Int {
+  if fmt == 2 { output.gif_scale.untracked() } else { output.scale.untracked() }
+}
+
+let rec_compact_after_ms : Double = 600.0
+
+let rec_compact_w : Double = 360.0
+
+let rec_compact_h : Double = 60.0
+
+let rec_move_slop : Double = 4.0
+
+fn rec_min_trim_ms() -> Int {
+  let total = timeline.ms.untracked()
+  if total <= 500 {
+    if total > 1 { total } else { 1 }
+  } else {
+    500
+  }
+}
+
+fn rec_is_trimmed() -> Bool {
+  let total = timeline.ms.get()
+  let (s, e) = rec_trim_bounds()
+  total > 0 && (s > 0 || e < total)
+}
+
+fn rec_trim_dur_ms() -> Int {
+  let (s, e) = rec_trim_bounds()
+  let d = e - s
+  if d > 0 { d } else { timeline.ms.get() }
+}
+
+fn rec_enter_does(ph : RecPhase) -> String {
+  match ph {
+    Ready => "start"
+    Recording | Paused => "finish"
+    Editing | ExportFailed => "export"
+    Saved => "copy"
+    CaptureFailed => "close"
+    Finishing | Exporting => ""
+  }
+}
+
+fn rec_trim_clear_media() -> Unit {
+  rec_player_close()
+  (rec.trim_play_cancel)()
+  rec.trim_play_cancel = fn() {}
+  timeline.playing.set(false)
+  timeline.drag.set(0)
+  rec.trim_frame_in_flight = false
+  rec.trim_frame_want = -1
+  let old_s = rec.trim_strip_key.untracked()
+  if old_s != "" {
+    ui::forget_image(old_s)
+    rec.trim_strip_key.set("")
+  }
+  let old_f = rec.trim_frame_key.untracked()
+  if old_f != "" {
+    ui::forget_image(old_f)
+    rec.trim_frame_key.set("")
+  }
+  let (pend, _, _) = rec.trim_frame_pending.untracked()
+  if pend != "" {
+    ui::forget_image(pend)
+    rec.trim_frame_pending.set(("", 0, 0))
+  }
+}
+
+fn rec_trim_reset_bounds() -> Unit {
+  rec_trim_set_playing(false)
+  let total = timeline.ms.untracked()
+  signals::start_batch()
+  timeline.start.set(0)
+  timeline.end.set(total)
+  timeline.at.set(0)
+  signals::end_batch()
+  rec_sync_combo_state()
+  rec_trim_request_frame(0, force=true)
+}
+
+fn rec_trim_request_frame(ms : Int, force~ : Bool = false) -> Unit {
+  if rec_ui.wid == 0 || !rec.phase.untracked().has_master() {
+    return
+  }
+  if player.ready.untracked() {
+    if force || timeline.drag.untracked() == 0 {
+      rec_player_seek(ms.to_double())
+    } else {
+      rec_player_scrub(ms.to_double())
+    }
+    return
+  }
+  if rec.trim_frame_in_flight && !force {
+    rec.trim_frame_want = ms
+    return
+  }
+  let (vw, vh) = rec_trim_viewport_size()
+  let k = if rec.scale > 0.0 { rec.scale } else { 1.0 }
+  let pw = clampi((vw * k).round().to_int(), 160, 1280)
+  let ph = clampi((vh * k).round().to_int(), 120, 720)
+  rec.trim_frame_req += 1
+  let req = rec.trim_frame_req
+  rec.trim_frame_in_flight = true
+  rec.trim_frame_want = -1
+  ps_rec_frame(req, ms, pw, ph)
+}
+
+fn rec_trim_set_playing(on : Bool) -> Unit {
+  (rec.trim_play_cancel)()
+  rec.trim_play_cancel = fn() {}
+  let (s, e) = timeline.bounds()
+  if !on || !rec.phase.untracked().can_edit() || rec_ui.wid == 0 || e - s <= 40 {
+    timeline.playing.set(false)
+    if player.ready.untracked() {
+      rec_player_set_playing(false)
+    }
+    return
+  }
+  if timeline.at.untracked() >= e - 40 || timeline.at.untracked() < s {
+    timeline.at.set(s)
+  }
+  timeline.playing.set(true)
+  if player.ready.untracked() {
+    rec_player_set_playing(true)
+    return
+  }
+  rec_play_native()
+}
+
+fn rec_play_native() -> Unit {
+  rec.trim_play_last = hostapi::now()
+  let step : signals::Ref[() -> Unit] = signals::ref_new(fn() {})
+  step.v = fn() {
+    match rec_ui.root {
+      Some(root) =>
+        rec.trim_play_cancel = root.at_moment(
+          dmax(root.cause_at(), hostapi::now()) + 33.0,
+          fn() {
+            rec.trim_play_cancel = fn() {}
+            if !timeline.playing.untracked() || !rec.phase.untracked().can_edit() || rec_ui.wid == 0 {
+              return
+            }
+            let now = hostapi::now()
+            let dt = clamp(now - rec.trim_play_last, 1.0, 120.0)
+            rec.trim_play_last = now
+            let (bs, be) = timeline.bounds()
+            let cur = timeline.at.untracked()
+            let mut next = cur + dt.round().to_int()
+            if next >= be {
+              next = bs
+            }
+            timeline.at.set(next)
+            rec_trim_request_frame(next)
+            (step.v)()
+          },
+          later=true,
+        )
+      None => timeline.playing.set(false)
+    }
+  }
+  rec_trim_request_frame(timeline.at.untracked(), force=true)
+  (step.v)()
+}
+
+fn rec_strip_told(gen : Int, _w : Int, _h : Int, bytes : Option[Bytes]) -> Unit {
+  if rec_ui.wid == 0 || !rec.phase.untracked().has_master() || gen != rec.trim_strip_gen {
+    return
+  }
+  match bytes {
+    Some(b) if b.length() > 54 => {
+      let old = rec.trim_strip_key.untracked()
+      let key = "mem:rec-strip-\{gen}"
+      ui::add_image(key, b)
+      rec.trim_strip_key.set(key)
+      if old != "" && old != key {
+        ui::forget_image(old)
+      }
+    }
+    _ => ()
+  }
+}
+
+fn rec_frame_told(id : Int, _ms : Int, w : Int, h : Int, bytes : Option[Bytes]) -> Unit {
+  rec.trim_frame_in_flight = false
+  if rec_ui.wid == 0 || !rec.phase.untracked().has_master() {
+    return
+  }
+  match bytes {
+    Some(b) if b.length() > 54 => {
+      let (old_p, _, _) = rec.trim_frame_pending.untracked()
+      if old_p != "" {
+        ui::forget_image(old_p)
+      }
+      let key = "mem:rec-tf-\{id}"
+      ui::add_image(key, b)
+      rec.trim_frame_pending.set((key, w, h))
+      match rec_ui.root {
+        Some(r) => r.image_ask(key, (if w > h { w } else { h }).to_double())
+        None => ()
+      }
+      let want = rec.trim_frame_want
+      if want >= 0 {
+        rec.trim_frame_want = -1
+        rec_trim_request_frame(want)
+      }
+    }
+    _ => ()
+  }
+}
+
+fn rec_trim_frame_shown(key : String) -> Unit {
+  let (waiting, _, _) = rec.trim_frame_pending.untracked()
+  if key == "" || key != waiting {
+    return
+  }
+  let old = rec.trim_frame_key.untracked()
+  signals::start_batch()
+  rec.trim_frame_pending.set(("", 0, 0))
+  rec.trim_frame_key.set(key)
+  signals::end_batch()
+  if old != "" && old != key {
+    ui::forget_image(old)
+  }
+}
+
+fn rec_combo_key(fmt : Int, qual : Int, max_side : Int, gif_fps : Int) -> String {
+  let (ow, oh) = rec_out_dims(max_side)
+  let base = if fmt == 2 {
+    "gif:\{ow}x\{oh}@\{gif_fps}"
+  } else {
+    "mp4:\{fmt}:\{qual}:\{ow}x\{oh}"
+  }
+  let total = timeline.ms.untracked()
+  let (s, e) = timeline.bounds()
+  if total > 0 && (s > 0 || e < total) {
+    base + ":t\{s}-\{e}"
+  } else {
+    base
+  }
+}
+
+fn rec_current_key() -> String {
+  let fmt = output.fmt.untracked()
+  rec_combo_key(
+    fmt,
+    output.qual.untracked(),
+    rec_active_scale_now(fmt),
+    output.gif_fps.untracked(),
+  )
+}
+
+fn rec_clear_preview() -> Unit {
+  let old = rec.preview_key.untracked()
+  if old != "" {
+    ui::forget_image(old)
+    rec.preview_key.set("")
+  }
+}
+
+fn rec_load_preview() -> Unit {
+  rec_clear_preview()
+  let b = ps_rec_preview()
+  if b.length() > 54 {
+    rec.preview_seq += 1
+    let key = "mem:rec-prev-\{rec.preview_seq}"
+    ui::add_image(key, b)
+    rec.preview_key.set(key)
+  }
+}
+
+fn rec_clear_exports() -> Unit {
+  output.exports.clear()
+  output.exporting_key = ""
+  output.copy_after_export = false
+  output.copied_note.set(false)
+  output.exports_ver.set(output.exports_ver.untracked() + 1)
+}
+
+fn rec_sync_combo_state() -> Unit {
+  if rec.phase.untracked() == RecPhase::Exporting {
+    return
+  }
+  let key = rec_current_key()
+  match output.exports.get(key) {
+    Some((p, b)) => {
+      signals::start_batch()
+      output.path.set(p)
+      output.bytes.set(b)
+      output.copied_note.set(false)
+      rec.phase.set(RecPhase::Saved)
+      signals::end_batch()
+    }
+    None => {
+      signals::start_batch()
+      output.copied_note.set(false)
+      if rec.phase.untracked() == RecPhase::Saved || rec.phase.untracked() == RecPhase::ExportFailed {
+        rec.phase.set(RecPhase::Editing)
+      }
+      signals::end_batch()
+    }
+  }
+}
+
+fn rec_out_dims(scale_param : Int) -> (Int, Int) {
+  let part = rec.part.untracked()
+  let sw = part.w
+  let sh = part.h
+  if scale_param <= 0 || scale_param == 100 || sw <= 0 || sh <= 0 {
+    (sw, sh)
+  } else if scale_param < 100 {
+    let k = scale_param.to_double() / 100.0
+    let ow = clampi(((sw.to_double() * k + 0.5).to_int()) & -2, 16, sw)
+    let oh = clampi(((sh.to_double() * k + 0.5).to_int()) & -2, 16, sh)
+    (ow, oh)
+  } else if sw <= scale_param && sh <= scale_param {
+    (sw, sh)
+  } else {
+    let long = if sw > sh { sw } else { sh }
+    let k = scale_param.to_double() / long.to_double()
+    let ow = clampi(((sw.to_double() * k + 0.5).to_int()) & -2, 16, sw)
+    let oh = clampi(((sh.to_double() * k + 0.5).to_int()) & -2, 16, sh)
+    (ow, oh)
+  }
+}
+
+fn rec_eff_fps(f : Int) -> Double {
+  if f > 30 {
+    30.0 + (f - 30).to_double() * 0.35
+  } else {
+    f.to_double()
+  }
+}
+
+fn rec_target_bps(codec_mode : Int, qual : Int, w : Int, h : Int, fps : Int) -> Double {
+  let ef = rec_eff_fps(fps)
+  let px = w.to_double() * h.to_double() * ef
+  let qi = clampi(qual, 0, 3)
+  let hi_mul = if fps > 60 { 1.5 } else { 1.0 }
+  if codec_mode == 3 {
+    let bpp = [0.062, 0.038, 0.023, 0.011][qi]
+    let lo = [650000.0, 400000.0, 240000.0, 120000.0][qi]
+    let hi = [15000000.0, 8000000.0, 4200000.0, 1800000.0][qi] * hi_mul
+    clamp(px * bpp, lo, hi)
+  } else if codec_mode == 0 {
+    let bpp = [0.072, 0.042, 0.024, 0.012][qi]
+    let lo = [800000.0, 450000.0, 260000.0, 130000.0][qi]
+    let hi = [16000000.0, 8500000.0, 4500000.0, 2000000.0][qi] * hi_mul
+    clamp(px * bpp, lo, hi)
+  } else {
+    let bpp = [0.110, 0.062, 0.036, 0.018][qi]
+    let lo = [1200000.0, 680000.0, 380000.0, 200000.0][qi]
+    let hi = [24000000.0, 12000000.0, 6000000.0, 2600000.0][qi] * hi_mul
+    clamp(px * bpp, lo, hi)
+  }
+}
+
+fn rec_is_direct_copy_for(fmt : Int, qual : Int, max_side : Int) -> Bool {
+  if rec_is_trimmed() {
+    return false
+  }
+  let (ow, oh) = rec_out_dims(max_side)
+  let same_dim = ow == rec.part.untracked().w && oh == rec.part.untracked().h
+  let master_hevc = rec.codec.get().starts_with("HEVC")
+  (fmt == 0 || fmt == 1) && qual == 0 && same_dim && ((fmt == 0) == master_hevc)
+}
+
+fn rec_est_bytes(fmt : Int, qual : Int, max_side : Int, gif_fps : Int) -> Double {
+  let master = rec.master_bytes.get()
+  if master <= 0.0 {
+    return 0.0
+  }
+  if rec_is_direct_copy_for(fmt, qual, max_side) {
+    return master
+  }
+  let full_s = dmax(0.2, timeline.ms.get().to_double() / 1000.0)
+  let dur_s = dmax(0.2, rec_trim_dur_ms().to_double() / 1000.0)
+  let span_k = clamp(dur_s / full_s, 0.02, 1.0)
+  let full_audio = if rec.master_audio.get() { full_s * 16000.0 } else { 0.0 }
+  let audio_b = full_audio * span_k
+  let master_vid = dmax(4096.0, (master - full_audio) * span_k)
+  let part = rec.part.untracked()
+  let sw = if part.w > 0 { part.w } else { 1280 }
+  let sh = if part.h > 0 { part.h } else { 720 }
+  let fps = rec.fps.get()
+  let master_codec = if rec.codec.get().starts_with("HEVC") { 0 } else { 1 }
+  let master_bps = rec_target_bps(master_codec, 0, sw, sh, fps)
+  let (ow, oh) = rec_out_dims(max_side)
+  if fmt == 2 {
+    let master_cap = dmax(1.0, master_bps * dur_s / 8.0)
+    let activity = clamp(master_vid / master_cap, 0.08, 1.0)
+    let raw_gif = ow.to_double() * oh.to_double() * gif_fps.to_double() * dur_s * (0.014 + 0.075 * activity)
+    dmax(12288.0, raw_gif)
+  } else {
+    let out_bps = rec_target_bps(fmt, qual, ow, oh, fps)
+    let ratio = out_bps / dmax(1.0, master_bps)
+    let out_cap = out_bps * dur_s / 8.0
+    let scaled = master_vid * (0.22 + 0.78 * ratio)
+    let est_vid = dmin(out_cap * 1.15, dmax(out_cap * 0.20, scaled))
+    est_vid + audio_b
+  }
+}
+
+fn rec_start_now() -> Unit {
+  if rec_ui.wid == 0 || rec.phase.untracked() != RecPhase::Ready {
+    return
+  }
+  (rec_ui.handoff_cancel)()
+  rec_ui.handoff_cancel = fn() {}
+  if rec_ui.closing_overlay {
+    rec_ui.closing_overlay = false
+    close_capture()
+    ps_capture_open(1)
+  }
+  if rec_ui.morph_in.untracked() {
+    rec_ui.morph_in.set(false)
+  }
+  let fps = rec.fps.untracked()
+  let cur = if rec.cursor.untracked() { 1 } else { 0 }
+  let aud = if rec.audio.untracked() { 1 } else { 0 }
+  signals::start_batch()
+  timeline.ms.set(0)
+  rec.err.set("")
+  rec_ui.fps_open.set(false)
+  rec_ui.aspect_open.set(false)
+  rec_clear_exports()
+  rec.phase.set(RecPhase::Recording)
+  signals::end_batch()
+  rec_size_sync()
+  ps_rec_input_show(if rec.input.untracked() { 1 } else { 0 })
+  if ps_rec_start(fps, cur, aud) == 0 {
+    rec_fail_capture(tr("启动录屏失败"))
+    log("rec: failed to start")
+    return
+  }
+  log("rec: started fps=\{fps} cursor=\{cur} audio=\{aud}")
+}
+
+fn rec_fail_capture(err : String) -> Unit {
+  signals::start_batch()
+  rec.err.set(err)
+  rec.phase.set(RecPhase::CaptureFailed)
+  signals::end_batch()
+}
+
+fn rec_toggle_pause() -> Unit {
+  rec_disarm_discard()
+  let ph = rec.phase.untracked()
+  if ph == RecPhase::Recording {
+    rec.phase.set(RecPhase::Paused)
+    ps_rec_pause(1)
+  } else if ph == RecPhase::Paused {
+    rec.phase.set(RecPhase::Recording)
+    ps_rec_pause(0)
+  }
+}
+
+fn rec_finish_capture() -> Unit {
+  rec_disarm_discard()
+  let ph = rec.phase.untracked()
+  if ph != RecPhase::Recording && ph != RecPhase::Paused {
+    return
+  }
+  rec.phase.set(RecPhase::Finishing)
+  ps_rec_stop(0)
+}
+
+fn rec_export_dest() -> String {
+  let test_out = ui::env("PINSHOT_TEST_REC_OUT")
+  if test_out != "" {
+    return test_out
+  }
+  let ext = if output.fmt.untracked() == 2 { ".gif" } else { ".mp4" }
+  let name = "PinShot_" + ps_stamp() + ext
+  file_in(settings.untracked().save_dir, name)
+}
+
+fn rec_copy_current_file(close_after~ : Bool = false) -> Unit {
+  if rec.phase.untracked() != RecPhase::Saved {
+    return
+  }
+  let p = output.path.untracked()
+  if p == "" {
+    if close_after { rec_close() }
+    return
+  }
+  let r = ps_rec_copy_file(p)
+  if r == 1 {
+    shutter()
+    if close_after { rec_close() } else { rec_flash_copied() }
+    log("rec: copied -> \{p}")
+  } else if r == 0 {
+    let key = rec_current_key()
+    output.exports.remove(key)
+    signals::start_batch()
+    output.exports_ver.set(output.exports_ver.untracked() + 1)
+    output.copied_note.set(false)
+    rec.phase.set(RecPhase::Editing)
+    signals::end_batch()
+  }
+}
+
+fn rec_run_export(copy_after~ : Bool = false) -> Unit {
+  rec_disarm_discard()
+  rec_trim_set_playing(false)
+  let ph = rec.phase.untracked()
+  if rec_ui.wid == 0 || !ph.can_edit() {
+    return
+  }
+  rec_ui.opts_open.set(false)
+  let fmt = output.fmt.untracked()
+  let qual = output.qual.untracked()
+  let max_side = rec_active_scale_now(fmt)
+  let gif_fps = output.gif_fps.untracked()
+  let key = rec_combo_key(fmt, qual, max_side, gif_fps)
+  match output.exports.get(key) {
+    Some((cached_path, cached_bytes)) => {
+      let test_out = ui::env("PINSHOT_TEST_REC_OUT")
+      let r = ps_rec_reuse(cached_path, test_out)
+      if r == 1 {
+        let final_path = if test_out != "" { test_out } else { cached_path }
+        shutter()
+        signals::start_batch()
+        output.path.set(final_path)
+        output.bytes.set(cached_bytes)
+        output.copied_note.set(false)
+        rec.phase.set(RecPhase::Saved)
+        signals::end_batch()
+        if copy_after && ps_rec_copy_file(final_path) == 1 {
+          rec_flash_copied()
+        }
+        log("rec: reused exported \{key} -> \{final_path}")
+        return
+      } else if r == -1 {
+        rec.err.set(tr("保存文件失败"))
+        rec.phase.set(RecPhase::ExportFailed)
+        return
+      } else {
+        output.exports.remove(key)
+        output.exports_ver.set(output.exports_ver.untracked() + 1)
+      }
+    }
+    None => ()
+  }
+  let dest = rec_export_dest()
+  output.exporting_key = key
+  output.copy_after_export = copy_after
+  signals::start_batch()
+  output.path.set(dest)
+  output.pct.set(0)
+  rec.err.set("")
+  output.copied_note.set(false)
+  rec.phase.set(RecPhase::Exporting)
+  signals::end_batch()
+  let (ts_ms, te_ms) = timeline.bounds()
+  if ps_rec_export(dest, fmt, qual, max_side, gif_fps, ts_ms, te_ms) == 0 {
+    output.copy_after_export = false
+    rec.err.set(tr("启动导出失败"))
+    rec.phase.set(RecPhase::ExportFailed)
+  } else {
+    log("rec: export fmt=\{fmt} q=\{qual} max=\{max_side} gfps=\{gif_fps} trim=\{ts_ms}-\{te_ms} -> \{dest}")
+  }
+}
+
+fn rec_rect_told(x : Int, y : Int, w : Int, h : Int) -> Unit {
+  if rec_ui.wid == 0 || w <= 0 || h <= 0 {
+    return
+  }
+  let next = Rect::{ x, y, w, h }
+  signals::start_batch()
+  rec.part.set(next)
+  if rec_ui.aspect_open.untracked() {
+    rec_ui.aspect_open.set(false)
+  }
+  if rec_ui.fps_open.untracked() {
+    rec_ui.fps_open.set(false)
+  }
+  signals::end_batch()
+  rec_bar_place()
+  rec_size_sync()
+}
+
+fn rec_av1_told(v : Int) -> Unit {
+  if v < 0 {
+    return
+  }
+  signals::start_batch()
+  output.has_av1.set(v == 1)
+  if output.fmt.untracked() == 3 && v != 1 {
+    output.fmt.set(0)
+  }
+  signals::end_batch()
+  rec_schedule_fit(false)
+}
+
+fn rec_disarm_discard() -> Unit {
+  (rec_ui.discard_cancel)()
+  rec_ui.discard_cancel = fn() {}
+  if rec_ui.confirm_discard.untracked() {
+    rec_ui.confirm_discard.set(false)
+  }
+}
+
+fn rec_arm_discard() -> Unit {
+  if rec.phase.untracked().in_hud() { rec_ui.discard_up.set(rec_fps_should_open_up()) }
+  rec_ui.confirm_discard.set(true)
+  (rec_ui.discard_cancel)()
+  match rec_ui.root {
+    Some(root) =>
+      rec_ui.discard_cancel = root.at_moment(
+        root.cause_at() + 3000.0,
+        fn() {
+          rec_ui.discard_cancel = fn() {}
+          rec_ui.confirm_discard.set(false)
+        },
+        later=true,
+      )
+    None => ()
+  }
+}
+
+fn rec_cancel() -> Unit {
+  let ph = rec.phase.untracked()
+  if ph == RecPhase::Exporting {
+    rec_disarm_discard()
+    ps_rec_export_cancel()
+    return
+  }
+  if ph == RecPhase::Finishing {
+    return
+  }
+  let unsaved = output.exports.length() == 0
+  let needs_confirm = ((ph == RecPhase::Recording || ph == RecPhase::Paused) && timeline.ms.untracked() >= 1000) || ((ph == RecPhase::Editing || ph == RecPhase::ExportFailed) && unsaved)
+  if needs_confirm && !rec_ui.confirm_discard.untracked() {
+    rec_arm_discard()
+    return
+  }
+  rec_disarm_discard()
+  if ph == RecPhase::Recording || ph == RecPhase::Paused {
+    rec.phase.set(RecPhase::Finishing)
+    ps_rec_stop(1)
+  } else {
+    rec_close()
+  }
+}
+
+fn rec_close() -> Unit {
+  if rec_ui.wid == 0 {
+    return
+  }
+  rec_fps_close_window()
+  rec_size_close_window()
+  ps_rec_end()
+  ps_capture_open(0)
+  let wid = rec_ui.wid
+  rec_ui.wid = 0
+  close_window(wid)
+  rec_gone()
+}
+
+fn rec_gone() -> Unit {
+  rec_cancel_fit()
+  rec_fps_close_window()
+  rec_size_close_window()
+  if rec_ui.wid != 0 {
+    rec_ui.wid = 0
+    ps_rec_end()
+    ps_capture_open(0)
+  }
+  (rec_ui.shrink_cancel)()
+  rec_ui.shrink_cancel = fn() {}
+  rec_compact_reset()
+  (output.copied_cancel)()
+  output.copied_cancel = fn() {}
+  (rec_ui.handoff_cancel)()
+  rec_ui.handoff_cancel = fn() {}
+  rec_disarm_discard()
+  rec_ui.fps_open.set(false)
+  rec_ui.aspect_open.set(false)
+  rec_ui.opts_open.set(false)
+  aspect_reset()
+  rec_ui.tips.dismiss()
+  if rec_ui.closing_overlay {
+    rec_ui.closing_overlay = false
+    close_capture()
+  }
+  rec_ui.root = None
+  rec_ui.content = None
+  rec_ui.shell = None
+  rec_ui.from_bar = None
+  rec_ui.morph_in.set(false)
+  rec_ui.placed_size = (0, 0)
+  rec_clear_exports()
+  rec_clear_preview()
+  rec_trim_clear_media()
+  timeline.start.set(0)
+  timeline.end.set(0)
+  timeline.at.set(0)
+  trim_soon()
+}
+
+fn rec_told(
+  state : String,
+  ms : Int,
+  frames : Int,
+  bytes : Double,
+  orig : Double,
+  pct : Int,
+  audio : Int,
+  codec : String,
+  path : String,
+  err : String,
+) -> Unit {
+  if rec_ui.wid == 0 {
+    return
+  }
+  match state {
+    "recording" => {
+      signals::start_batch()
+      if rec.phase.untracked() != RecPhase::Finishing {
+        rec.phase.set(RecPhase::Recording)
+      }
+      timeline.ms.set(ms)
+      rec.master_audio.set(audio != 0)
+      if codec != "" {
+        rec.codec.set(codec)
+      }
+      signals::end_batch()
+    }
+    "paused" => {
+      signals::start_batch()
+      if rec.phase.untracked() != RecPhase::Finishing {
+        rec.phase.set(RecPhase::Paused)
+      }
+      timeline.ms.set(ms)
+      signals::end_batch()
+    }
+    "saving" => rec.phase.set(RecPhase::Finishing)
+    "cancelled" => {
+      log("rec: cancelled")
+      rec_close()
+    }
+    "recorded" => {
+      ps_capture_open(0)
+      rec_load_preview()
+      (rec_ui.shrink_cancel)()
+      rec_ui.shrink_cancel = fn() {}
+      let (vp_w, vp_h) = rec_trim_viewport_size()
+      let (card_w, card_h) = rec_card_dims(vp_w, vp_h)
+      let stage_w = card_w - 20.0
+      let k = if rec.scale > 0.0 { rec.scale } else { 1.0 }
+      let win_w = ((card_w + rec_pad_l + rec_pad_r) * k).ceil().to_int()
+      let win_h = ((card_h + rec_pad_t + rec_pad_b) * k).ceil().to_int()
+      let wk = rec.work
+      let nx = rec_clamp_x(wk.x + (wk.w - win_w) / 2, win_w)
+      let ny = rec_clamp_y(wk.y + (wk.h - win_h) / 2, win_h)
+      rec_ui.placed_size = (win_w, win_h)
+      let do_focus = ui::env("PINSHOT_TEST_CLOAKED") == ""
+      ps_place(rec_ui.wid, nx, ny, win_w, win_h, 1, if do_focus { 1 } else { 0 })
+      ps_hit_inset(
+        rec_ui.wid,
+        (rec_pad_l * k).round().to_int(),
+        (rec_pad_t * k).round().to_int(),
+        (rec_pad_r * k).round().to_int(),
+        (rec_pad_b * k).round().to_int(),
+      )
+      signals::start_batch()
+      timeline.ms.set(ms)
+      rec.master_bytes.set(bytes)
+      rec.master_audio.set(audio != 0)
+      timeline.start.set(0)
+      timeline.end.set(ms)
+      timeline.at.set(0)
+      if codec != "" {
+        rec.codec.set(codec)
+      }
+      rec_ui.opts_open.set(false)
+      rec.phase.set(RecPhase::Editing)
+      signals::end_batch()
+      if ms > 0 {
+        let has_stream = rec_player_open(rec_ui.root, 0)
+        rec.trim_strip_gen += 1
+        let count = 10
+        let tw = clampi(((stage_w - 60.0) / count.to_double() * k).round().to_int(), 32, 128)
+        let th = clampi((34.0 * k).round().to_int(), 32, 96)
+        ps_rec_strip(rec.trim_strip_gen, count, tw, th)
+        if !has_stream {
+          rec_trim_request_frame(0, force=true)
+        }
+      }
+      rec_schedule_fit(true)
+      rec_av1_told(ps_rec_has_av1())
+      log("rec: master ready \{codec} audio=\{audio} \{frames}f \{ms}ms \{bytes}B")
+    }
+    "export-cancelled" => {
+      output.copy_after_export = false
+      signals::start_batch()
+      output.pct.set(0)
+      rec.phase.set(RecPhase::Editing)
+      signals::end_batch()
+      rec_schedule_fit(false)
+      log("rec: export cancelled, the recording kept")
+    }
+    "exporting" => {
+      signals::start_batch()
+      rec.phase.set(RecPhase::Exporting)
+      output.pct.set(pct)
+      signals::end_batch()
+    }
+    "exported" => {
+      shutter()
+      let final_path = if path != "" { path } else { output.path.untracked() }
+      let k = output.exporting_key
+      let copy_now = output.copy_after_export
+      output.copy_after_export = false
+      signals::start_batch()
+      if k != "" && final_path != "" {
+        output.exports[k] = (final_path, bytes)
+        output.exports_ver.set(output.exports_ver.untracked() + 1)
+      }
+      output.bytes.set(bytes)
+      if orig > 0.0 {
+        rec.master_bytes.set(orig)
+      }
+      output.pct.set(100)
+      if final_path != "" {
+        output.path.set(final_path)
+      }
+      output.copied_note.set(false)
+      rec.phase.set(RecPhase::Saved)
+      signals::end_batch()
+      if copy_now && final_path != "" && ps_rec_copy_file(final_path) == 1 {
+        rec_flash_copied()
+      }
+      rec_schedule_fit(false)
+      log("rec: exported \{codec} \{bytes}B (orig \{orig}B) -> \{final_path}")
+    }
+    "export-error" => {
+      output.copy_after_export = false
+      signals::start_batch()
+      rec.err.set(if err != "" { tr(err) } else { tr("导出失败") })
+      rec.phase.set(RecPhase::ExportFailed)
+      signals::end_batch()
+      rec_schedule_fit(false)
+      log("rec: export-error \{err}")
+    }
+    "error" => {
+      ps_rec_stop(1)
+      ps_capture_open(0)
+      let msg = if err != "" { tr(err) } else { tr("录屏失败") }
+      if !rec.phase.untracked().has_master() {
+        rec_fail_capture(msg)
+      } else {
+        signals::start_batch()
+        rec.err.set(msg)
+        rec.phase.set(RecPhase::ExportFailed)
+        signals::end_batch()
+      }
+      rec_schedule_fit(false)
+      log("rec: error \{err}")
+    }
+    _ => ()
+  }
+}
+
+fn rec_flash_copied() -> Unit {
+  (output.copied_cancel)()
+  output.copied_cancel = fn() {}
+  output.copied_note.set(true)
+  match rec_ui.root {
+    Some(root) =>
+      output.copied_cancel = root.at_moment(
+        root.cause_at() + 1600.0,
+        fn() {
+          output.copied_cancel = fn() {}
+          output.copied_note.set(false)
+        },
+        later=true,
+      )
+    None => ()
+  }
+}

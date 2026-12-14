@@ -7,7 +7,7 @@ import "view"
 let exporting : signals::Ref[String] = signals::ref_new("")
 
 fn export_dpi(scale : Double) -> Double {
-  let base = if hostapi::platform() == 0 { 72.0 } else { 96.0 }
+  let base = if is_mac() { 72.0 } else { 96.0 }
   base * dmax(1.0, scale)
 }
 
@@ -101,26 +101,17 @@ fn picture_of_part(done : (Option[Bytes]) -> Unit) -> Unit {
 }
 
 fn copy_out() -> Unit {
-  if exporting.v != "" || sel.untracked().is_none() {
-    return
-  }
+  guard exporting.v == "" && sel.untracked() is Some(r) else { return }
   exporting.v = "copy"
   shutter()
   let t0 = ps_now_ms()
-  match sel.untracked() {
-    Some(r) => {
-      r_w.v = r.w
-      r_h.v = r.h
-    }
-    None => ()
-  }
   ps_cloak(0, 1)
   picture_of_part(fn(png) {
     exporting.v = ""
     match png {
       Some(png) => {
         copy_picture(png)
-        log("copy \{r_w.v}x\{r_h.v}: \{png.length()} bytes in \{num(ps_now_ms() - t0)} ms")
+        log("copy \{r.w}x\{r.h}: \{png.length()} bytes in \{num(ps_now_ms() - t0)} ms")
         if settings.untracked().keep_copies {
           let dir = settings.untracked().save_dir
           write_picture_file(file_in(dir, file_name()), png)
@@ -134,28 +125,28 @@ fn copy_out() -> Unit {
 
 fn file_name() -> String {
   let ext = if settings.untracked().save_format == 0 { ".png" } else { ".jpg" }
-  "PinShot_" + text_of(ps_stamp()) + ext
+  "PinShot_" + ps_stamp() + ext
 }
 
 fn write_picture_file(path : String, png : Bytes) -> Unit {
   let lower = str_to_ascii_lower(path)
-  if str_has_suffix(lower, ".jpg") || str_has_suffix(lower, ".jpeg") {
+  if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
     let q = if settings.untracked().save_format == 2 { 80 } else { 92 }
     let native = ps_picture_jpeg(png, q)
     if native.length() > 0 {
-      let _ = ps_write_file(cstr(path), native)
+      let _ = ps_write_file(path, native)
       return
     }
     match picture_rgba(png) {
       Some((w, h, px)) => {
-        let _ = ps_write_file(cstr(path), pixels::jpeg(w, h, pixels::bytes_to_fixed(px), quality=q))
+        let _ = ps_write_file(path, pixels::jpeg(w, h, pixels::bytes_to_fixed(px), quality=q))
         trim_soon()
         return
       }
       None => ()
     }
   }
-  let _ = ps_write_file(cstr(path), png)
+  let _ = ps_write_file(path, png)
 }
 
 fn save_out() -> Unit {
@@ -177,7 +168,7 @@ fn save_out() -> Unit {
           ui::after_frame(fn() {
             if !active() { return }
             ps_hide(0)
-            let path = text_of(ps_save_dialog(-1, cstr(s.save_dir), cstr(file_name())))
+            let path = ps_save_dialog(-1, s.save_dir, file_name())
             if !active() { return }
             exporting.v = ""
             if path != "" {
@@ -233,10 +224,6 @@ fn pin_out() -> Unit {
     close_capture()
   })
 }
-
-let r_w : signals::Ref[Int] = signals::ref_new(0)
-
-let r_h : signals::Ref[Int] = signals::ref_new(0)
 
 fn shutter() -> Unit {
   if settings.untracked().sound {

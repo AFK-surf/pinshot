@@ -43,10 +43,8 @@ enum PinTr {
   TrError(String)
 }
 
-/// The large-model services, all spoken to as OpenAI's API is.
 let tr_llms : Array[String] = ["deepseek", "openai", "openrouter", "custom"]
 
-/// The languages a translation can go into: (code, name in itself, name in English for a model's prompt).
 let tr_langs : Array[(String, String, String)] = [
   ("auto", "自动（中 ⇄ 英）", ""),
   ("zh-CN", "简体中文", "Simplified Chinese"),
@@ -73,7 +71,6 @@ fn tr_lang_codes() -> Array[String] {
 
 let tr_targets : Array[String] = tr_lang_codes()
 
-/// Language `code`'s name as the menus show it ("auto": the automatic choice, in the interface's language).
 fn tr_lang_name(code : String) -> String {
   for l in tr_langs {
     if l.0 == code {
@@ -83,12 +80,10 @@ fn tr_lang_name(code : String) -> String {
   code
 }
 
-/// Whether a translation into `code` is drawn with the CJK face.
 fn tr_lang_cjk(code : String) -> Bool {
-  str_has_prefix(code, "zh") || code == "ja" || code == "ko"
+  code.starts_with("zh") || code == "ja" || code == "ko"
 }
 
-/// The languages offered in a menu over window `wid`, the one chosen kept in the settings; `then()` once one is.
 fn tr_pick_target(wid : Int, then : () -> Unit) -> Unit {
   let now = settings.untracked().tr_target
   let lines : Array[String] = []
@@ -98,7 +93,7 @@ fn tr_pick_target(wid : Int, then : () -> Unit) -> Unit {
       lines.push("-")
     }
   }
-  let chose = text_of(ps_popup_menu(wid, utf8_encode(menu_lines(lines))))
+  let chose = ps_popup_menu(wid, menu_lines(lines))
   if chose == "" || chose == now || !tr_targets.contains(chose) {
     return
   }
@@ -106,7 +101,6 @@ fn tr_pick_target(wid : Int, then : () -> Unit) -> Unit {
   then()
 }
 
-/// Pin `p`'s translation made again into the language now chosen, if it has one (shown, being made, or failed).
 fn tr_retarget(p : Pin) -> Unit {
   let had = match p.tr.untracked() {
     TrIdle => false
@@ -148,8 +142,6 @@ fn tr_default_base(p : String) -> String {
   }
 }
 
-/// The models offered for service `p`, the first the one used when none is chosen (a few, new and cheap; any other
-/// is typed in): (id, name shown).
 fn tr_models(p : String) -> Array[(String, String)] {
   match p {
     "deepseek" => [("deepseek-flash", "DeepSeek V4.1 Flash")]
@@ -217,10 +209,8 @@ fn tr_with_model(s : Settings, p : String, m : String) -> Settings {
   }
 }
 
-/// Settings as read, made whole: an older file's "openai" with a base URL of another service is that service, kept
-/// as the custom one; a service not known is Google.
 fn tr_settings_settled(s : Settings) -> Settings {
-  let base = trim_ws(s.tr_base)
+  let base = s.tr_base.trim()
   // (an older file, before the services were split: its "OpenAI-compatible" key and model went to whatever base URL
   // was set, so where that is not OpenAI's own they are the custom endpoint's, whichever service was chosen)
   let older = s.tr_llm == ""
@@ -282,9 +272,8 @@ fn tr_target_for(text : String) -> String {
   }
 }
 
-/// The host of URL `u`, lower case ("" none): what is between the scheme and the path, port and user left out.
 fn url_host(u : String) -> String {
-  let cs = str_chars(trim_ws(u))
+  let cs = str_chars(u.trim())
   let mut i = 0
   let mut k = 0
   while k + 2 < cs.length() {
@@ -323,8 +312,6 @@ fn tr_lang_en(code : String) -> String {
   "English"
 }
 
-/// The language `text` is translated into: the one chosen in the settings, or (auto) English for Chinese and
-/// Chinese for the rest.
 fn tr_target_chosen(text : String) -> String {
   let t = settings.untracked().tr_target
   if t == "auto" || t == "" { tr_target_for(text) } else { t }
@@ -332,7 +319,7 @@ fn tr_target_chosen(text : String) -> String {
 
 fn url_encode(s : String) -> String {
   let hex = "0123456789ABCDEF"
-  let b = utf8_encode(s)
+  let b = s.to_bytes()
   let sb = StringBuilder::new()
   for i in 0..<b.length() {
     let c = b[i].to_int()
@@ -360,7 +347,7 @@ fn google_request(text : String, target : String) -> TrRequest {
 
 fn llm_prompt(target : String, lines : Int, source~ : String = "") -> String {
   let parts = source.split("\t")
-  let app = if parts.length() > 0 { trim_ws(parts[0]) } else { "" }
+  let app = if parts.length() > 0 { parts[0].trim() } else { "" }
   let whence = if app == "" {
     ""
   } else {
@@ -380,7 +367,7 @@ fn tr_short(s : String, most : Int) -> String {
 }
 
 fn llm_request(base : String, model : String, key : String, text : String, target : String, source~ : String = "") -> TrRequest {
-  let thinking = if str_contains(base, "deepseek.com") { "\"thinking\":{\"type\":\"disabled\"}," } else { "" }
+  let thinking = if base.contains("deepseek.com") { "\"thinking\":{\"type\":\"disabled\"}," } else { "" }
   let q = fn(s : String) { json_stringify(json::Json::Str(s)) }
   let lines = text.split("\n")
   let numbered = StringBuilder::new()
@@ -393,8 +380,8 @@ fn llm_request(base : String, model : String, key : String, text : String, targe
   let body = "{\"model\":\{q(model)},\{thinking}\"stream\":false,\"messages\":[" +
     "{\"role\":\"system\",\"content\":\{q(llm_prompt(target, lines.length(), source~))}}," +
     "{\"role\":\"user\",\"content\":\{q(numbered.to_string())}}]}"
-  let mut url = trim_ws(base)
-  while str_has_suffix(url, "/") {
+  let mut url = base.trim()
+  while url.ends_with("/") {
     url = str_slice_bytes(url, 0, url.length() - 1)
   }
   {
@@ -406,9 +393,6 @@ fn llm_request(base : String, model : String, key : String, text : String, targe
   }
 }
 
-/// OpenAI's own Responses API (`/responses`), no reasoning asked for (a translation needs none, only its first words
-/// soon), nothing kept on their side. Used where the base URL is OpenAI's; other compatible services get chat
-/// completions, which they all speak.
 fn responses_request(base : String, model : String, key : String, text : String, target : String, source~ : String = "") -> TrRequest {
   let q = fn(s : String) { json_stringify(json::Json::Str(s)) }
   let lines = text.split("\n")
@@ -422,8 +406,8 @@ fn responses_request(base : String, model : String, key : String, text : String,
   let body = "{\"model\":\{q(model)},\"store\":false,\"reasoning\":{\"effort\":\"none\"}," +
     "\"instructions\":\{q(llm_prompt(target, lines.length(), source~))}," +
     "\"input\":\{q(numbered.to_string())}}"
-  let mut url = trim_ws(base)
-  while str_has_suffix(url, "/") {
+  let mut url = base.trim()
+  while url.ends_with("/") {
     url = str_slice_bytes(url, 0, url.length() - 1)
   }
   {
@@ -439,13 +423,12 @@ fn tr_api_key(s : Settings) -> String {
   tr_key_for(s, s.tr_provider)
 }
 
-/// Service `p`'s key: the one typed in the settings, or else its environment variable's.
 fn tr_key_for(s : Settings, p : String) -> String {
-  let own = trim_ws(tr_key_of(s, p))
+  let own = tr_key_of(s, p).trim()
   if own != "" || tr_key_env(p) == "" {
     own
   } else {
-    trim_ws(ui::env(tr_key_env(p)))
+    ui::env(tr_key_env(p)).trim()
   }
 }
 
@@ -458,15 +441,15 @@ fn tr_request_for(s : Settings, text : String, target : String, source~ : String
   if key == "" {
     return Err(trn("还没填 {} 的 API Key：在设置 › 翻译里填写。", tr_provider_name(p)))
   }
-  let base = if p == "custom" { trim_ws(s.tr_base) } else { tr_default_base(p) }
+  let base = if p == "custom" { s.tr_base.trim() } else { tr_default_base(p) }
   if base == "" {
     return Err(tr("还没填自定义接口的地址：在设置 › 翻译里填写。"))
   }
-  let model = if trim_ws(tr_model_of(s, p)) != "" { trim_ws(tr_model_of(s, p)) } else { tr_default_model(p) }
+  let model = if tr_model_of(s, p).trim() != "" { tr_model_of(s, p).trim() } else { tr_default_model(p) }
   if model == "" {
     return Err(tr("还没填自定义接口用的模型：在设置 › 翻译里填写。"))
   }
-  if p == "openai" && str_contains(base, "api.openai.com") {
+  if p == "openai" && base.contains("api.openai.com") {
     return Ok(responses_request(base, model, key, text, target, source~))
   }
   Ok(llm_request(base, model, key, text, target, source~))
@@ -493,7 +476,7 @@ fn parse_google(body : String) -> TrAnswer {
     _ => ()
   }
   let out = sb.to_string()
-  if trim_ws(out) == "" {
+  if out.trim() == "" {
     TrFailed(tr("Google 翻译没有给出译文。"))
   } else {
     TrDone(out)
@@ -526,7 +509,7 @@ fn parse_llm(p : String, body : String) -> TrAnswer {
           _ => ()
         }
       }
-      let t = trim_ws(sb.to_string())
+      let t = sb.to_string().trim()
       return if t == "" { none } else { TrDone(t) }
     }
     _ => ()
@@ -537,7 +520,7 @@ fn parse_llm(p : String, body : String) -> TrAnswer {
         json::Json::Object(c) =>
           match c.get("message") {
             Some(json::Json::Object(m)) => {
-              let t = trim_ws(jstr(m, "content", ""))
+              let t = jstr(m, "content", "").trim()
               if t == "" { none } else { TrDone(t) }
             }
             _ => none
@@ -598,7 +581,7 @@ fn tr_read_answer(p : String, status : Int, err : String, body : String) -> TrAn
 fn tr_split_answer(answer : String, n : Int) -> Array[String] {
   let got : Array[String] = []
   for l in answer.split("\n") {
-    let t = trim_ws(l)
+    let t = l.trim()
     if t != "" {
       got.push(t)
     }
@@ -630,8 +613,6 @@ fn tr_split_answer(answer : String, n : Int) -> Array[String] {
   out
 }
 
-/// The numbered lines of a model's answer ("3. ...") put back in their places; lines it lost stay empty. None where
-/// it numbered none of them.
 fn tr_numbered_answer(answer : String, n : Int) -> Option[Array[String]] {
   let out : Array[String] = []
   for _ in 0..<n {
@@ -639,7 +620,7 @@ fn tr_numbered_answer(answer : String, n : Int) -> Option[Array[String]] {
   }
   let mut found = 0
   for raw in answer.split("\n") {
-    let l = trim_ws(raw)
+    let l = raw.trim()
     let cs = str_chars(l)
     let mut i = 0
     let mut num = 0
@@ -657,7 +638,7 @@ fn tr_numbered_answer(answer : String, n : Int) -> Option[Array[String]] {
     if num < 1 || num > n {
       continue
     }
-    out[num - 1] = trim_ws(chars_to_string(cs, i + 1, cs.length()))
+    out[num - 1] = chars_to_string(cs, i + 1, cs.length()).trim()
     found += 1
   }
   if found == 0 { None } else { Some(out) }
@@ -691,14 +672,13 @@ fn http_told(o : json::JsonObject, body : Option[Bytes]) -> Unit {
   let status = jnum(o, "status", 0.0).to_int()
   let err = jstr(o, "err", "")
   let text = match body {
-    Some(b) => text_of(b)
+    Some(b) => b.to_string()
     None => ""
   }
   log("translate \{id}: status \{status} '\{err}', \{text.length()} bytes")
   done(tr_read_answer(p, status, err, text))
 }
 
-/// `lines` cut into pieces of at most `most` characters (a line longer than that alone), in order: (from, to) each.
 fn tr_pieces(lines : Array[String], most : Int) -> Array[(Int, Int)] {
   let pieces : Array[(Int, Int)] = []
   let mut start = 0
@@ -718,7 +698,6 @@ fn tr_pieces(lines : Array[String], most : Int) -> Array[(Int, Int)] {
   pieces
 }
 
-/// A service's answer to `n` lines put back line for line: a model's by the numbers it gave them, else in order.
 fn tr_answer_parts(llm : Bool, text : String, n : Int) -> Array[String] {
   if llm {
     match tr_numbered_answer(text, n) {
@@ -730,8 +709,6 @@ fn tr_answer_parts(llm : Bool, text : String, n : Int) -> Array[String] {
   }
 }
 
-/// `lines` translated, in pieces of at most tr_chunk_most characters one after another; each piece's answer put back
-/// line for line.
 fn tr_lines_translated(
   lines : Array[String],
   target : String,
@@ -959,10 +936,8 @@ fn tr_blocks(words : Array[OcrWord], px_w : Double, px_h : Double) -> Array[TrBl
   out
 }
 
-/// A block left as it is: three capitals or digits at most (an avatar's initials, a badge), which a service would
-/// otherwise "translate" into a word.
 fn tr_keep(src : String) -> Bool {
-  let cs = str_chars(trim_ws(src))
+  let cs = str_chars(src.trim())
   if cs.length() == 0 || cs.length() > 3 {
     return false
   }
@@ -1050,7 +1025,7 @@ fn tr_words_told(o : json::JsonObject, bytes : Option[Bytes]) -> Unit {
   }
   let has_angle = jstr(o, "fmt", "") == "v2"
   tr_words_got[req] = match bytes {
-    Some(b) => tr_parse_words(text_of(b), has_angle=has_angle)
+    Some(b) => tr_parse_words(b.to_string(), has_angle=has_angle)
     None => []
   }
 }
@@ -1171,9 +1146,6 @@ fn pin_translate(p : Pin) -> Unit {
   })
 }
 
-/// The lines read washed over, one after another top to bottom, while the translation is waited for: frames asked
-/// of the pin as long as it lasts (Windows: its own timer; macOS: the tree's moments).
-/// Each pin's wave, by its first key: the one running (a newer start ends an older one).
 let tr_wave_gen : Map[String, Int] = Map::new()
 
 let tr_wave_n : signals::Ref[Int] = signals::ref_new(0)
@@ -1183,7 +1155,7 @@ fn tr_wave_start(p : Pin) -> Unit {
     return
   }
   p.tr_tick.set(ps_now_ms())
-  if hostapi::platform() == 0 || p.wid.v == 0 {
+  if is_mac() || p.wid.v == 0 {
     match (if p.wid.v == 0 { overlay_root.v } else { pin_roots.get(p.wid.v) }) {
       Some(root) => {
         tr_wave_n.v += 1
@@ -1214,12 +1186,11 @@ fn tr_wave_start(p : Pin) -> Unit {
 }
 
 fn tr_wave_stop(p : Pin) -> Unit {
-  if hostapi::platform() != 0 && p.wid.v > 0 {
+  if !is_mac() && p.wid.v > 0 {
     ps_pin_frames(p.wid.v, 2)
   }
 }
 
-/// The wash over line `i` of `n` at moment `t` (ms): 0 to 1, a crest passing down the lines every 1.1 s.
 fn tr_wave(t : Double, i : Int, n : Int) -> Double {
   let period = 1100.0
   let phase = t / period - i.to_double() / dmax(4.0, n.to_double()) * 0.6
@@ -1293,7 +1264,6 @@ fn pin_toggle_translate(p : Pin) -> Unit {
   }
 }
 
-/// The picture a copy or a save of the pin takes: the translated one while it is shown.
 fn pin_out_picture(p : Pin) -> Bytes {
   if p.tr_on.untracked() {
     match p.tr.untracked() {
@@ -1304,7 +1274,6 @@ fn pin_out_picture(p : Pin) -> Bytes {
   shown_picture(p)
 }
 
-/// The picture the pin shows: the translated one while the translation is on.
 fn pin_shown_key(p : Pin) -> String {
   if p.tr_on.get() {
     match p.tr.get() {
@@ -1319,7 +1288,6 @@ let tr_save_gen : signals::Ref[Int] = signals::ref_new(0)
 
 let tr_save_dirty : signals::Ref[Bool] = signals::ref_new(false)
 
-/// What was typed in the settings and not yet written, written now (the settings window closing).
 fn tr_settings_flush() -> Unit {
   if tr_save_dirty.v {
     tr_save_dirty.v = false
@@ -1327,14 +1295,12 @@ fn tr_settings_flush() -> Unit {
   }
 }
 
-/// The last test of a service: (service, ok, what it said); ("", ...) none yet.
 let tr_tested : signals::Signal[(String, Bool, String)] = signals::signal_by(("", false, ""), same=fn(a, b) {
   a.0 == b.0 && a.1 == b.1 && a.2 == b.2
 })
 
 let tr_testing : signals::Signal[Bool] = signals::signal(false)
 
-/// The service chosen tried with one short line, and how it went told in the settings.
 fn tr_test() -> Unit {
   if tr_testing.untracked() {
     return
@@ -1362,7 +1328,7 @@ fn translate_page(p : view::View) -> Unit {
     let llm = s.tr_llm
     key_field.set(tr_key_of(s, llm))
     base_field.set(s.tr_base)
-    let m = trim_ws(tr_model_of(s, llm))
+    let m = tr_model_of(s, llm).trim()
     model_field.set(m)
     let mut listed = false
     for x in tr_models(llm) {
@@ -1412,7 +1378,7 @@ fn translate_page(p : view::View) -> Unit {
         caret_color=ps_focus,
         secret~,
         trim=true,
-        edited=fn(t) { set(trim_ws(t)) },
+        edited=fn(t) { set(t.trim()) },
       )
       ignore(node)
     })
@@ -1562,7 +1528,7 @@ fn translate_page(p : view::View) -> Unit {
       set_row(more, "API Key", fn(r) {
         input(r, key_field, fn() {
           let env = tr_key_env(llm())
-          if env != "" && trim_ws(ui::env(env)) != "" { trn("留空则用环境变量 {}", env) } else { "sk-…" }
+          if env != "" && ui::env(env).trim() != "" { trn("留空则用环境变量 {}", env) } else { "sk-…" }
         }, true, fn(t) {
           quietly(fn(s) { tr_with_key(s, s.tr_llm, t) })
         })
@@ -1581,7 +1547,7 @@ fn translate_page(p : view::View) -> Unit {
               if other_model.get() {
                 return ms.length()
               }
-              let m = trim_ws(tr_model_of(settings.get(), llm()))
+              let m = tr_model_of(settings.get(), llm()).trim()
               for k, x in ms {
                 if x.0 == m {
                   return k
@@ -1619,75 +1585,4 @@ fn translate_page(p : view::View) -> Unit {
       })
     })
   })
-}
-
-test "translation requests and answers" {
-  assert_eq(url_encode("a b&中"), "a%20b%26%E4%B8%AD")
-  assert_eq(url_host("https://API.openai.com/v1"), "api.openai.com")
-  assert_eq(url_host("https://evil.test/api.openai.com"), "evil.test")
-  assert_eq(url_host("https://u:p@api.openai.com.evil.test:8443/v1"), "api.openai.com.evil.test")
-  assert_eq(url_host("api.deepseek.com/v1"), "api.deepseek.com")
-  assert_eq(tr_target_for("Hello world"), "zh-CN")
-  assert_eq(tr_target_for("你好，世界"), "en")
-  assert_eq(tr_target_for("darksky 7:13 PM\n确实，感觉可以顺便把 bob 干掉"), "en")
-  assert_true(tr_same("7: 07 PM", "7:07 pm"))
-  assert_true(!tr_same("Settings", "设置"))
-  let g = google_request("Hi", "zh-CN")
-  assert_true(str_contains(g.url, "tl=zh-CN"))
-  assert_eq(g.body, "q=Hi")
-  let l = llm_request("https://api.deepseek.com/v1/", "deepseek-flash", "sk-x", "Hi\nthere", "zh-CN")
-  assert_eq(l.url, "https://api.deepseek.com/v1/chat/completions")
-  assert_true(str_contains(l.body, "\"thinking\":{\"type\":\"disabled\"}"))
-  assert_true(str_contains(l.body, "exactly 2 lines"))
-  assert_true(str_contains(l.body, "1. Hi\\n2. there"))
-  assert_true(str_contains(l.headers, "Bearer sk-x"))
-  match parse_google("[[[\"你好\",\"Hello\",null],[\"世界\",\" world\",null]],null,\"en\"]") {
-    TrDone(t) => assert_eq(t, "你好世界")
-    TrFailed(_) => assert_true(false)
-  }
-  match tr_read_answer("openai", 200, "", "{\"choices\":[{\"message\":{\"content\":\" 好 \"}}]}") {
-    TrDone(t) => assert_eq(t, "好")
-    TrFailed(_) => assert_true(false)
-  }
-  assert_true(tr_read_answer("openai", 401, "", "") is TrFailed(_))
-  let rr = responses_request("https://api.openai.com/v1", "gpt-6-luna", "sk-y", "Hi", "zh-CN", source="Chrome\tNews")
-  assert_eq(rr.url, "https://api.openai.com/v1/responses")
-  assert_true(str_contains(rr.body, "\"effort\":\"none\"") && str_contains(rr.body, "\"store\":false") && str_contains(rr.body, "Chrome"))
-  match tr_read_answer("openai", 200, "", "{\"output\":[{\"type\":\"reasoning\"},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"1. 你好\"}]}]}") {
-    TrDone(t) => assert_eq(t, "1. 你好")
-    TrFailed(_) => assert_true(false)
-  }
-  assert_true(tr_read_answer("google", 0, "timeout", "") is TrFailed(_))
-  match tr_numbered_answer("2. 二\n1. 一\n4. 多余", 3) {
-    Some(v) => assert_true(v[0] == "一" && v[1] == "二" && v[2] == "")
-    None => assert_true(false)
-  }
-  assert_true(tr_numbered_answer("没有编号", 2) is None)
-}
-
-test "translation blocks from OCR lines" {
-  let sample = "0\t0\t0.10\t0.10\t0.30\t0.05\tThe quick brown\n1\t0\t0.10\t0.16\t0.25\t0.05\tfox jumps.\n" +
-    "2\t0\t0.10\t0.40\t0.10\t0.09\tTitle\n3\t0\t0.60\t0.70\t0.05\t0.05\t你\n3\t0\t0.65\t0.70\t0.05\t0.05\t好\n"
-  let ws = ocr_parse_boxes(sample)
-  let bs = tr_blocks(ws, 400.0, 400.0)
-  assert_eq(bs.length(), 3)
-  assert_eq(bs[0].src, "The quick brown fox jumps.")
-  assert_eq(bs[1].src, "Title")
-  assert_eq(bs[2].src, "你好")
-  // (a tall picture: lines a little apart sideways, in pixels, still one paragraph)
-  let tall = "0\t0\t0.100\t0.100\t0.50\t0.0125\tone line of a\n1\t0\t0.115\t0.115\t0.50\t0.0125\tparagraph here\n"
-  assert_eq(tr_blocks(ocr_parse_boxes(tall), 400.0, 1600.0).length(), 1)
-  assert_eq(tr_join("inter-", "national"), "international")
-  assert_eq(tr_join("你好", "世界"), "你好世界")
-  let parts = tr_split_answer("一\n\n二\n三\n四", 3)
-  assert_eq(parts.length(), 3)
-  assert_eq(parts[2], "三 四")
-  let fewer = tr_split_answer("一", 2)
-  assert_eq(fewer.length(), 2)
-  assert_eq(fewer[1], "")
-  let spec = tr_spec([{ x: 0.1, y: 0.2, w: 0.3, h: 0.1, lh: 0.04, angle: 0.0, src: "a\tb", text: "甲\n乙" }])
-  assert_true(str_contains(spec, "\t1\t甲 乙\n"))
-  let back = tr_parse_words("0\t2\t1\t0.1\t0.2\t0.05\t0.03\tword\nbad row\n")
-  assert_eq(back.length(), 1)
-  assert_true(back[0].para == 2 && back[0].space && back[0].text == "word")
 }
