@@ -16,7 +16,10 @@ extern void mb_post(const char *, const char *, size_t, const uint8_t *, size_t)
 // (the Team ID of "Developer ID Application: AFK AI, Inc. (D9AAN3VJK8)", what scripts/sign-mac.sh signs with)
 #define PS_TEAM "D9AAN3VJK8"
 
-static BOOL testing(void) { return getenv("PINSHOT_TEST") != NULL; }
+static BOOL testing(void) {
+  const char *t = getenv("PINSHOT_TEST");
+  return t && *t && strcmp(t, "0") != 0;
+}
 
 static void tell(NSString *json, NSData *body) {
   NSData *j = [json dataUsingEncoding:NSUTF8StringEncoding];

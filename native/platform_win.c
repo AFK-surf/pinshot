@@ -253,9 +253,14 @@ static int monitor_under_pointer(void) {
   return 1;
 }
 
+static int test_run(void) {
+  const char *t = getenv("PINSHOT_TEST");
+  return t && *t && strcmp(t, "0") != 0;
+}
+
 static int test_screen_into(uint8_t *bits, int w, int h, int pitch) {
   wchar_t path[MAX_PATH];
-  if (!getenv("PINSHOT_TEST") || !GetEnvironmentVariableW(L"PINSHOT_TEST_SCREEN", path, MAX_PATH)) return 0;
+  if (!test_run() || !GetEnvironmentVariableW(L"PINSHOT_TEST_SCREEN", path, MAX_PATH)) return 0;
   HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
   IWICImagingFactory *f = NULL;
   IWICBitmapDecoder *dec = NULL;
@@ -718,7 +723,7 @@ static int cap_begin(void) {
   warm_fresh = 0;
   warm_age_s = 0.0;
   cap_helper_fail[0] = 0;
-  int test_screen = getenv("PINSHOT_TEST") && getenv("PINSHOT_TEST_SCREEN");
+  int test_screen = test_run() && getenv("PINSHOT_TEST_SCREEN");
   if (!wgc_off && !test_screen && tray_hwnd) {
     float hdr_white = 1.0f;
     int is_hdr = ps_wgc_mon_hdr(cap_mon, &hdr_white);
@@ -1077,11 +1082,6 @@ int32_t ps_window_shows(int32_t of, int32_t i, int32_t x, int32_t y) {
 uint8_t *ps_windows(void) { return ps_bytes(win_list, win_list_len); }
 
 #define PS_CLASS L"PinShot.Tray"
-static int test_run(void) {
-  static int t = -1;
-  if (t < 0) t = getenv("PINSHOT_TEST") != NULL;
-  return t;
-}
 static const wchar_t *test_id(void) {
   static wchar_t id[32];
   static int done;
@@ -1874,7 +1874,7 @@ extern void mb_render_set_clear(int wid, int on);
 
 static void test_cloak(HWND h, int wid) {
   static int cloaked = -1;
-  if (cloaked < 0) cloaked = getenv("PINSHOT_TEST") && getenv("PINSHOT_TEST_CLOAKED") ? 1 : 0;
+  if (cloaked < 0) cloaked = test_run() && getenv("PINSHOT_TEST_CLOAKED") ? 1 : 0;
   if (!cloaked || !h || wid == 0) return;
   BOOL b = TRUE;
   DwmSetWindowAttribute(h, DWMWA_CLOAK, &b, sizeof b);
@@ -2175,7 +2175,7 @@ uint8_t *ps_memory(void) {
   return ps_text(s);
 }
 
-uint8_t *ps_data_dir(void) {
+static const wchar_t *data_dir(void) {
   static wchar_t dir[MAX_PATH * 2];
   if (!dir[0]) {
     wchar_t *p = NULL;
@@ -2186,7 +2186,11 @@ uint8_t *ps_data_dir(void) {
     }
     if (dir[0]) CreateDirectoryW(dir, NULL);
   }
-  return ps_utf8_bytes(dir);
+  return dir;
+}
+
+uint8_t *ps_data_dir(void) {
+  return ps_utf8_bytes(data_dir());
 }
 
 uint8_t *ps_wallpaper(void) {
@@ -2330,19 +2334,9 @@ void ps_reveal(const uint8_t *path, int64_t path_len) {
 void ps_log(const uint8_t *line, int64_t line_len) {
   static wchar_t path[MAX_PATH * 2];
   if (!path[0]) {
-    wchar_t *p = NULL;
-    if (FAILED(SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, NULL, &p))) return;
-    _snwprintf(path, MAX_PATH * 2 - 1, L"%ls\\PinShot", p);
-    CoTaskMemFree(p);
-    CreateDirectoryW(path, NULL);
-    if (test_run()) {
-      wchar_t name[64];
-      _snwprintf(name, 63, L"\\pinshot-test%ls.log", test_id());
-      name[63] = 0;
-      wcscat_s(path, MAX_PATH * 2, name);
-    } else {
-      wcscat_s(path, MAX_PATH * 2, L"\\pinshot.log");
-    }
+    const wchar_t *dir = data_dir();
+    if (!*dir) return;
+    _snwprintf(path, MAX_PATH * 2 - 1, L"%ls\\pinshot.log", dir);
   }
   static HANDLE f = INVALID_HANDLE_VALUE;
   static LONGLONG size = -1;
@@ -2402,6 +2396,7 @@ int ps_startup_on(void);
 int ps_startup_set(int on);
 
 int32_t ps_autostart(void) {
+  if (test_run()) return 0;
   if (ps_packaged()) return ps_startup_on();
   HKEY k;
   if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
@@ -2412,6 +2407,7 @@ int32_t ps_autostart(void) {
 }
 
 int32_t ps_set_autostart(int32_t on) {
+  if (test_run()) return 0;
   if (ps_packaged()) return ps_startup_set(on);
   HKEY k;
   if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return 0;

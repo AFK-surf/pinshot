@@ -12,7 +12,10 @@ static NSMutableDictionary<NSNumber *, NSValue *> *hitInsets;
 static NSMutableSet<NSNumber *> *hitHeldWids;
 static NSMutableSet<NSNumber *> *cloakedWids;
 static NSTimer *hitInsetTimer;
-static BOOL testing(void) { return getenv("PINSHOT_TEST") != NULL; }
+static BOOL testing(void) {
+  const char *t = getenv("PINSHOT_TEST");
+  return t && *t && strcmp(t, "0") != 0;
+}
 static NSString *commandName(void) {
   return testing() ? @"org.motion-space.pinshot.test.command" : @"org.motion-space.pinshot.command";
 }
@@ -44,8 +47,11 @@ static NSURL *directory(NSSearchPathDirectory kind) {
 }
 static NSURL *appData(void) {
   NSURL *dir = directory(NSApplicationSupportDirectory);
-  if (testing())
-    dir = [[dir URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"PinShot-test"];
+  if (testing()) {
+    NSString *suffix = NSProcessInfo.processInfo.environment[@"PINSHOT_TEST_ID"] ?: @"";
+    dir = [dir.URLByDeletingLastPathComponent URLByAppendingPathComponent:
+        [@"PinShot-test" stringByAppendingString:[suffix stringByReplacingOccurrencesOfString:@"/" withString:@"_"]]];
+  }
   [NSFileManager.defaultManager createDirectoryAtURL:dir
                          withIntermediateDirectories:YES
                                           attributes:nil
@@ -755,6 +761,7 @@ void ps_log(const uint8_t *line, int64_t line_len) {
 }
 int ps_autostart(void) { return SMAppService.mainAppService.status == SMAppServiceStatusEnabled; }
 int ps_set_autostart(int on) {
+  if (testing()) return 0;
   SMAppService *service = SMAppService.mainAppService;
   BOOL changed = on ? [service registerAndReturnError:nil] : [service unregisterAndReturnError:nil];
   if (on && service.status == SMAppServiceStatusRequiresApproval)

@@ -93,7 +93,8 @@ $cmdFile = Join-Path $root "out\build-$Configuration.cmd"
 $buildLog = Join-Path $root "out\build-$Configuration.log"
 $relFlag = if ($Configuration -eq "Release") { "--release" } else { "" }
 $qbeLine = if ($PionQbe) { "@set `"PION_QBE=$PionQbe`"" } else { "" }
-$testLine = if ($Test) { "@`"$Pionc`" test . >> `"$buildLog`" 2>&1`r`n@if errorlevel 1 exit /b %ERRORLEVEL%" } else { "" }
+$testId = [guid]::NewGuid().ToString("N").Substring(0, 24)
+$testLine = if ($Test) { "@set PINSHOT_TEST=1`r`n@set PINSHOT_TEST_ID=$testId`r`n@`"$Pionc`" test . >> `"$buildLog`" 2>&1`r`n@if errorlevel 1 exit /b %ERRORLEVEL%" } else { "" }
 @"
 @call "$vcvars" >nul
 @set "CC=$ccWrap"
@@ -107,9 +108,16 @@ $testLine
 @exit /b 0
 "@ | Set-Content -Encoding ASCII $cmdFile
 
-$p = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "`"$cmdFile`"" -NoNewWindow -PassThru
-$null = $p.Handle
-$p.WaitForExit()
+try {
+    $p = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "`"$cmdFile`"" -NoNewWindow -PassThru
+    $null = $p.Handle
+    $p.WaitForExit()
+} finally {
+    if ($Test) {
+        $dir = Join-Path ([Environment]::GetFolderPath('ApplicationData')) "PinShot-test$testId"
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+    }
+}
 if ($p.ExitCode -ne 0) {
     if (Test-Path $buildLog) {
         # (a failed test's panic line is printed long before the last 60 lines)
