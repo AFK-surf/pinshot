@@ -999,3 +999,81 @@ test "record: a recording that fails to start shows only its error and Close in 
   t.frames_unjudged(false)
   t.dispose()
 }
+
+test "record: trim handle scrub targets exact frame across 2s GOPs on fast GPU and stays bounded on slow GPU" {
+  if rec_player_pick_scrub_target(238, 120, false, 0.8) != 238 {
+    panic("60fps leftward GOP cross fell back to keyframe")
+  }
+  if rec_player_pick_scrub_target(476, 240, false, 0.5) != 476 {
+    panic("120fps leftward GOP cross fell back to keyframe")
+  }
+  if rec_player_pick_scrub_target(238, 120, false, 5.0) != 120 {
+    panic("slow GPU should fall back to keyframe when dist exceeds budget")
+  }
+}
+
+test "record: dragging start and end trim handles previews each boundary without shifting on click" {
+  let saved = (rec_part.v, rec_work.v, rec_scale.v)
+  rec_test_reset_editor()
+  rec_part.v = Rect::{ x: 0, y: 0, w: 1920, h: 1080 }
+  rec_work.v = Rect::{ x: 0, y: 0, w: 2560, h: 1400 }
+  rec_scale.v = 1.0
+  rec_ms.set(10000)
+  rec_trim_start.set(0)
+  rec_trim_end.set(10000)
+  rec_trim_at.set(2000)
+  rec_phase.set(4)
+  let t = ui::Tester::tree(rec_window, w=1000.0, h=800.0)
+  t.frames_unjudged(true)
+  t.frame(ms=16.0)
+  t.frame(ms=400.0)
+  let (track_x0, play_y) = match t.query(view::Role::Button, label=tr("播放")) {
+    Some(p) => (p.rect.0 + p.rect.2 + 8.0, p.rect.1 + p.rect.3 * 0.5)
+    None => panic("play button missing in export editor")
+  }
+  let (vw, vh) = rec_trim_viewport_size()
+  let (sw, _) = rec_stage_dims(vw, vh)
+  let track_w = sw - 40.0
+  let film_w = dmax(40.0, track_w - 20.0)
+  let rx0 = track_x0 + 10.0 + film_w + 5.0
+  ui::view_host_pointer(0, rx0, play_y, 0, 10.0)
+  t.frame(ms=16.0)
+  if rec_trim_drag.untracked() != 2 || rec_trim_end.untracked() != 10000 || rec_trim_at.untracked() != 10000 {
+    panic("right handle down: drag=\{rec_trim_drag.untracked()} end=\{rec_trim_end.untracked()} at=\{rec_trim_at.untracked()}")
+  }
+  let rx1 = rx0 - film_w * 0.2
+  ui::view_host_pointer(1, rx1, play_y, 0, 20.0)
+  t.frame(ms=16.0)
+  if (rec_trim_end.untracked() - 8000).abs() > 80 || rec_trim_at.untracked() != rec_trim_end.untracked() {
+    panic("right handle move: end=\{rec_trim_end.untracked()} at=\{rec_trim_at.untracked()}")
+  }
+  ui::view_host_pointer(2, rx1, play_y, 0, 30.0)
+  t.frame(ms=16.0)
+  let lx0 = track_x0 + 5.0
+  ui::view_host_pointer(0, lx0, play_y, 0, 40.0)
+  t.frame(ms=16.0)
+  if rec_trim_drag.untracked() != 1 || rec_trim_start.untracked() != 0 || rec_trim_at.untracked() != 0 {
+    panic("left handle down: drag=\{rec_trim_drag.untracked()} start=\{rec_trim_start.untracked()} at=\{rec_trim_at.untracked()}")
+  }
+  let lx1 = lx0 + film_w * 0.2
+  ui::view_host_pointer(1, lx1, play_y, 0, 50.0)
+  t.frame(ms=16.0)
+  if (rec_trim_start.untracked() - 2000).abs() > 80 || rec_trim_at.untracked() != rec_trim_start.untracked() {
+    panic("left handle move: start=\{rec_trim_start.untracked()} at=\{rec_trim_at.untracked()}")
+  }
+  ui::view_host_pointer(2, lx1, play_y, 0, 60.0)
+  t.frame(ms=16.0)
+  rec_trim_start.set(0)
+  rec_trim_end.set(0)
+  rec_trim_at.set(0)
+  rec_phase.set(0)
+  rec_ms.set(0)
+  t.frame(ms=16.0)
+  rec_root.v = None
+  rec_content.v = None
+  t.frames_unjudged(false)
+  t.dispose()
+  rec_part.v = saved.0
+  rec_work.v = saved.1
+  rec_scale.v = saved.2
+}
