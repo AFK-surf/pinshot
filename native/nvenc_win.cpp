@@ -1060,14 +1060,14 @@ struct NvEncExporter::Impl {
     eos.version = NV_ENC_PIC_PARAMS_VER;
     eos.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
     eos.completionEvent = eos_evt;
-    bool sent = fn.nvEncEncodePicture(enc, &eos) == NV_ENC_SUCCESS;
+    bool sent = eos_evt && fn.nvEncEncodePicture(enc, &eos) == NV_ENC_SUCCESS;
     bool ok = sent;
     ULONGLONG deadline = GetTickCount64() + 20000;
     while (!inflight.empty()) {
       int idx = inflight.front();
       ULONGLONG now = GetTickCount64();
       DWORD timeout = now < deadline ? (DWORD)(deadline - now) : 0;
-      if (WaitForSingleObject(pool[idx].evt, timeout) != WAIT_OBJECT_0) {
+      if (!pool[idx].evt || WaitForSingleObject(pool[idx].evt, timeout) != WAIT_OBJECT_0) {
         ok = false;
         break;
       }
@@ -1079,9 +1079,16 @@ struct NvEncExporter::Impl {
       // A stalled device never signalled completion. Destroy the session before releasing its textures.
       fn.nvEncDestroyEncoder(enc);
       enc = NULL;
-      CloseHandle(eos_evt);
+      if (eos_evt) CloseHandle(eos_evt);
       eos_evt = NULL;
-      for (auto &s : pool) CloseHandle(s.evt);
+      for (auto &s : pool) {
+        if (s.evt) CloseHandle(s.evt);
+        s.evt = NULL;
+        s.mapped = NULL;
+        s.bs = NULL;
+        s.reg = NULL;
+        s.in_flight = false;
+      }
     }
     return ok;
   }
