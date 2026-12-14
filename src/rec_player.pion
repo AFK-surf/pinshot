@@ -693,6 +693,18 @@ fn rec_player_seek(at : Double) -> Unit {
   }
 }
 
+fn rec_player_pick_scrub_target(k : Int, key : Int, same_gop_shown : Bool, scrub_frame_ms : Double) -> Int {
+  let frame_ms = dmax(0.2, scrub_frame_ms)
+  let budget = clampi((32.0 / frame_ms).to_int(), 4, 60)
+  let near_budget = clampi((160.0 / frame_ms).to_int(), budget, 240)
+  let dist = k - key
+  if (same_gop_shown && dist <= budget * 2) || dist <= near_budget {
+    k
+  } else {
+    key
+  }
+}
+
 fn rec_player_show_near(at : Double) -> Unit {
   let (s, t) = match (rec_player_stream.v, rec_player_track.v) {
     (Some(sv), Some(tv)) => (sv, tv)
@@ -702,7 +714,6 @@ fn rec_player_show_near(at : Double) -> Unit {
   let pos = clamp(at, 0.0, total)
   let k = rp_sample_at(t, pos + 0.5)
   let key = rp_key_before(t, k)
-  let jump_ms = if rec_player_scrub_at.v >= 0.0 { (pos - rec_player_scrub_at.v).abs() } else { 0.0 }
   rec_player_scrub_at.v = pos
   if rec_player_shown_k.v == k {
     return
@@ -726,14 +737,7 @@ fn rec_player_show_near(at : Double) -> Unit {
       return
     }
   }
-  let dist = k - key
-  let target = if same_gop_shown && (dist <= budget * 2 || (jump_ms <= 600.0 && dist <= 120)) {
-    k
-  } else if jump_ms <= 600.0 && dist <= budget {
-    k
-  } else {
-    key
-  }
+  let target = rec_player_pick_scrub_target(k, key, same_gop_shown, rec_player_scrub_frame_ms.v)
   if rec_player_shown_k.v == target {
     return
   }

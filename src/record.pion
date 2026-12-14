@@ -3175,6 +3175,7 @@ fn rec_window(root : view::View) -> Unit {
                 clampi((u * total.to_double()).round().to_int(), 0, total)
               }
               let drag_down_x : signals::Ref[Double] = signals::ref_new(0.0)
+              let drag_grab_dx : signals::Ref[Double] = signals::ref_new(0.0)
               let drag_orig_s : signals::Ref[Int] = signals::ref_new(0)
               let drag_orig_e : signals::Ref[Int] = signals::ref_new(0)
               let drag_orig_at : signals::Ref[Int] = signals::ref_new(0)
@@ -3186,8 +3187,8 @@ fn rec_window(root : view::View) -> Unit {
                 }
                 let (s, e) = rec_trim_bounds_now()
                 let min_gap = rec_min_trim_ms()
-                let tms = ms_from_x(x, w)
                 if mode == 1 {
+                  let tms = ms_from_x(x + drag_grab_dx.v, w)
                   let ns = clampi(tms, 0, if e > min_gap { e - min_gap } else { 0 })
                   signals::start_batch()
                   rec_trim_start.set(ns)
@@ -3195,6 +3196,7 @@ fn rec_window(root : view::View) -> Unit {
                   signals::end_batch()
                   rec_trim_request_frame(ns)
                 } else if mode == 2 {
+                  let tms = ms_from_x(x + drag_grab_dx.v, w)
                   let ne = clampi(tms, clampi(s + min_gap, 0, total), total)
                   signals::start_batch()
                   rec_trim_end.set(ne)
@@ -3202,7 +3204,7 @@ fn rec_window(root : view::View) -> Unit {
                   signals::end_batch()
                   rec_trim_request_frame(ne)
                 } else if mode == 3 {
-                  let na = clampi(tms, 0, total)
+                  let na = clampi(ms_from_x(x, w), 0, total)
                   rec_trim_at.set(na)
                   rec_trim_request_frame(na)
                 } else if mode == 4 {
@@ -3281,13 +3283,28 @@ fn rec_window(root : view::View) -> Unit {
                       3
                     }
                     drag_down_x.v = d.x
+                    drag_grab_dx.v = if mode == 1 {
+                      ix + handle_w - d.x
+                    } else if mode == 2 {
+                      ox - d.x
+                    } else {
+                      0.0
+                    }
                     drag_orig_s.v = s
                     drag_orig_e.v = e
                     drag_orig_at.v = at_now
                     drag_moved.v = false
                     rec_trim_drag.set(mode)
-                    if mode != 4 {
-                      apply_drag(mode, d.x, w)
+                    if mode == 1 {
+                      rec_trim_at.set(s)
+                      rec_trim_request_frame(s, force=true)
+                    } else if mode == 2 {
+                      rec_trim_at.set(e)
+                      rec_trim_request_frame(e, force=true)
+                    } else if mode == 3 && total > 0 {
+                      let na = clampi(ms_from_x(d.x, w), 0, total)
+                      rec_trim_at.set(na)
+                      rec_trim_request_frame(na, force=true)
                     }
                   }
                   view::DragIs::Moved => {
