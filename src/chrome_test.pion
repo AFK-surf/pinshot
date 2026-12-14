@@ -1,0 +1,90 @@
+import "ui"
+
+fn check_chrome(t : ui::Tester, k : Double, hole : Rect, corners : Int, pills : Int) -> Unit {
+  t.run_shown(200.0)
+  let shapes = t.shape_boxes()
+  assert_eq(shapes.length(), corners)
+  for shape in shapes {
+    assert_true(shape.3 <= 64.0 && shape.4 <= 64.0)
+  }
+  let tiles = t.drawn_shapes()
+  assert_eq(tiles.length(), corners * 2)
+  for tile in tiles {
+    assert_true((tile.5 & 0xFFL) != 0L)
+  }
+  let mut grips = 0
+  let mut shade = 0.0
+  let mut strips = 0
+  for b in t.boxes_held() {
+    if b.bg == 0xFFFFFFFFL && b.radius > 0.0 { grips += 1 }
+    if b.bg != 0x00000072L { continue }
+    strips += 1
+    let x = b.x * k
+    let y = b.y * k
+    let w = b.w * k
+    let h = b.h * k
+    for edge in [x, y, x + w, y + h] {
+      assert_true((edge - edge.round()).abs() < 0.001)
+    }
+    assert_true(w > 0.0 && h > 0.0)
+    assert_true((x + w).round() <= hole.x.to_double() || (y + h).round() <= hole.y.to_double() ||
+      x.round() >= hole.right().to_double() || y.round() >= hole.bottom().to_double())
+    shade += w * h
+  }
+  assert_true(strips <= 4)
+  assert_eq(shade.round().to_int(), 3840 * 2160 - hole.w * hole.h)
+  assert_eq(grips, pills)
+}
+
+test "capture: 4K chrome keeps the hole on pixels and only rasterizes local corners" {
+  let saved = (mon.v, mon_scale.untracked(), capturing.untracked(), beauty_on.untracked(), windows_on.untracked(), sel.untracked(), hand.untracked())
+  let screen = Rect::{ x: 0, y: 0, w: 3840, h: 2160 }
+  let part = Rect::{ x: 201, y: 101, w: 1601, h: 913 }
+  mon.v = screen
+  windows_on.set([])
+  capturing.set(true)
+  for k in [1.0, 1.25, 1.5, 2.0] {
+    mon_scale.set(k)
+    hand.set(Free)
+    sel.set(None)
+    shown_had.v = false
+    beauty_on.set(false)
+    let t = ui::Tester::tree(fn(root) {
+      shown_follow(root)
+      chrome_layer(root)
+    }, w=3840.0 / k, h=2160.0 / k, scale=k, transitions_only=false)
+    t.motion_unjudged(true)
+    check_chrome(t, k, screen, 4, 0)
+    sel.set(Some(screen))
+    check_chrome(t, k, screen, 4, 4)
+    sel.set(Some(part))
+    check_chrome(t, k, part, 4, 4)
+    hand.set(Marking)
+    check_chrome(t, k, part, 0, 0)
+    hand.set(Free)
+    let p = new_pin(tiny_png(), part.w, part.h)
+    cap_text.set(Some(p))
+    check_chrome(t, k, part, 0, 0)
+    cap_text.set(None)
+    ui::forget_image(p.key_first)
+    beauty_on.set(true)
+    check_chrome(t, k, beauty_frame().unwrap_or(part), 8, 4)
+    beauty_on.set(false)
+    let tiny = Rect::{ x: 201, y: 101, w: 6, h: 5 }
+    sel.set(Some(tiny))
+    check_chrome(t, k, tiny, 1, 0)
+    capturing.set(false)
+    t.frame()
+    assert_true(t.shape_boxes().is_empty())
+    capturing.set(true)
+    t.dispose()
+  }
+  mon.v = saved.0
+  mon_scale.set(saved.1)
+  capturing.set(saved.2)
+  beauty_on.set(saved.3)
+  windows_on.set(saved.4)
+  sel.set(saved.5)
+  hand.set(saved.6)
+  shown_had.v = false
+}
