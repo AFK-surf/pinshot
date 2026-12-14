@@ -651,7 +651,7 @@ fn rec_test_reset_editor() -> Unit {
   rec_ui.from_bar = None
   rec_ui.confirm_discard.set(false)
   rec_ui.opts_open.set(false)
-  rec_compact_reset()
+  rec_move_reset()
   output.exports.clear()
   output.exports_ver.set(output.exports_ver.untracked() + 1)
 }

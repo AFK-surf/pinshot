@@ -278,7 +278,6 @@ fn rec_editor(shell : view::View) -> Unit {
     .padding(view::Live::Is((10.0, 10.0, 10.0, 10.0)))
     .gap(view::Live::Is(8.0))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
-    .laid_nowhere(view::Live::By(rec_compact_shown))
     .presses(view::Live::Is(true))
     .cursor(view::Live::By(fn() { if rec_ui.moving.get() { Some(view::Cursor::Grabbing) } else { None } }))
     .on_drag(fn(d) { rec_move_drag(d, fn() {}) })

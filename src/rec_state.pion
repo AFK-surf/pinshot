@@ -101,13 +101,6 @@ struct RecWindows {
   mut placed_size : (Int, Int)
   confirm_discard : signals::Signal[Bool]
   opts_open : signals::Signal[Bool]
-  compact : signals::Signal[Bool]
-  mut compact_gen : Int
-  mut compact_cancel : () -> Unit
-  mut compact_place_cancel : () -> Unit
-  mut compact_editor_size : (Int, Int)
-  mut compact_fold_due : Bool
-  mut compact_shrink_due : Bool
   vid_w : signals::Signal[Double]
   vid_h : signals::Signal[Double]
   moving : signals::Signal[Bool]
@@ -139,13 +132,6 @@ let rec_ui : RecWindows = RecWindows::{
   placed_size: (0, 0),
   confirm_discard: signals::signal(false),
   opts_open: signals::signal(false),
-  compact: signals::signal(false),
-  compact_gen: 0,
-  compact_cancel: fn() {},
-  compact_place_cancel: fn() {},
-  compact_editor_size: (0, 0),
-  compact_fold_due: false,
-  compact_shrink_due: false,
   vid_w: signals::signal(0.0),
   vid_h: signals::signal(0.0),
   moving: signals::signal(false),
@@ -208,12 +194,6 @@ fn rec_active_scale(fmt : Int) -> Int {
 fn rec_active_scale_now(fmt : Int) -> Int {
   if fmt == 2 { output.gif_scale.untracked() } else { output.scale.untracked() }
 }
-
-let rec_compact_after_ms : Double = 600.0
-
-let rec_compact_w : Double = 360.0
-
-let rec_compact_h : Double = 60.0
 
 let rec_move_slop : Double = 4.0
 
@@ -892,7 +872,7 @@ fn rec_gone() -> Unit {
   }
   (rec_ui.shrink_cancel)()
   rec_ui.shrink_cancel = fn() {}
-  rec_compact_reset()
+  rec_move_reset()
   (output.copied_cancel)()
   output.copied_cancel = fn() {}
   (rec_ui.handoff_cancel)()
