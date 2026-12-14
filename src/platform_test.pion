@@ -1,0 +1,26 @@
+test "platform: slice_to_str strips trailing NULs and preserves UTF-8" {
+  assert_eq(slice_to_str(cstr("hello")), "hello")
+  assert_eq(slice_to_str(cstr("截图/路径")), "截图/路径")
+  assert_eq(slice_to_str(utf8_encode("plain")), "plain")
+  assert_eq(slice_to_str(cstr("")), "")
+  assert_eq(slice_to_str("".to_bytes()), "")
+}
+
+test "platform: parent_dir handles POSIX and Windows paths" {
+  assert_eq(parent_dir("/a/b/c.json"), "/a/b")
+  assert_eq(parent_dir("/top.json"), "/")
+  assert_eq(parent_dir("relative.json"), "")
+  assert_eq(parent_dir("C:\\Users\\demo\\settings.json"), "C:\\Users\\demo")
+  assert_eq(parent_dir("C:\\root.json"), "")
+}
+
+test "platform: ps_buf FFI roundtrip and monotonic clock work" {
+  let k = text_of(ps_key_name(65))
+  assert_eq(k, "A")
+  let stamp = text_of(ps_stamp())
+  assert_eq(stamp.length(), 15)
+  let t0 = ps_now_ms()
+  let t1 = ps_now_ms()
+  assert_true(t0 > 0.0)
+  assert_true(t1 >= t0)
+}

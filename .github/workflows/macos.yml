@@ -14,6 +14,7 @@ on:
       - 'packaging/macos/**'
       - 'pion.toml'
       - 'scripts/build-mac.sh'
+      - 'scripts/check-no-moonbit-bridge.sh'
       - '.github/workflows/macos.yml'
   # (and once merged: a pull request reads only its own caches and master's, so master keeps the toolchain and the
   # pionc cache warm for the next pull request and tag)
@@ -26,6 +27,7 @@ on:
       - 'packaging/macos/**'
       - 'pion.toml'
       - 'scripts/build-mac.sh'
+      - 'scripts/check-no-moonbit-bridge.sh'
       - '.github/workflows/macos.yml'
 permissions:
   contents: read
@@ -142,6 +144,9 @@ jobs:
             pion/out/qbe
             pion/out/libpionrt.a
           key: pion-macos-arm64-a20749c6b64ad76055f22342d538af343caa7961-mt15.0
+
+      - name: Check no MoonBit bridge
+        run: bash pinshot/scripts/check-no-moonbit-bridge.sh
 
       - name: Build PinShot.app
         timeout-minutes: 3

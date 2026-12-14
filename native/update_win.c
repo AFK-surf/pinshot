@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "moonbit.h"
+#include "ps_buf.h"
 
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "bcrypt.lib")
@@ -36,10 +36,11 @@ static wchar_t *up_wide(const char *utf8) {
   return w;
 }
 
-static moonbit_bytes_t up_utf8(const wchar_t *w) {
+static uint8_t *up_utf8(const wchar_t *w) {
   int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
-  if (n <= 1) return moonbit_make_bytes(0, 0);
-  moonbit_bytes_t b = moonbit_make_bytes(n - 1, 0);
+  if (n <= 1) return ps_buf_empty();
+  uint8_t *b = ps_buf_alloc((size_t)(n - 1));
+  if (!b) return ps_buf_empty();
   WideCharToMultiByte(CP_UTF8, 0, w, -1, (char *)b, n - 1, NULL, NULL);
   return b;
 }
@@ -54,9 +55,13 @@ int32_t ps_install_kind(void) {
   return ps_packaged() ? 2 : 0;
 }
 
-moonbit_bytes_t ps_update_path(moonbit_bytes_t name) {
-  const char *n = (const char *)name;
-  if (!n[0] || strpbrk(n, "\\/:*?\"<>|") || strstr(n, "..")) return moonbit_make_bytes(0, 0);
+uint8_t *ps_update_path(const uint8_t *name, int64_t name_len) {
+  char *n = ps_cstr_copy(name, name_len);
+  if (!n || !n[0] || strpbrk(n, "\\/:*?\"<>|") || strstr(n, "..")) {
+    free(n);
+    return ps_buf_empty();
+  }
+  free(n);
   wchar_t p[MAX_PATH * 2] = {0};
   GetModuleFileNameW(NULL, p, MAX_PATH * 2);
   wcscat_s(p, MAX_PATH * 2, L".download");
@@ -130,13 +135,21 @@ static int sha256_of(const uint8_t *data, size_t n, uint8_t digest[32]) {
 
 // Whether `sig` (hex, r then s, 64 bytes) is the release key's signature of the release named: the bytes
 // "pinshot-update\n<version>\n<setup_sha256>\n<exe_sha256>\n" (what packaging/publish.ps1 signs). 1 it is.
-int32_t ps_release_signed(moonbit_bytes_t version, moonbit_bytes_t setup_sha, moonbit_bytes_t exe_sha,
-                          moonbit_bytes_t sig) {
+int32_t ps_release_signed(const uint8_t *version, int64_t version_len, const uint8_t *setup_sha, int64_t setup_sha_len,
+                          const uint8_t *exe_sha, int64_t exe_sha_len, const uint8_t *sig, int64_t sig_len) {
   uint8_t s[64], digest[32];
-  if (!from_hex((const char *)sig, s, 64)) return 0;
+  char *sig_s = ps_cstr_copy(sig, sig_len);
+  int hex_ok = sig_s && from_hex(sig_s, s, 64);
+  free(sig_s);
+  if (!hex_ok) return 0;
+  char *ver_s = ps_cstr_copy(version, version_len);
+  char *ss_s = ps_cstr_copy(setup_sha, setup_sha_len);
+  char *es_s = ps_cstr_copy(exe_sha, exe_sha_len);
   char msg[512];
-  int n = snprintf(msg, sizeof msg, "pinshot-update\n%s\n%s\n%s\n", (const char *)version, (const char *)setup_sha,
-                   (const char *)exe_sha);
+  int n = (ver_s && ss_s && es_s) ? snprintf(msg, sizeof msg, "pinshot-update\n%s\n%s\n%s\n", ver_s, ss_s, es_s) : -1;
+  free(ver_s);
+  free(ss_s);
+  free(es_s);
   if (n <= 0 || n >= (int)sizeof msg || !sha256_of((const uint8_t *)msg, (size_t)n, digest)) return 0;
   struct {
     BCRYPT_ECCKEY_BLOB head;
@@ -363,19 +376,44 @@ done:
   return 0;
 }
 
-int32_t ps_fetch(moonbit_bytes_t url, moonbit_bytes_t path, moonbit_bytes_t sha256, moonbit_bytes_t agent) {
+int32_t ps_fetch(const uint8_t *url, int64_t url_len, const uint8_t *path, int64_t path_len,
+                 const uint8_t *sha256, int64_t sha256_len, const uint8_t *agent, int64_t agent_len) {
   uint8_t sha_bytes[32];
-  if (((const char *)path)[0] && !from_hex((const char *)sha256, sha_bytes, 32)) return 0;
-  if (InterlockedCompareExchange(&fetch_busy, 1, 0) != 0) return 0;
+  char *url_s = ps_cstr_copy(url, url_len);
+  char *path_s = ps_cstr_copy(path, path_len);
+  char *sha_s = ps_cstr_copy(sha256, sha256_len);
+  char *agent_s = ps_cstr_copy(agent, agent_len);
+  if (!url_s || !path_s || !sha_s || !agent_s || (path_s[0] && !from_hex(sha_s, sha_bytes, 32))) {
+    free(url_s);
+    free(path_s);
+    free(sha_s);
+    free(agent_s);
+    return 0;
+  }
+  if (InterlockedCompareExchange(&fetch_busy, 1, 0) != 0) {
+    free(url_s);
+    free(path_s);
+    free(sha_s);
+    free(agent_s);
+    return 0;
+  }
   Fetch *f = (Fetch *)calloc(1, sizeof(Fetch));
   if (!f) {
+    free(url_s);
+    free(path_s);
+    free(sha_s);
+    free(agent_s);
     InterlockedExchange(&fetch_busy, 0);
     return 0;
   }
-  f->url = up_wide((const char *)url);
-  f->path = ((const char *)path)[0] ? up_wide((const char *)path) : NULL;
-  lstrcpynA(f->sha, (const char *)sha256, sizeof f->sha);
-  lstrcpynA(f->agent, (const char *)agent, sizeof f->agent);
+  f->url = up_wide(url_s);
+  f->path = path_s[0] ? up_wide(path_s) : NULL;
+  lstrcpynA(f->sha, sha_s, sizeof f->sha);
+  lstrcpynA(f->agent, agent_s, sizeof f->agent);
+  free(url_s);
+  free(path_s);
+  free(sha_s);
+  free(agent_s);
   HANDLE t = CreateThread(NULL, 0, fetch_work, f, 0, NULL);
   if (!t) {
     fetch_free(f);
@@ -386,13 +424,23 @@ int32_t ps_fetch(moonbit_bytes_t url, moonbit_bytes_t path, moonbit_bytes_t sha2
   return 1;
 }
 
-int32_t ps_swap_exe(moonbit_bytes_t path, moonbit_bytes_t sha256) {
+int32_t ps_swap_exe(const uint8_t *path, int64_t path_len, const uint8_t *sha256, int64_t sha256_len) {
   wchar_t exe[MAX_PATH * 2], old[MAX_PATH * 2 + 8];
   GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
   _snwprintf(old, MAX_PATH * 2 + 7, L"%ls.old", exe);
-  wchar_t *fresh = up_wide((const char *)path);
+  char *path_s = ps_cstr_copy(path, path_len);
+  char *sha_s = ps_cstr_copy(sha256, sha256_len);
+  wchar_t *fresh = path_s ? up_wide(path_s) : NULL;
+  free(path_s);
+  if (!fresh || !sha_s) {
+    free(fresh);
+    free(sha_s);
+    return -1;
+  }
   HANDLE sealed = open_sealed(fresh);
-  if (sealed == INVALID_HANDLE_VALUE || !file_is(sealed, (const char *)sha256)) {
+  int ok_sha = sealed != INVALID_HANDLE_VALUE && file_is(sealed, sha_s);
+  free(sha_s);
+  if (!ok_sha) {
     if (sealed != INVALID_HANDLE_VALUE) CloseHandle(sealed);
     DeleteFileW(fresh);
     free(fresh);
@@ -432,22 +480,6 @@ int32_t ps_swap_exe(moonbit_bytes_t path, moonbit_bytes_t sha256) {
   CloseHandle(pi.hProcess);
   ExitProcess(0);
   return 1;
-}
-
-void ps_open_url(moonbit_bytes_t url) {
-  if (strncmp((const char *)url, "https://", 8) != 0) return;
-  wchar_t *w = up_wide((const char *)url);
-  ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL);
-  free(w);
-}
-
-double ps_epoch_s(void) {
-  FILETIME ft;
-  GetSystemTimeAsFileTime(&ft);
-  ULARGE_INTEGER t;
-  t.LowPart = ft.dwLowDateTime;
-  t.HighPart = ft.dwHighDateTime;
-  return (double)(t.QuadPart - 116444736000000000ULL) / 1e7;
 }
 
 int32_t ps_idle_ms(void) {

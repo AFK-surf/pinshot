@@ -230,11 +230,11 @@ static void ocrLoop(void) {
   });
 }
 
-int32_t ps_ocr(int32_t id, moonbit_bytes_t png) {
-  int len = (int)Moonbit_array_length(png);
-  if (len <= 0)
+int32_t ps_ocr(int32_t id, const uint8_t *png, int64_t png_len) {
+  if (!png || png_len <= 0 || png_len > 0x7FFFFFFF)
     return 0;
-  NSData *data = [NSData dataWithBytes:png length:len];
+  int len = (int)png_len;
+  NSData *data = [NSData dataWithBytes:png length:(NSUInteger)len];
   BOOL start;
   @synchronized([NSProcessInfo class]) {
     nextPng = data;
@@ -247,12 +247,12 @@ int32_t ps_ocr(int32_t id, moonbit_bytes_t png) {
   return 1;
 }
 
-moonbit_bytes_t ps_ocr_now(moonbit_bytes_t png) {
-  int len = (int)Moonbit_array_length(png);
+uint8_t *ps_ocr_now(const uint8_t *png, int64_t png_len) {
+  int len = (png && png_len > 0 && png_len <= 0x7FFFFFFF) ? (int)png_len : 0;
   OcrOut o = {"bad-picture", @"", @"", @"", 0, 0};
   if (len > 0) {
     @autoreleasepool {
-      ocrRun([NSData dataWithBytesNoCopy:png length:len freeWhenDone:NO], &o, NO);
+      ocrRun([NSData dataWithBytesNoCopy:(void *)png length:(NSUInteger)len freeWhenDone:NO], &o, NO);
     }
   }
   return ps_string([NSString stringWithFormat:@"%s\t%@\t%.0f\n%@", o.why, o.lang, o.ms, o.text]);

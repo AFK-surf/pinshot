@@ -52,18 +52,19 @@ static NSURLSession *httpSession(void) {
   return s;
 }
 
-int32_t ps_http(int32_t id, moonbit_bytes_t verb, moonbit_bytes_t url, moonbit_bytes_t headers, moonbit_bytes_t body,
+int32_t ps_http(int32_t id, const uint8_t *verb, int64_t verb_len, const uint8_t *url, int64_t url_len,
+                const uint8_t *headers, int64_t headers_len, const uint8_t *body, int64_t body_len,
                 int32_t timeout_ms) {
-  NSURL *u = [NSURL URLWithString:[NSString stringWithUTF8String:(const char *)url]];
+  NSURL *u = [NSURL URLWithString:ps_nsstr(url, url_len)];
   if (!u) return 0;
   NSString *scheme = u.scheme.lowercaseString;
   BOOL local = [u.host isEqualToString:@"127.0.0.1"] || [u.host isEqualToString:@"localhost"];
   if (!([scheme isEqualToString:@"https"] || ([scheme isEqualToString:@"http"] && local))) return 0;
   NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:u];
-  r.HTTPMethod = [NSString stringWithUTF8String:(const char *)verb];
+  r.HTTPMethod = ps_nsstr(verb, verb_len);
   r.timeoutInterval = (timeout_ms > 0 ? timeout_ms : 15000) / 1000.0;
   r.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-  NSString *hs = [NSString stringWithUTF8String:(const char *)headers];
+  NSString *hs = ps_nsstr(headers, headers_len);
   for (NSString *line in [hs componentsSeparatedByString:@"\r\n"]) {
     NSRange colon = [line rangeOfString:@":"];
     if (colon.location == NSNotFound) continue;
@@ -72,8 +73,7 @@ int32_t ps_http(int32_t id, moonbit_bytes_t verb, moonbit_bytes_t url, moonbit_b
         [[line substringFromIndex:colon.location + 1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     if (k.length) [r setValue:v forHTTPHeaderField:k];
   }
-  int32_t bn = (int32_t)Moonbit_array_length(body);
-  if (bn > 0) r.HTTPBody = [NSData dataWithBytes:body length:bn];
+  if (body && body_len > 0) r.HTTPBody = [NSData dataWithBytes:body length:(NSUInteger)body_len];
   NSURLSession *s = httpSession();
   NSURLSessionDataTask *t = [s dataTaskWithRequest:r
                                  completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {

@@ -4,7 +4,8 @@ import "json"
 import "signals"
 import "ui"
 
-pub fn main(_world : World) -> Int {
+pub fn main(world : World) -> Int {
+  set_app_world(world)
   host::install()
   if handle_install_cli() {
     return 0

@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 #include <memory>
-#include "moonbit.h"
+#include "ps_buf.h"
 
 #pragma comment(lib, "runtimeobject.lib")
 #pragma comment(lib, "windowscodecs.lib")
@@ -683,9 +683,9 @@ static DWORD WINAPI ocr_thread(LPVOID p) {
   return 0;
 }
 
-extern "C" int ps_ocr(int id, moonbit_bytes_t png) {
-  int len = (int)Moonbit_array_length(png);
-  if (len <= 0) return 0;
+extern "C" int ps_ocr(int id, const uint8_t *png, int64_t png_len) {
+  if (!png || png_len <= 0 || png_len > 0x7FFFFFFF) return 0;
+  int len = (int)png_len;
   OcrJob *job = (OcrJob *)malloc(sizeof(OcrJob) + len);
   if (!job) return 0;
   job->id = id;
@@ -712,8 +712,8 @@ extern "C" int ps_ocr(int id, moonbit_bytes_t png) {
   return 1;
 }
 
-extern "C" moonbit_bytes_t ps_ocr_now(moonbit_bytes_t png) {
-  int len = (int)Moonbit_array_length(png);
+extern "C" uint8_t *ps_ocr_now(const uint8_t *png, int64_t png_len) {
+  int len = (png && png_len > 0 && png_len <= 0x7FFFFFFF) ? (int)png_len : 0;
   OcrOut o;
   o.why = "bad-picture";
   o.lines = 0;
@@ -726,7 +726,5 @@ extern "C" moonbit_bytes_t ps_ocr_now(moonbit_bytes_t png) {
   char head[128];
   snprintf(head, sizeof head, "%s\t%.40s\t%.0f\n", o.why, o.lang.c_str(), o.ms);
   std::string all = std::string(head) + o.text;
-  moonbit_bytes_t b = moonbit_make_bytes((int32_t)all.size(), 0);
-  if (!all.empty()) memcpy(b, all.data(), all.size());
-  return b;
+  return ps_buf_from_bytes(all.data(), all.size());
 }

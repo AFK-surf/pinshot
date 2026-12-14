@@ -32,13 +32,6 @@ static void recPost(NSString *state, int64_t ms, int frames, uint64_t bytes, uin
   mb_post("ps", json.bytes, json.length, NULL, 0);
 }
 
-static NSString *utf8(moonbit_bytes_t b) {
-  int n = (int)Moonbit_array_length(b);
-  while (n > 0 && b[n - 1] == 0)
-    n--;
-  return [[NSString alloc] initWithBytes:b length:n encoding:NSUTF8StringEncoding] ?: @"";
-}
-
 static uint64_t fileSize(NSString *path) {
   return [[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil] fileSize];
 }
@@ -1407,9 +1400,9 @@ int32_t ps_rec_prepare(int32_t x, int32_t y, int32_t w, int32_t h) {
   return 1;
 }
 
-moonbit_bytes_t ps_rec_rect(void) {
+uint8_t *ps_rec_rect(void) {
   if (!R.prepared)
-    return moonbit_make_bytes(0, 0);
+    return ps_buf_empty();
   return ps_string([NSString stringWithFormat:@"%d,%d,%d,%d", R.x, R.y, R.w, R.h]);
 }
 
@@ -2446,8 +2439,8 @@ static void exportGif(int gen, NSString *src, NSString *dst, int ow, int oh, int
   recPost(@"exported", totalMs, 0, bytes, orig, 100, 0, @"GIF", dst, nil);
 }
 
-int32_t ps_rec_export(moonbit_bytes_t dest_path, int32_t fmt, int32_t quality, int32_t max_side, int32_t gif_fps,
-                      int32_t start_ms, int32_t end_ms) {
+int32_t ps_rec_export(const uint8_t *dest_path, int64_t dest_path_len, int32_t fmt, int32_t quality, int32_t max_side,
+                      int32_t gif_fps, int32_t start_ms, int32_t end_ms) {
   if (!expGroup)
     expGroup = dispatch_group_create();
   if (atomic_load(&expRunning)) {
@@ -2457,7 +2450,7 @@ int32_t ps_rec_export(moonbit_bytes_t dest_path, int32_t fmt, int32_t quality, i
   }
   if (!masterPath)
     return 0;
-  NSString *dst = utf8(dest_path);
+  NSString *dst = ps_nsstr(dest_path, dest_path_len);
   if (!dst.length)
     return 0;
   NSString *src = masterPath, *mcodec = masterCodec;
@@ -2687,11 +2680,12 @@ double ps_rec_master_size(void) {
   return (double)fileSize(p);
 }
 
-moonbit_bytes_t ps_rec_master_read(double offset, int32_t length) {
-  if (length <= 0 || offset < 0.0) return moonbit_make_bytes(0, 0);
+uint8_t *ps_rec_master_read(double offset, int32_t length) {
+  if (length <= 0 || offset < 0.0) return ps_buf_empty();
   NSString *p = masterPath;
-  if (!p.length) return moonbit_make_bytes(0, 0);
-  moonbit_bytes_t out = moonbit_make_bytes(length, 0);
+  if (!p.length) return ps_buf_empty();
+  uint8_t *out = ps_buf_alloc((size_t)length);
+  if (!out) return ps_buf_empty();
   ssize_t got = 0;
   @synchronized(@"pinshot.master.rd") {
     if (masterRdFd < 0 || ![masterRdPath isEqualToString:p]) {
@@ -2705,10 +2699,9 @@ moonbit_bytes_t ps_rec_master_read(double offset, int32_t length) {
     }
   }
   if ((int32_t)got == length) return out;
-  moonbit_bytes_t trimmed = moonbit_make_bytes((int32_t)got, 0);
-  if (got > 0) memcpy(trimmed, out, (size_t)got);
-  moonbit_decref(out);
-  return trimmed;
+  uint8_t *trimmed = ps_buf_from_bytes(out, (size_t)got);
+  ps_buf_free(out);
+  return trimmed ? trimmed : ps_buf_empty();
 }
 
 void ps_rec_trim_close(void) {
@@ -2728,8 +2721,8 @@ void ps_rec_trim_close(void) {
 
 void ps_rec_export_cancel(void) { atomic_fetch_add(&expGen, 1); }
 
-int32_t ps_rec_reuse(moonbit_bytes_t src_path, moonbit_bytes_t dst_path) {
-  NSString *src = utf8(src_path), *dst = utf8(dst_path);
+int32_t ps_rec_reuse(const uint8_t *src_path, int64_t src_path_len, const uint8_t *dst_path, int64_t dst_path_len) {
+  NSString *src = ps_nsstr(src_path, src_path_len), *dst = ps_nsstr(dst_path, dst_path_len);
   if (!src.length || fileSize(src) == 0)
     return 0;
   if (!dst.length || [src isEqual:dst]) {
@@ -2749,7 +2742,7 @@ int32_t ps_rec_reuse(moonbit_bytes_t src_path, moonbit_bytes_t dst_path) {
 
 int32_t ps_rec_has_av1(void) { return 0; }
 
-moonbit_bytes_t ps_rec_preview(void) { return ps_data(masterPreview); }
+uint8_t *ps_rec_preview(void) { return ps_data(masterPreview); }
 
 void ps_rec_end(void) {
   ps_rec_trim_close();

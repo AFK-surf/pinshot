@@ -1,12 +1,18 @@
 #import <Cocoa/Cocoa.h>
-#import "moonbit.h"
+#import "ps_buf.h"
 
 NSWindow *mb_app_window_of(int wid);
 void mb_app_window_clear(int wid);
 void ps_post(NSDictionary *event);
-moonbit_bytes_t ps_data(NSData *data);
-moonbit_bytes_t ps_string(NSString *string);
-double ps_now_ms(void);
+uint8_t *ps_data(NSData *data);
+uint8_t *ps_string(NSString *string);
+int64_t pion_clock_monotonic_us(void);
+static inline double ps_now_ms(void) { return (double)pion_clock_monotonic_us() / 1000.0; }
+static inline NSString *ps_nsstr(const uint8_t *p, int64_t len) {
+  size_t n = ps_slice_cstr_len(p, len);
+  if (n == 0) return @"";
+  return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] ?: @"";
+}
 NSURL *ps_app_data(void);
 NSScreen *ps_capture_screen(void);
 NSScreen *ps_mouse_screen(void);

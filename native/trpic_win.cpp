@@ -13,7 +13,6 @@
 #include <string>
 #include <vector>
 #include <algorithm>
-#include "moonbit.h"
 
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
@@ -433,14 +432,14 @@ static DWORD WINAPI tr_thread(LPVOID arg) {
   return 0;
 }
 
-extern "C" int32_t ps_tr_render(int32_t id, moonbit_bytes_t pic, moonbit_bytes_t spec, int32_t zh) {
-  int32_t n = (int32_t)Moonbit_array_length(pic);
-  if (n <= 0) return 0;
+extern "C" int32_t ps_tr_render(int32_t id, const uint8_t *pic, int64_t pic_len, const uint8_t *spec, int64_t spec_len,
+                                int32_t zh) {
+  if (!pic || pic_len <= 0 || pic_len > 0x7FFFFFFF) return 0;
   TrJob *job = new TrJob();
   job->id = id;
   job->zh = zh;
-  job->pic.assign((const uint8_t *)pic, (const uint8_t *)pic + n);
-  job->spec.assign((const char *)spec, (size_t)Moonbit_array_length(spec));
+  job->pic.assign(pic, pic + (size_t)pic_len);
+  if (spec && spec_len > 0) job->spec.assign((const char *)spec, (size_t)spec_len);
   HANDLE t = CreateThread(NULL, 0, tr_thread, job, 0, NULL);
   if (!t) {
     delete job;
