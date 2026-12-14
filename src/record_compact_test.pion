@@ -63,7 +63,7 @@ fn rec_compact_fold(t : ui::Tester) -> Unit {
   t.frame(ms=400.0)
 }
 
-test "record: an export running past 600ms folds into a 416x60 bar and stays so when done; a quick one never folds" {
+test "record: an export running past 600ms folds into a 360x60 bar and stays so when done; a quick one never folds" {
   let saved = rec_compact_test_setup()
   let t = ui::Tester::tree(rec_window, w=1400.0, h=900.0)
   t.frames_unjudged(true)
@@ -82,7 +82,7 @@ test "record: an export running past 600ms folds into a 416x60 bar and stays so 
   rec_exp_pct.set(42)
   t.frame(ms=400.0)
   if rec_compact_card(t).is_none() {
-    panic("no 416x60 bar with 14pt corners is drawn while folded")
+    panic("no 360x60 bar with 14pt corners is drawn while folded")
   }
   if t.find("正在导出 MP4").is_none() || t.find("42%").is_none() {
     panic("the folded bar does not say what it exports and how far it has got")
@@ -103,8 +103,23 @@ test "record: an export running past 600ms folds into a 416x60 bar and stays so 
   if !rec_compact.untracked() || rec_compact_card(t).is_none() {
     panic("a folded export opened the editor back up once done")
   }
-  if t.find("已导出").is_none() || t.query(view::Role::Button, label=tr("复制")).is_none() || t.query(view::Role::Button, label=tr("显示")).is_none() || t.query(view::Role::Button, label=tr("完成")).is_none() {
-    panic("the folded done bar does not say it is exported or offer Copy, Show and Done")
+  let show_btn = match t.query(view::Role::Button, label=tr("显示")) {
+    Some(n) => n
+    None => panic("folded done bar missing Show icon button")
+  }
+  let copy_btn = match t.query(view::Role::Button, label=tr("复制")) {
+    Some(n) => n
+    None => panic("folded done bar missing Copy primary icon button")
+  }
+  let close_btn = match t.query(view::Role::Button, label=tr("关闭")) {
+    Some(n) => n
+    None => panic("folded done bar missing Close icon button")
+  }
+  if t.find("已导出").is_none() || t.query(view::Role::Button, label=tr("完成")).is_some() {
+    panic("folded done bar should show Exported status and replace Done with Copy/Close icons")
+  }
+  if (show_btn.rect.2 - 28.0).abs() > 0.5 || (copy_btn.rect.2 - 28.0).abs() > 0.5 || (close_btn.rect.2 - 28.0).abs() > 0.5 {
+    panic("folded done bar buttons should be 28pt icons: show=\{show_btn.rect.2} copy=\{copy_btn.rect.2} close=\{close_btn.rect.2}")
   }
   rec_copied_note.set(true)
   t.frame(ms=16.0)
@@ -113,8 +128,8 @@ test "record: an export running past 600ms folds into a 416x60 bar and stays so 
   }
   rec_copied_note.set(false)
   t.frame(ms=16.0)
-  if rec_enter_does(6) != "close" {
-    panic("Enter on the folded done bar does \{rec_enter_does(6)}, want close")
+  if rec_enter_does(6) != "copy" {
+    panic("Enter on the folded done bar does \{rec_enter_does(6)}, want copy")
   }
   rec_compact_reset()
   rec_phase.set(4)
@@ -216,7 +231,7 @@ test "record: the bar's thumbnail opens the editor for the rest of that export; 
   }
   t.frame(ms=16.0)
   t.frame(ms=400.0)
-  if rec_compact.untracked() || rec_compact_card(t).is_some() || t.find("完成").is_none() {
+  if rec_compact.untracked() || rec_compact_card(t).is_some() || t.query(view::Role::Button, label=tr("复制")).is_none() {
     panic("the thumbnail on the done bar did not open the done editor")
   }
   rec_compact_test_done(t, saved)
