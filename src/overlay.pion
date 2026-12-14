@@ -128,115 +128,171 @@ let clear_part_now : signals::Computed[Option[Rect]] = signals::computed_by(
   },
 )
 
-fn chrome_picture(c : view::View) -> Option[pixels::Vector] {
-  if !capturing.get() {
-    return None
-  }
-  let w = mon.v.w.to_double()
-  let h = mon.v.h.to_double()
-  let k = mon_scale.get()
-  let picked = sel.get().is_some()
-  let layers : Array[pixels::VectorPath] = []
-  match shown_part(c) {
-    Some(r) => {
-      let (x, y, rw, rh) = (r.x.to_double(), r.y.to_double(), r.w.to_double(), r.h.to_double())
-      let hole = match shown_frame(c) {
-        Some(f) => rect_path(f.x.to_double(), f.y.to_double(), f.w.to_double(), f.h.to_double())
-        None => rect_path(x, y, rw, rh)
-      }
-      layers.push(fill_layer(rect_path(0.0, 0.0, w, h) + hole, 0x00000072L, even_odd=true))
-      let line = dmax(1.5, (1.5 * k).round())
-      let half = line / 2.0
-      let fx0 = dmax(half, x - half)
-      let fy0 = dmax(half, y - half)
-      let fx1 = dmin(w - half, x + rw + half)
-      let fy1 = dmin(h - half, y + rh + half)
-      let fw = dmax(1.0, fx1 - fx0)
-      let fh = dmax(1.0, fy1 - fy0)
-      let cr = if picked && beauty_on.get() { dmin(beauty_corner * k + half, dmin(fw, fh) / 2.0) } else { 0.0 }
-      let frame_r = if cr > 0.5 { superellipse_rect_path(fx0, fy0, fw, fh, cr) } else { rect_path(fx0, fy0, fw, fh) }
-      let casing_w = line + dmax(2.0, (2.0 * k).round())
-      if !picked {
-        layers.push(stroke_layer(frame_r, 0x00000066L, casing_w))
-        layers.push(stroke_layer(frame_r, 0x3DA6FFFFL, line))
-        let bl = clamp(dmin(fw, fh) * 0.14, 7.0 * k, 14.0 * k)
-        let crn = "M\{num(fx0)} \{num(fy0 + bl)}L\{num(fx0)} \{num(fy0)}L\{num(fx0 + bl)} \{num(fy0)}" +
-          "M\{num(fx1 - bl)} \{num(fy0)}L\{num(fx1)} \{num(fy0)}L\{num(fx1)} \{num(fy0 + bl)}" +
-          "M\{num(fx0)} \{num(fy1 - bl)}L\{num(fx0)} \{num(fy1)}L\{num(fx0 + bl)} \{num(fy1)}" +
-          "M\{num(fx1 - bl)} \{num(fy1)}L\{num(fx1)} \{num(fy1)}L\{num(fx1)} \{num(fy1 - bl)}"
-        let bw = dmax(2.0, (2.4 * k).round())
-        layers.push(stroke_layer(crn, 0x00000066L, bw + dmax(2.0, (2.0 * k).round())))
-        layers.push(stroke_layer(crn, ps_highlight, bw))
-      } else {
-        layers.push(stroke_layer(frame_r, 0x00000078L, casing_w))
-        layers.push(stroke_layer(frame_r, 0xFFFFFFF2L, line))
-        if !(hand.get() is Marking) && !cap_text_on() {
-          let bl = clamp(dmin(fw, fh) * 0.16, 8.0 * k, 15.0 * k)
-          let bw = dmax(2.5, (3.2 * k).round())
-          let b_case = bw + dmax(2.0, (2.4 * k).round())
-          let (rr, cc) = if cr > 0.5 { superellipse_params(fw, fh, cr) } else { (0.0, 0.0) }
-          let ext = if rr > 0.5 { clamp(dmax(bl, rr + 5.0 * k), rr, dmin(fw, fh) * 0.42) } else { bl }
-          let crn = if rr > 0.5 {
-            if ext > rr + 0.25 {
-              "M\{num(fx0)} \{num(fy0 + ext)}V\{num(fy0 + rr)}C\{num(fx0)} \{num(fy0 + cc)} \{num(fx0 + cc)} \{num(fy0)} \{num(fx0 + rr)} \{num(fy0)}H\{num(fx0 + ext)}" +
-              "M\{num(fx1 - ext)} \{num(fy0)}H\{num(fx1 - rr)}C\{num(fx1 - cc)} \{num(fy0)} \{num(fx1)} \{num(fy0 + cc)} \{num(fx1)} \{num(fy0 + rr)}V\{num(fy0 + ext)}" +
-              "M\{num(fx1)} \{num(fy1 - ext)}V\{num(fy1 - rr)}C\{num(fx1)} \{num(fy1 - cc)} \{num(fx1 - cc)} \{num(fy1)} \{num(fx1 - rr)} \{num(fy1)}H\{num(fx1 - ext)}" +
-              "M\{num(fx0 + ext)} \{num(fy1)}H\{num(fx0 + rr)}C\{num(fx0 + cc)} \{num(fy1)} \{num(fx0)} \{num(fy1 - cc)} \{num(fx0)} \{num(fy1 - rr)}V\{num(fy1 - ext)}"
-            } else {
-              "M\{num(fx0)} \{num(fy0 + rr)}C\{num(fx0)} \{num(fy0 + cc)} \{num(fx0 + cc)} \{num(fy0)} \{num(fx0 + rr)} \{num(fy0)}" +
-              "M\{num(fx1 - rr)} \{num(fy0)}C\{num(fx1 - cc)} \{num(fy0)} \{num(fx1)} \{num(fy0 + cc)} \{num(fx1)} \{num(fy0 + rr)}" +
-              "M\{num(fx1)} \{num(fy1 - rr)}C\{num(fx1)} \{num(fy1 - cc)} \{num(fx1 - cc)} \{num(fy1)} \{num(fx1 - rr)} \{num(fy1)}" +
-              "M\{num(fx0 + rr)} \{num(fy1)}C\{num(fx0 + cc)} \{num(fy1)} \{num(fx0)} \{num(fy1 - cc)} \{num(fx0)} \{num(fy1 - rr)}"
-            }
-          } else {
-            "M\{num(fx0)} \{num(fy0 + bl)}L\{num(fx0)} \{num(fy0)}L\{num(fx0 + bl)} \{num(fy0)}" +
-            "M\{num(fx1 - bl)} \{num(fy0)}L\{num(fx1)} \{num(fy0)}L\{num(fx1)} \{num(fy0 + bl)}" +
-            "M\{num(fx0)} \{num(fy1 - bl)}L\{num(fx0)} \{num(fy1)}L\{num(fx0 + bl)} \{num(fy1)}" +
-            "M\{num(fx1 - bl)} \{num(fy1)}L\{num(fx1)} \{num(fy1)}L\{num(fx1)} \{num(fy1 - bl)}"
-          }
-          layers.push(stroke_layer(crn, 0x00000080L, b_case))
-          layers.push(stroke_layer(crn, 0xFFFFFFFFL, bw))
+fn chrome_box(parent : view::View, k : Double, x : Double, y : Double, w : Double, h : Double) -> view::View {
+  parent.box(fn(b) {
+    let _ = b.over(true, edges=(Some(0.0), Some(0.0), None, None))
+    .width(Some(w / k)).height(Some(h / k)).offset((x / k, y / k))
+  })
+}
 
-          let plen = (14.0 * k).round()
-          let pthk = dmax(3.0, (3.4 * k).round())
-          let pcase = dmax(1.0, (1.2 * k).round())
-          let min_side = dmax(54.0 * k, ext * 2.0 + plen + 12.0 * k)
-          let mx = (fx0 + fx1) / 2.0
-          let my = (fy0 + fy1) / 2.0
-          let mut pills_case = ""
-          let mut pills = ""
-          if fw >= min_side {
-            let px = mx - plen / 2.0
-            let py_t = fy0 - pthk / 2.0
-            let py_b = fy1 - pthk / 2.0
-            pills_case = pills_case +
-              rounded_rect_path(px - pcase, py_t - pcase, plen + pcase * 2.0, pthk + pcase * 2.0, (pthk + pcase * 2.0) / 2.0) +
-              rounded_rect_path(px - pcase, py_b - pcase, plen + pcase * 2.0, pthk + pcase * 2.0, (pthk + pcase * 2.0) / 2.0)
-            pills = pills +
-              rounded_rect_path(px, py_t, plen, pthk, pthk / 2.0) +
-              rounded_rect_path(px, py_b, plen, pthk, pthk / 2.0)
-          }
-          if fh >= min_side {
-            let py = my - plen / 2.0
-            let px_l = fx0 - pthk / 2.0
-            let px_r = fx1 - pthk / 2.0
-            pills_case = pills_case +
-              rounded_rect_path(px_l - pcase, py - pcase, pthk + pcase * 2.0, plen + pcase * 2.0, (pthk + pcase * 2.0) / 2.0) +
-              rounded_rect_path(px_r - pcase, py - pcase, pthk + pcase * 2.0, plen + pcase * 2.0, (pthk + pcase * 2.0) / 2.0)
-            pills = pills +
-              rounded_rect_path(px_l, py, pthk, plen, pthk / 2.0) +
-              rounded_rect_path(px_r, py, pthk, plen, pthk / 2.0)
-          }
-          if pills != "" {
-            layers.push(fill_layer(pills_case, 0x00000080L))
-            layers.push(fill_layer(pills, 0xFFFFFFFFL))
-          }
-        }
+fn chrome_fill(parent : view::View, k : Double, x : Double, y : Double, w : Double, h : Double, color : Int64) -> Unit {
+  if w > 0.0 && h > 0.0 {
+    let _ = chrome_box(parent, k, x, y, w, h).ground(color)
+  }
+}
+
+fn chrome_mask(parent : view::View, k : Double, w : Double, h : Double, hole : Rect) -> Unit {
+  let x0 = clamp(hole.x.to_double(), 0.0, w)
+  let y0 = clamp(hole.y.to_double(), 0.0, h)
+  let x1 = clamp(hole.right().to_double(), x0, w)
+  let y1 = clamp(hole.bottom().to_double(), y0, h)
+  chrome_fill(parent, k, 0.0, 0.0, w, y0, 0x00000072L)
+  chrome_fill(parent, k, 0.0, y1, w, h - y1, 0x00000072L)
+  chrome_fill(parent, k, 0.0, y0, x0, y1 - y0, 0x00000072L)
+  chrome_fill(parent, k, x1, y0, w - x1, y1 - y0, 0x00000072L)
+}
+
+fn chrome_pill(parent : view::View, k : Double, x : Double, y : Double, w : Double, h : Double, color : Int64) -> Unit {
+  let _ = chrome_box(parent, k, x - w / 2.0, y - h / 2.0, w, h)
+  .circular_corners(true).radius(dmin(w, h) / (2.0 * k)).ground(color)
+}
+
+fn chrome_corner(x : Double, y : Double, dx : Double, dy : Double, rr : Double, cc : Double, ext : Double) -> String {
+  let start = "M\{num(x)} \{num(y + dy * ext)}"
+  let end = "H\{num(x + dx * ext)}"
+  if rr <= 0.5 {
+    return start + "V\{num(y)}" + end
+  }
+  let arc = "C\{num(x)} \{num(y + dy * cc)} \{num(x + dx * cc)} \{num(y)} \{num(x + dx * rr)} \{num(y)}"
+  if ext > rr + 0.25 {
+    start + "V\{num(y + dy * rr)}" + arc + end
+  } else {
+    "M\{num(x)} \{num(y + dy * rr)}" + arc
+  }
+}
+
+fn chrome_frame(parent : view::View, k : Double, r : Rect, picked : Bool, pretty : Bool, handles : Bool) -> Unit {
+  let line = dmax(1.5, (1.5 * k).round())
+  let half = line / 2.0
+  let x0 = dmax(half, r.x.to_double() - half)
+  let y0 = dmax(half, r.y.to_double() - half)
+  let x1 = dmin(mon.v.w.to_double() - half, r.right().to_double() + half)
+  let y1 = dmin(mon.v.h.to_double() - half, r.bottom().to_double() + half)
+  let fw = dmax(1.0, x1 - x0)
+  let fh = dmax(1.0, y1 - y0)
+  let side = dmin(fw, fh)
+  let cr = if pretty { dmin(beauty_corner * k + half, side / 2.0) } else { 0.0 }
+  let (rr, cc) = if cr > 0.5 { superellipse_params(fw, fh, cr) } else { (0.0, 0.0) }
+  let casing = line + dmax(2.0, (2.0 * k).round())
+  let back = if picked { 0x00000078L } else { 0x00000066L }
+  let ink = if picked { 0xFFFFFFF2L } else { 0x3DA6FFFFL }
+  let mx = (x0 + x1) / 2.0
+  let my = (y0 + y1) / 2.0
+  let corners = [(x0, y0, 1.0, 1.0), (x1, y0, -1.0, 1.0), (x0, y1, 1.0, -1.0), (x1, y1, -1.0, -1.0)]
+  if rr <= 0.5 {
+    for stroke in [(casing, back), (line, ink)] {
+      let (width, color) = stroke
+      let rad = width / 2.0
+      let _ = chrome_box(parent, k, x0 - rad, y0 - rad, fw + width, fh + width)
+      .circular_corners(true).radius(rad / k).edge((width / k, color))
+    }
+  } else {
+    // Clip the round caps past the tangent on the same pixel boundaries as the straight runs.
+    let left = dmin((x0 + rr + 3.0).ceil(), mx.round())
+    let top = dmin((y0 + rr + 3.0).ceil(), my.round())
+    let right = dmax((x1 - rr - 3.0).floor(), mx.round())
+    let bottom = dmax((y1 - rr - 3.0).floor(), my.round())
+    for stroke in [(casing, back), (line, ink)] {
+      let (width, color) = stroke
+      let rad = width / 2.0
+      for y in [y0, y1] {
+        chrome_fill(parent, k, left, y - rad, right - left, width, color)
+      }
+      for x in [x0, x1] {
+        chrome_fill(parent, k, x - rad, top, width, bottom - top, color)
       }
     }
-    None => layers.push(fill_layer(rect_path(0.0, 0.0, w, h), 0x00000072L))
+    let pad = (casing / 2.0).ceil() + 1.0
+    for corner in corners {
+      let (x, y, dx, dy) = corner
+      let ax = if dx > 0.0 { (x - pad).floor() } else { right }
+      let ay = if dy > 0.0 { (y - pad).floor() } else { bottom }
+      let w = (if dx > 0.0 { left } else { (x + pad).ceil() }) - ax
+      let h = (if dy > 0.0 { top } else { (y + pad).ceil() }) - ay
+      let d = chrome_corner(x - ax, y - ay, dx, dy, rr, cc, rr + pad + 4.0)
+      let clip = chrome_box(parent, k, ax, ay, w, h).clips(true)
+      let _ = clip.box(fn(b) {
+        let _ = b.over(true).picture(Some(pixels::Vector::{ w, h, layers: [stroke_layer(d, back, casing), stroke_layer(d, ink, line)] }))
+      })
+    }
   }
-  Some(pixels::Vector::{ w, h, layers })
+  if !handles { return }
+  let bl = if picked { clamp(side * 0.16, 8.0 * k, 15.0 * k) } else { clamp(side * 0.14, 7.0 * k, 14.0 * k) }
+  let ext = if rr > 0.5 { clamp(dmax(bl, rr + 5.0 * k), rr, side * 0.42) } else { bl }
+  let bw = if picked { dmax(2.5, (3.2 * k).round()) } else { dmax(2.0, (2.4 * k).round()) }
+  let b_case = bw + dmax(2.0, (if picked { 2.4 * k } else { 2.0 * k }).round())
+  let pad = (b_case / 2.0).ceil() + 1.0
+  // Touching grips must share one coverage mask so their translucent casings never stack.
+  let join_x = fw <= ext * 2.0 + b_case
+  let join_y = fh <= ext * 2.0 + b_case
+  for corner in corners {
+    let (x, y, dx, dy) = corner
+    if (join_x && dx < 0.0) || (join_y && dy < 0.0) { continue }
+    let ax = (if join_x { dmin(x0, x1 - ext) } else { dmin(x, x + dx * ext) }).floor() - pad
+    let ay = (if join_y { dmin(y0, y1 - ext) } else { dmin(y, y + dy * ext) }).floor() - pad
+    let w = (if join_x { dmax(x1, x0 + ext) } else { dmax(x, x + dx * ext) }).ceil() + pad - ax
+    let h = (if join_y { dmax(y1, y0 + ext) } else { dmax(y, y + dy * ext) }).ceil() + pad - ay
+    let mut d = ""
+    for other in corners {
+      let (cx, cy, sx, sy) = other
+      if (join_x || dx == sx) && (join_y || dy == sy) {
+        d = d + chrome_corner(cx - ax, cy - ay, sx, sy, rr, cc, ext)
+      }
+    }
+    let layers = [
+      stroke_layer(d, if picked { 0x00000080L } else { 0x00000066L }, b_case),
+      stroke_layer(d, if picked { 0xFFFFFFFFL } else { ps_highlight }, bw),
+    ]
+    let _ = chrome_box(parent, k, ax, ay, w, h).picture(Some(pixels::Vector::{ w, h, layers }))
+  }
+  if !picked { return }
+  let plen = (14.0 * k).round()
+  let pthk = dmax(3.0, (3.4 * k).round())
+  let pcase = dmax(1.0, (1.2 * k).round())
+  let min_side = dmax(54.0 * k, ext * 2.0 + plen + 12.0 * k)
+  for layer in [(pcase, 0x00000080L), (0.0, 0xFFFFFFFFL)] {
+    let (pad, color) = layer
+    let len = plen + pad * 2.0
+    let thick = pthk + pad * 2.0
+    if fw >= min_side {
+      for y in [y0, y1] { chrome_pill(parent, k, mx, y, len, thick, color) }
+    }
+    if fh >= min_side {
+      for x in [x0, x1] { chrome_pill(parent, k, x, my, thick, len, color) }
+    }
+  }
+}
+
+fn chrome_layer(stage : view::View) -> Unit {
+  let _ = stage.box(fn(c) {
+    let _ = c.over(true).presses(false)
+    c.pick(fn() {
+      if !capturing.get() { return None }
+      let picked = sel.get().is_some()
+      let handles = !picked || (!(hand.get() is Marking) && !cap_text_on())
+      Some((mon_scale.get(), shown_part(c), shown_frame(c), picked, picked && beauty_on.get(), handles))
+    }, fn(b, state) {
+      guard state is Some((k, part, frame, picked, pretty, handles)) else { return }
+      let _ = b.over(true)
+      match part {
+        None => { let _ = b.ground(0x00000072L) }
+        Some(r) => {
+          chrome_mask(b, k, mon.v.w.to_double(), mon.v.h.to_double(), frame.unwrap_or(r))
+          chrome_frame(b, k, r, picked, pretty, handles)
+        }
+      }
+    }, at_once=true)
+  })
 }
 
 let overlay_owned : signals::Ref[Bool] = signals::ref_new(false)
@@ -408,7 +464,7 @@ fn overlay_window(root : view::View) -> Unit {
     beauty_layer(stage)
     marks_layer(stage, editing=true)
     cap_text_layer(stage)
-    let _ = stage.box(fn(c) { let _ = c.over(view::Live::Is(true)).presses(view::Live::Is(false)).picture(view::Live::By(fn() { chrome_picture(c) })) })
+    chrome_layer(stage)
     size_label(stage)
     capture_hint(stage)
     toolbar(stage)
