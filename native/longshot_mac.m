@@ -95,7 +95,7 @@ static void tell(void) {
   int n = snprintf(json, sizeof json,
                    "{\"do\":\"long\",\"h\":%d,\"lost\":%d,\"full\":%d,\"paused\":%d,\"pics\":%d,\"dir\":%d,\"at\":%d,\"top\":%d}",
                    L.core.out_h, L.core.lost, L.core.full, L.paused, L.core.pictures, L.core.last_dir, live_at, top);
-  mb_post("ps", json, (size_t)n, NULL, 0);
+  mb_post("ps", json, ps_print_len(n, sizeof json), NULL, 0);
 }
 
 @interface PSLongStream : NSObject <SCStreamOutput, SCStreamDelegate>
@@ -176,14 +176,13 @@ static void stream_start(void) {
   taker = [PSLongStream new];
   taker.gen = myGen;
   PSLongStream *me = taker;
-  int x = L.x, y = L.y, w = L.core.w, h = L.core.h;
+  int x = L.x - L.mx, y = L.y - L.my, w = L.core.w, h = L.core.h;
   filter_then(^(SCContentFilter *f, uint64_t fgen) {
     if (taker != me || !L.on)
       return;
     SCStreamConfiguration *c = [SCStreamConfiguration new];
-    CGRect display = CGDisplayBounds(ps_display_id(screen));
     CGFloat k = screen.backingScaleFactor;
-    c.sourceRect = CGRectMake((x - display.origin.x) / k, (y - display.origin.y) / k, w / k, h / k);
+    c.sourceRect = CGRectMake(x / k, y / k, w / k, h / k);
     c.width = w;
     c.height = h;
     c.scalesToFit = NO;
@@ -335,20 +334,8 @@ int32_t ps_long_begin(int32_t x, int32_t y, int32_t w, int32_t h) {
   let_go();
   if (w < 16 || h < LS_LEAST_OVERLAP * 3) return 0;
   if (!CGPreflightScreenCaptureAccess()) return -1;
-  NSScreen *on = nil;
-  NSRect sp = NSZeroRect;
-  for (NSScreen *s in NSScreen.screens) {
-    NSRect p = ps_screen_pixels(s, s.frame);
-    if (NSPointInRect(NSMakePoint(x + w / 2, y + h / 2), p)) {
-      on = s;
-      sp = p;
-      break;
-    }
-  }
-  if (!on) {
-    on = ps_capture_screen() ?: ps_mouse_screen();
-    sp = ps_screen_pixels(on, on.frame);
-  }
+  NSScreen *on = ps_screen_at_pixel(NSMakePoint(x + w / 2, y + h / 2)) ?: ps_capture_screen() ?: ps_mouse_screen();
+  NSRect sp = ps_screen_pixels(on, on.frame);
   int mx = (int)NSMinX(sp), my = (int)NSMinY(sp), mr = (int)NSMaxX(sp), mb = (int)NSMaxY(sp);
   if (x < mx) w -= mx - x, x = mx;
   if (y < my) h -= my - y, y = my;
@@ -499,7 +486,7 @@ int32_t ps_long_export(int32_t req_id) {
     char json[128];
     int n = snprintf(json, sizeof json, "{\"do\":\"long-png\",\"id\":%d,\"w\":%d,\"h\":%d,\"ok\":%d}", req_id, w, h,
                      ok);
-    mb_post("ps", json, (size_t)n, ok ? (const uint8_t *)png.bytes : NULL, ok ? (size_t)png.length : 0);
+    mb_post("ps", json, ps_print_len(n, sizeof json), ok ? (const uint8_t *)png.bytes : NULL, ok ? (size_t)png.length : 0);
     canvas_release(cv);
   });
   return 1;

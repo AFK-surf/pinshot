@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <mutex>
 #include <shellapi.h>
 #include <d3d11.h>
 #include <dxgi1_6.h>
@@ -527,11 +528,17 @@ static struct {
   int hdr;  // PS_COLOR_SDR / PS_COLOR_WCG / PS_COLOR_HDR
   float white;
 } hdr_asked[WHITES_MOST];
-static void hdr_forget(void) { memset(hdr_asked, 0, sizeof hdr_asked); }
+static std::mutex hdr_lock;
+
+static void hdr_forget(void) {
+  std::lock_guard<std::mutex> guard(hdr_lock);
+  memset(hdr_asked, 0, sizeof hdr_asked);
+}
 
 static int mon_hdr_asked(HMONITOR mon, float *white);
 
 static int mon_hdr(HMONITOR mon, float *white) {
+  std::lock_guard<std::mutex> guard(hdr_lock);
   ULONGLONG now = GetTickCount64();
   for (int i = 0; i < WHITES_MOST; i++)
     if (hdr_asked[i].mon == mon && now - hdr_asked[i].at < HDR_ASKED_MS) {
@@ -756,8 +763,8 @@ static volatile LONG borderless = -1;
 
 static int borderless_allowed(void) {
   if (!ps_packaged()) return 1;
-  if (borderless >= 0) return borderless;
-  if (InterlockedCompareExchange(&borderless, -2, -1) != -1) return 0;
+  LONG status = InterlockedCompareExchange(&borderless, -2, -1);
+  if (status != -1) return status > 0;
   ComPtr<WGC::IGraphicsCaptureAccessStatics> statics;
   ComPtr<ABI::Windows::Foundation::IAsyncOperation<ABI::Windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus>> op;
   HRESULT fhr = RoGetActivationFactory(HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureAccess).Get(),
@@ -768,7 +775,7 @@ static int borderless_allowed(void) {
   }
   if (FAILED(fhr) ||
       FAILED(statics->RequestAccessAsync(WGC::GraphicsCaptureAccessKind_Borderless, &op))) {
-    borderless = 0;
+    InterlockedExchange(&borderless, 0);
     return 0;
   }
   using Status = ABI::Windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
@@ -777,12 +784,13 @@ static int borderless_allowed(void) {
                                                   Microsoft::WRL::FtmBase>>(
       [](ABI::Windows::Foundation::IAsyncOperation<Status> *o, ABI::Windows::Foundation::AsyncStatus) -> HRESULT {
         Status s;
-        borderless = SUCCEEDED(o->GetResults(&s)) &&
+        BOOL allowed = SUCCEEDED(o->GetResults(&s)) &&
                      s == ABI::Windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus_Allowed;
+        InterlockedExchange(&borderless, allowed);
         ps_wgc_wake();
         return S_OK;
       });
-  if (FAILED(op->put_Completed(done.Get()))) borderless = 0;
+  if (FAILED(op->put_Completed(done.Get()))) InterlockedExchange(&borderless, 0);
   return 0;
 }
 

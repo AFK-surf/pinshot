@@ -17,6 +17,7 @@ NSURL *ps_app_data(void);
 NSScreen *ps_capture_screen(void);
 NSScreen *ps_mouse_screen(void);
 CGDirectDisplayID ps_display_id(NSScreen *screen);
+NSScreen *ps_screen_at_pixel(NSPoint p);
 NSRect ps_screen_pixels(NSScreen *screen, NSRect frame);
 NSRect ps_screen_points(NSScreen *screen, NSRect pixels);
 void ps_capture_ask(void);

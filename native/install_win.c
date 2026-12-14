@@ -394,20 +394,21 @@ static int do_install(
 static void schedule_self_delete(const wchar_t *target_exe, const wchar_t *install_dir) {
   wchar_t tmp[INST_PATH_CAP] = {0};
   if (GetTempPathW(INST_PATH_CAP, tmp) > 0) SetCurrentDirectoryW(tmp);
-  wchar_t cmd[INST_PATH_CAP * 3 + 128];
-  _snwprintf(
-      cmd,
-      INST_PATH_CAP * 3 + 127,
-      L"cmd.exe /d /c \"for /L %%i in (1,1,15) do (if exist \"%ls\" (del /f /q \"%ls\" >nul 2>&1 & ping -n 1 -w 200 127.0.0.1 >nul)) & rd \"%ls\" >nul 2>&1\"",
-      target_exe,
-      target_exe,
-      install_dir);
-  cmd[INST_PATH_CAP * 3 + 127] = 0;
+  wchar_t shell[MAX_PATH];
+  UINT n = GetSystemDirectoryW(shell, MAX_PATH);
+  if (!n || n >= MAX_PATH - 9) return;
+  wcscat_s(shell, MAX_PATH, L"\\cmd.exe");
+  // Expand only after cmd has parsed metacharacters and FOR variables.
+  if (!SetEnvironmentVariableW(L"PS_DELETE_EXE", target_exe) ||
+      !SetEnvironmentVariableW(L"PS_DELETE_DIR", install_dir)) return;
+  wchar_t cmd[] = L"cmd.exe /d /v:on /c for /L %i in (1,1,15) do (if exist \"!PS_DELETE_EXE!\" "
+                  L"(del /f /q \"!PS_DELETE_EXE!\" >nul 2>&1 & if exist \"!PS_DELETE_EXE!\" "
+                  L"\"%SystemRoot%\\System32\\ping.exe\" -n 2 127.0.0.1 >nul) & rd \"!PS_DELETE_DIR!\" >nul 2>&1)";
   STARTUPINFOW si;
   PROCESS_INFORMATION pi;
   memset(&si, 0, sizeof si);
   si.cb = sizeof si;
-  if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, tmp[0] ? tmp : NULL, &si, &pi)) {
+  if (CreateProcessW(shell, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, tmp[0] ? tmp : NULL, &si, &pi)) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
   }

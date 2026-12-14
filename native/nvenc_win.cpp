@@ -322,7 +322,10 @@ struct NvEncExporter::Impl {
   DWORD video_stream = 0;
   DWORD audio_stream = 0;
 
+  ~Impl() { cleanup_nvenc(); }
+
   void cleanup_nvenc() {
+    if (enc && !inflight.empty()) flush_encoder(true);
     if (enc) {
       if (eos_evt) {
         NV_ENC_EVENT_PARAMS ep = {};
@@ -357,6 +360,7 @@ struct NvEncExporter::Impl {
       fn.nvEncDestroyEncoder(enc);
       enc = NULL;
     }
+    next_slot = 0;
     inflight.clear();
     input_pts.clear();
     has_last_dts = false;
@@ -957,11 +961,8 @@ struct NvEncExporter::Impl {
       if (!drain_ready(true)) return false;
     }
     int idx = next_slot;
-    next_slot = (next_slot + 1) % (int)pool.size();
     Slot &s = pool[(size_t)idx];
-    if (s.in_flight) {
-      if (!drain_ready(true)) return false;
-    }
+    if (s.in_flight) return false;
 
     D3D11_TEXTURE2D_DESC sd = {};
     src_nv12->GetDesc(&sd);
@@ -1038,6 +1039,7 @@ struct NvEncExporter::Impl {
       s.mapped = NULL;
       return false;
     }
+    next_slot = (idx + 1) % (int)pool.size();
     s.in_flight = true;
     inflight.push_back(idx);
     if (use_dts) input_pts.push_back(pts);
@@ -1053,22 +1055,39 @@ struct NvEncExporter::Impl {
     return SUCCEEDED(writer->WriteSample(audio_stream, sample));
   }
 
-  uint64_t finish(bool cancel) {
-    bool drain_ok = true;
-    if (enc && !cancel) {
-      NV_ENC_PIC_PARAMS eos = {};
-      eos.version = NV_ENC_PIC_PARAMS_VER;
-      eos.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
-      eos.completionEvent = eos_evt;
-      fn.nvEncEncodePicture(enc, &eos);
-      while (!inflight.empty()) {
-        if (!drain_ready(true)) {
-          drain_ok = false;
-          break;
-        }
+  bool flush_encoder(bool cancel) {
+    NV_ENC_PIC_PARAMS eos = {};
+    eos.version = NV_ENC_PIC_PARAMS_VER;
+    eos.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
+    eos.completionEvent = eos_evt;
+    bool sent = fn.nvEncEncodePicture(enc, &eos) == NV_ENC_SUCCESS;
+    bool ok = sent;
+    ULONGLONG deadline = GetTickCount64() + 20000;
+    while (!inflight.empty()) {
+      int idx = inflight.front();
+      ULONGLONG now = GetTickCount64();
+      DWORD timeout = now < deadline ? (DWORD)(deadline - now) : 0;
+      if (WaitForSingleObject(pool[idx].evt, timeout) != WAIT_OBJECT_0) {
+        ok = false;
+        break;
       }
-      if (eos_evt) WaitForSingleObject(eos_evt, 5000);
+      inflight.pop_front();
+      if (ok && !cancel && !emit_slot(idx)) ok = false;
     }
+    if (sent && WaitForSingleObject(eos_evt, 5000) != WAIT_OBJECT_0) ok = false;
+    if (!inflight.empty()) {
+      // A stalled device never signalled completion. Destroy the session before releasing its textures.
+      fn.nvEncDestroyEncoder(enc);
+      enc = NULL;
+      CloseHandle(eos_evt);
+      eos_evt = NULL;
+      for (auto &s : pool) CloseHandle(s.evt);
+    }
+    return ok;
+  }
+
+  uint64_t finish(bool cancel) {
+    bool drain_ok = enc && flush_encoder(cancel);
     HRESULT hr = E_FAIL;
     if (writer) {
       if (!cancel && drain_ok) hr = writer->Finalize();

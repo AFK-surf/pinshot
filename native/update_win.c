@@ -200,7 +200,7 @@ static HANDLE open_sealed(const wchar_t *path) {
 static int url_allowed(const URL_COMPONENTS *u) {
   if (u->nScheme == INTERNET_SCHEME_HTTPS) return 1;
   const char *t = getenv("PINSHOT_TEST");
-  return t && t[0] && u->nScheme == INTERNET_SCHEME_HTTP && wcscmp(u->lpszHostName, L"127.0.0.1") == 0;
+  return t && t[0] && strcmp(t, "0") != 0 && u->nScheme == INTERNET_SCHEME_HTTP && wcscmp(u->lpszHostName, L"127.0.0.1") == 0;
 }
 
 typedef struct {
@@ -355,9 +355,6 @@ static DWORD WINAPI fetch_work(void *arg) {
       why = "cannot write";
       goto done;
     }
-    up_tell("{\"do\":\"fetched\",\"ok\":true,\"file\":true}", NULL, 0);
-  } else {
-    up_tell("{\"do\":\"fetched\",\"ok\":true,\"status\":200}", body, body_n);
   }
 
 done:
@@ -368,11 +365,15 @@ done:
   if (r) WinHttpCloseHandle(r);
   if (c) WinHttpCloseHandle(c);
   if (s) WinHttpCloseHandle(s);
+  InterlockedExchange(&fetch_busy, 0);
+  if (why) up_failed(why);
+  else if (f->path)
+    up_tell("{\"do\":\"fetched\",\"ok\":true,\"file\":true}", NULL, 0);
+  else
+    up_tell("{\"do\":\"fetched\",\"ok\":true,\"status\":200}", body, body_n);
   free(body);
   free(part);
   fetch_free(f);
-  InterlockedExchange(&fetch_busy, 0);
-  if (why) up_failed(why);
   return 0;
 }
 

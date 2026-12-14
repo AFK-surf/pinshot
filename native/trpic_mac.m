@@ -107,7 +107,7 @@ static void trRun(int32_t id, NSData *pic, NSString *spec, int zh) {
         if (xx < 0 || yy < 0 || xx >= (long)W || yy >= (long)H) return;
         const uint8_t *p = px + (size_t)yy * stride + (size_t)xx * 4;
         if (p[3] < 128) return;
-        int v[3] = {p[0] * 255 / p[3], p[1] * 255 / p[3], p[2] * 255 / p[3]};
+        int v[3] = {MIN(255, p[0] * 255 / p[3]), MIN(255, p[1] * 255 / p[3]), MIN(255, p[2] * 255 / p[3])};
         [rs appendBytes:&v[0] length:sizeof(int)];
         [gs appendBytes:&v[1] length:sizeof(int)];
         [bs appendBytes:&v[2] length:sizeof(int)];

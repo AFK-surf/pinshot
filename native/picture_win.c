@@ -111,7 +111,7 @@ static IWICBitmapSource *converted(IWICImagingFactory *f, IWICBitmapSource *src,
 }
 
 uint8_t *ps_picture_jpeg(const uint8_t *pic, int64_t pic_len, int32_t quality) {
-  Decoded d;
+  Decoded d = {.co = E_FAIL};
   uint8_t *out = NULL;
   if (pic && pic_len > 0 && decoded(pic, (size_t)pic_len, &d)) {
     IWICBitmapSource *bgr = converted(d.f, (IWICBitmapSource *)d.frame, &GUID_WICPixelFormat24bppBGR);
@@ -125,7 +125,7 @@ uint8_t *ps_picture_jpeg(const uint8_t *pic, int64_t pic_len, int32_t quality) {
 }
 
 uint8_t *ps_picture_oriented(const uint8_t *pic, int64_t pic_len, int32_t turns, int32_t flipped, int32_t shown) {
-  Decoded d;
+  Decoded d = {.co = E_FAIL};
   uint8_t *out = NULL;
   IWICBitmapFlipRotator *rot = NULL;
   IWICBitmapSource *bgra = NULL;

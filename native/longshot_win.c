@@ -174,7 +174,7 @@ static void tell(void) {
   int n = snprintf(json, sizeof json,
                    "{\"do\":\"long\",\"h\":%d,\"lost\":%d,\"full\":%d,\"paused\":%d,\"pics\":%d,\"dir\":%d,\"at\":%d,\"top\":%d}",
                    L.core.out_h, L.core.lost, L.core.full, L.paused, L.core.pictures, L.core.last_dir, live_at, top);
-  mb_post("ps", json, (size_t)n, NULL, 0);
+  mb_post("ps", json, ps_print_len(n, sizeof json), NULL, 0);
 }
 
 static LONG long_helper_seq;
@@ -576,11 +576,29 @@ uint8_t *ps_long_preview(int32_t box_w, int32_t box_h, int32_t from_row) {
   return out;
 }
 
-static int encode_png_bgra(uint8_t *px, int w, int h, uint8_t **out_buf, size_t *out_len) {
+static HRESULT write_opaque_rows(IWICBitmapFrameEncode *fr, const uint8_t *px, int w, int h) {
+  UINT stride = (UINT)w * 4;
+  UINT rows = h < 32 ? (UINT)h : 32;
+  uint8_t *buf = (uint8_t *)malloc((size_t)rows * stride);
+  if (!buf) return E_OUTOFMEMORY;
+  HRESULT hr = S_OK;
+  while (h > 0 && SUCCEEDED(hr)) {
+    if ((UINT)h < rows) rows = (UINT)h;
+    UINT bytes = stride * rows;
+    memcpy(buf, px, bytes);
+    for (UINT i = 3; i < bytes; i += 4) buf[i] = 255;
+    hr = IWICBitmapFrameEncode_WritePixels(fr, rows, stride, bytes, buf);
+    h -= (int)rows;
+    px += bytes;
+  }
+  free(buf);
+  return hr;
+}
+
+static int encode_png_bgra(const uint8_t *px, int w, int h, uint8_t **out_buf, size_t *out_len) {
   *out_buf = NULL;
   *out_len = 0;
   if (!px || w <= 0 || h <= 0) return 0;
-  for (size_t i = 0; i < (size_t)w * (size_t)h; i++) px[i * 4 + 3] = 255;
   HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   IWICImagingFactory *f = NULL;
   IStream *st = NULL;
@@ -596,7 +614,7 @@ static int encode_png_bgra(uint8_t *px, int w, int h, uint8_t **out_buf, size_t 
       SUCCEEDED(IWICBitmapEncoder_CreateNewFrame(enc, &fr, NULL)) && SUCCEEDED(IWICBitmapFrameEncode_Initialize(fr, NULL)) &&
       SUCCEEDED(IWICBitmapFrameEncode_SetSize(fr, (UINT)w, (UINT)h)) &&
       SUCCEEDED(IWICBitmapFrameEncode_SetPixelFormat(fr, &fmt)) &&
-      SUCCEEDED(IWICBitmapFrameEncode_WritePixels(fr, (UINT)h, (UINT)w * 4, (UINT)((size_t)w * (size_t)h * 4), px)) &&
+      SUCCEEDED(write_opaque_rows(fr, px, w, h)) &&
       SUCCEEDED(IWICBitmapFrameEncode_Commit(fr)) && SUCCEEDED(IWICBitmapEncoder_Commit(enc))) {
     HGLOBAL g = NULL;
     if (SUCCEEDED(GetHGlobalFromStream(st, &g))) {
@@ -633,7 +651,7 @@ static DWORD WINAPI export_thread(void *arg) {
   char json[128];
   int n = snprintf(json, sizeof json, "{\"do\":\"long-png\",\"id\":%d,\"w\":%d,\"h\":%d,\"ok\":%d}", job->req_id,
                    job->w, job->h, ok);
-  mb_post("ps", json, (size_t)n, ok ? buf : NULL, ok ? len : 0);
+  mb_post("ps", json, ps_print_len(n, sizeof json), ok ? buf : NULL, ok ? len : 0);
   free(buf);
   canvas_release(job->canvas);
   free(job);
