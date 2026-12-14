@@ -1,3 +1,4 @@
+#include "av1_obu.h"
 #include "nvenc_win.h"
 
 #include <d3d11_1.h>
@@ -41,22 +42,9 @@ static bool build_av1c_record(const uint8_t *seq_obus, size_t seq_len, std::vect
   const uint8_t *sh_obu = NULL;
   size_t sh_obu_len = 0;
   while (p < seq_len) {
-    uint8_t hdr = seq_obus[p];
-    int obu_type = (hdr >> 3) & 15;
-    int ext = (hdr >> 2) & 1;
-    int has_size = (hdr >> 1) & 1;
-    size_t q = p + 1 + (size_t)ext;
-    size_t len = 0;
-    if (has_size) {
-      for (int i = 0; q < seq_len && i < 8; i++) {
-        uint8_t x = seq_obus[q++];
-        len |= (size_t)(x & 0x7Fu) << (7 * i);
-        if (!(x & 0x80u)) break;
-      }
-    } else {
-      len = q < seq_len ? (seq_len - q) : 0;
-    }
-    if (q + len > seq_len) break;
+    int obu_type;
+    size_t q, len;
+    if (!av1_obu(seq_obus, seq_len, p, obu_type, q, len)) break;
     if (obu_type == 1) {
       sh_payload = seq_obus + q;
       sh_len = len;

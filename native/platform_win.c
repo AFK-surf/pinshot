@@ -1,5 +1,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
+#include "rec_math.h"
+#include "wgc_shm.h"
+#include "test_mode.h"
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
@@ -17,7 +20,7 @@
 #include <math.h>
 #include <mmsystem.h>
 #include <wtsapi32.h>
-#include <wincodec.h>
+#include "wic_util_win.h"
 #include "ps_buf.h"
 
 #pragma comment(lib, "user32.lib")
@@ -108,28 +111,7 @@ typedef struct {
   int w, h, pitch;
 } Shot;
 
-typedef struct {
-  int32_t ok;
-  int32_t w, h, pitch;
-  double take_ms;
-  double white;
-  int32_t said_half;
-  int32_t pad;
-} WgcShmHeader;
 
-typedef struct {
-  int32_t cmd;
-  int32_t ok;
-  int32_t x, y, w, h;
-  int32_t pitch;
-  double take_ms;
-  double white;
-  int32_t said_half;
-  int32_t fresh;
-  int32_t need_recycle;
-  double age_s;
-  uint8_t bmp_pad[64];
-} WgcWarmHeader;
 
 int ps_wgc_restart(void);
 int ps_wgc_borderless_ok(void);
@@ -198,24 +180,6 @@ static void shot_free(Shot *s) {
 
 static HWND tray_hwnd;
 
-void ps_bmp_header(uint8_t h[54], int32_t w, int32_t hh) {
-  memset(h, 0, 54);
-  uint32_t img = (uint32_t)((size_t)w * (size_t)hh * 4);
-  uint32_t size = 54u + img, off = 54u, hsize = 40u;
-  int32_t neg_h = -hh;
-  uint16_t planes = 1, bits = 32;
-  h[0] = 'B';
-  h[1] = 'M';
-  memcpy(h + 2, &size, 4);
-  memcpy(h + 10, &off, 4);
-  memcpy(h + 14, &hsize, 4);
-  memcpy(h + 18, &w, 4);
-  memcpy(h + 22, &neg_h, 4);
-  memcpy(h + 26, &planes, 2);
-  memcpy(h + 28, &bits, 2);
-  memcpy(h + 34, &img, 4);
-}
-
 static uint8_t *ps_raw_bmp(const uint8_t *bits, int32_t w, int32_t hh, int32_t pitch) {
   if (!bits || w <= 0 || hh <= 0) return ps_buf_empty();
   size_t row = (size_t)w * 4;
@@ -250,34 +214,28 @@ static int monitor_under_pointer(void) {
   return 1;
 }
 
-static int test_run(void) {
-  const char *t = getenv("PINSHOT_TEST");
-  return t && *t && strcmp(t, "0") != 0;
-}
 
 static int test_screen_into(uint8_t *bits, int w, int h, int pitch) {
   wchar_t path[MAX_PATH];
-  if (!test_run() || !GetEnvironmentVariableW(L"PINSHOT_TEST_SCREEN", path, MAX_PATH)) return 0;
+  if (!ps_test_run() || !GetEnvironmentVariableW(L"PINSHOT_TEST_SCREEN", path, MAX_PATH)) return 0;
   HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
   IWICImagingFactory *f = NULL;
   IWICBitmapDecoder *dec = NULL;
   IWICBitmapFrameDecode *fr = NULL;
-  IWICFormatConverter *cv = NULL;
+  IWICBitmapSource *cv = NULL;
   int ok = 0;
   memset(bits, 0, (size_t)pitch * h);
-  if (SUCCEEDED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory,
-                                 (void **)&f)) &&
+  if (SUCCEEDED(ps_wic_factory(&f)) &&
       SUCCEEDED(IWICImagingFactory_CreateDecoderFromFilename(f, path, NULL, GENERIC_READ,
                                                              WICDecodeMetadataCacheOnDemand, &dec)) &&
-      SUCCEEDED(IWICBitmapDecoder_GetFrame(dec, 0, &fr)) && SUCCEEDED(IWICImagingFactory_CreateFormatConverter(f, &cv)) &&
-      SUCCEEDED(IWICFormatConverter_Initialize(cv, (IWICBitmapSource *)fr, &GUID_WICPixelFormat32bppBGR,
-                                               WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom))) {
+      SUCCEEDED(IWICBitmapDecoder_GetFrame(dec, 0, &fr)) &&
+      (cv = ps_wic_convert(f, (IWICBitmapSource *)fr, &GUID_WICPixelFormat32bppBGR)) != NULL) {
     UINT iw = 0, ih = 0;
-    IWICFormatConverter_GetSize(cv, &iw, &ih);
+    IWICBitmapSource_GetSize(cv, &iw, &ih);
     WICRect r = {0, 0, (INT)(iw < (UINT)w ? iw : (UINT)w), (INT)(ih < (UINT)h ? ih : (UINT)h)};
-    ok = SUCCEEDED(IWICFormatConverter_CopyPixels(cv, &r, (UINT)pitch, (UINT)pitch * h, bits));
+    ok = SUCCEEDED(IWICBitmapSource_CopyPixels(cv, &r, (UINT)pitch, (UINT)pitch * h, bits));
   }
-  if (cv) IWICFormatConverter_Release(cv);
+  if (cv) IWICBitmapSource_Release(cv);
   if (fr) IWICBitmapFrameDecode_Release(fr);
   if (dec) IWICBitmapDecoder_Release(dec);
   if (f) IWICImagingFactory_Release(f);
@@ -732,7 +690,7 @@ static int cap_begin(void) {
   warm_fresh = 0;
   warm_age_s = 0.0;
   cap_helper_fail[0] = 0;
-  int test_screen = test_run() && getenv("PINSHOT_TEST_SCREEN");
+  int test_screen = ps_test_run() && getenv("PINSHOT_TEST_SCREEN");
   if (!wgc_off && !test_screen && tray_hwnd) {
     float hdr_white = 1.0f;
     int is_hdr = ps_wgc_mon_hdr(cap_mon, &hdr_white);
@@ -1102,7 +1060,7 @@ static const wchar_t *test_id(void) {
 }
 static const wchar_t *ps_class(void) {
   static wchar_t cls[64];
-  if (!test_run()) return PS_CLASS;
+  if (!ps_test_run()) return PS_CLASS;
   if (!cls[0]) _snwprintf(cls, 63, L"PinShot.TestTray%ls", test_id());
   return cls;
 }
@@ -1125,7 +1083,7 @@ static HICON own_icon(int size) {
 }
 
 static void tray_put(void) {
-  if (test_run()) return;
+  if (ps_test_run()) return;
   if (tray.hIcon) DestroyIcon(tray.hIcon);
   memset(&tray, 0, sizeof tray);
   tray.cbSize = sizeof tray;
@@ -1383,7 +1341,7 @@ int32_t ps_start(int32_t again) {
   wchar_t run_name[96];
   _snwprintf(run_name, 95, L"Local\\PinShot.TestRun%ls", test_id());
   run_name[95] = 0;
-  one_run = CreateMutexW(NULL, TRUE, test_run() ? run_name : L"Local\\PinShot.OneRun");
+  one_run = CreateMutexW(NULL, TRUE, ps_test_run() ? run_name : L"Local\\PinShot.OneRun");
   if (one_run && GetLastError() == ERROR_ALREADY_EXISTS) {
     CloseHandle(one_run);
     one_run = NULL;
@@ -1411,7 +1369,7 @@ int32_t ps_start(int32_t again) {
   taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
   ChangeWindowMessageFilterEx(tray_hwnd, taskbar_created, MSGFLT_ALLOW, NULL);
   atexit(tray_gone);
-  if (!test_run()) {
+  if (!ps_test_run()) {
     RegisterApplicationRestart(L"", RESTART_NO_CRASH | RESTART_NO_HANG);
   }
   ps_rec_sweep_temp();
@@ -1463,7 +1421,7 @@ int32_t ps_tray_on(void) { return tray_on; }
 
 void ps_set_tray(int32_t on) {
   tray_want = on ? 1 : 0;
-  if (test_run()) return;
+  if (ps_test_run()) return;
   if (tray_want) {
     if (!tray_on && tray_hwnd) tray_put();
   } else {
@@ -1475,7 +1433,7 @@ int32_t ps_hotkey(int32_t which, int32_t mods, int32_t vk) {
   if (which <= 0 || which >= HK_MOST || !tray_hwnd) return 0;
   if (hk_on[which]) UnregisterHotKey(tray_hwnd, which);
   hk_on[which] = 0;
-  if (vk == 0 || test_run()) return 1;
+  if (vk == 0 || ps_test_run()) return 1;
   hk_on[which] = RegisterHotKey(tray_hwnd, which, (UINT)mods | MOD_NOREPEAT, (UINT)vk) ? 1 : 0;
   return hk_on[which];
 }
@@ -1652,7 +1610,7 @@ static void ps_hit_inset_sync(HWND h) {
   if (!h || !IsWindow(h)) return;
   UINT_PTR packed = (UINT_PTR)GetPropW(h, L"PinShot.HitInset");
   LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-  if (!packed || test_run()) {
+  if (!packed || ps_test_run()) {
     RemovePropW(h, L"PinShot.HitHeld");
     LONG_PTR next = ex & ~WS_EX_TRANSPARENT;
     if (GetPropW(h, L"PinShot.HitLayered") != NULL) {
@@ -1798,7 +1756,7 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
       }
       break;
     case WM_USER + 0x51: {
-      if (test_run()) {
+      if (ps_test_run()) {
         extern int mb_render_snap_win(int wid, const wchar_t *path);
         wchar_t path[MAX_PATH] = {0};
         if (!GetEnvironmentVariableW(L"PINSHOT_SNAP_PATH", path, MAX_PATH) || !path[0]) {
@@ -1885,7 +1843,7 @@ void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b) {
                     (((UINT_PTR)(b & 0xFFFF)) << 48);
   SetPropW(h, L"PinShot.HitInset", (HANDLE)packed);
   ps_hit_inset_sync(h);
-  if (!test_run()) SetTimer(h, 0x5054, 10, NULL);
+  if (!ps_test_run()) SetTimer(h, 0x5054, 10, NULL);
 }
 
 extern void mb_app_window_keep_cloaked(int wid, int on);
@@ -1893,7 +1851,7 @@ extern void mb_render_set_clear(int wid, int on);
 
 static void test_cloak(HWND h, int wid) {
   static int cloaked = -1;
-  if (cloaked < 0) cloaked = test_run() && getenv("PINSHOT_TEST_CLOAKED") ? 1 : 0;
+  if (cloaked < 0) cloaked = ps_test_run() && getenv("PINSHOT_TEST_CLOAKED") ? 1 : 0;
   if (!cloaked || !h || wid == 0) return;
   BOOL b = TRUE;
   DwmSetWindowAttribute(h, DWMWA_CLOAK, &b, sizeof b);
@@ -2077,7 +2035,7 @@ void ps_opacity(int32_t wid, int32_t alpha) {
   LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
   if (alpha >= 255) {
     RemovePropW(h, L"PinShot.Opacity");
-    if (GetPropW(h, L"PinShot.HitInset") && !test_run()) {
+    if (GetPropW(h, L"PinShot.HitInset") && !ps_test_run()) {
       SetPropW(h, L"PinShot.HitLayered", (HANDLE)1);
       SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
     } else if (ex & WS_EX_LAYERED) {
@@ -2204,7 +2162,7 @@ static const wchar_t *data_dir(void) {
   if (!dir[0]) {
     wchar_t *p = NULL;
     if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, NULL, &p))) {
-      if (test_run()) _snwprintf(dir, MAX_PATH * 2 - 1, L"%ls\\PinShot-test%ls", p, test_id());
+      if (ps_test_run()) _snwprintf(dir, MAX_PATH * 2 - 1, L"%ls\\PinShot-test%ls", p, test_id());
       else _snwprintf(dir, MAX_PATH * 2 - 1, L"%ls\\PinShot", p);
       CoTaskMemFree(p);
     }
@@ -2421,7 +2379,7 @@ int ps_startup_on(void);
 int ps_startup_set(int on);
 
 int32_t ps_autostart(void) {
-  if (test_run()) return 0;
+  if (ps_test_run()) return 0;
   if (ps_packaged()) return ps_startup_on();
   HKEY k;
   if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
@@ -2432,7 +2390,7 @@ int32_t ps_autostart(void) {
 }
 
 int32_t ps_set_autostart(int32_t on) {
-  if (test_run()) return 0;
+  if (ps_test_run()) return 0;
   if (ps_packaged()) return ps_startup_set(on);
   HKEY k;
   if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return 0;

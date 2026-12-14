@@ -3,6 +3,7 @@
 // signs the Windows file). The zip is fetched into the data folder and checked against that SHA-256; then it is opened
 // next to the app installed, its app checked once more as signed by AFK AI's Developer ID, put in the installed app's
 // place, and started with --updated once this run has ended.
+#include "test_mode.h"
 #import "mac_platform.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <Security/Security.h>
@@ -16,10 +17,6 @@ extern void mb_post(const char *, const char *, size_t, const uint8_t *, size_t)
 // (the Team ID of "Developer ID Application: AFK AI, Inc. (D9AAN3VJK8)", what scripts/sign-mac.sh signs with)
 #define PS_TEAM "D9AAN3VJK8"
 
-static BOOL testing(void) {
-  const char *t = getenv("PINSHOT_TEST");
-  return t && *t && strcmp(t, "0") != 0;
-}
 
 static void tell(NSString *json, NSData *body) {
   NSData *j = [json dataUsingEncoding:NSUTF8StringEncoding];
@@ -46,7 +43,7 @@ static NSString *installedApp(void) {
 
 static SecRequirementRef ourSigner(void) {
   // (in a test run with PINSHOT_TEST_ANY_SIGNER, any valid signature: tests sign ad hoc)
-  if (testing() && getenv("PINSHOT_TEST_ANY_SIGNER")) return NULL;
+  if (ps_test_run() && getenv("PINSHOT_TEST_ANY_SIGNER")) return NULL;
   SecRequirementRef req = NULL;
   SecRequirementCreateWithString(CFSTR("anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and "
                                        "certificate leaf[field.1.2.840.113635.100.6.1.13] and "
@@ -59,7 +56,7 @@ static SecRequirementRef ourSigner(void) {
 static BOOL signedByUs(NSString *path) {
   SecStaticCodeRef code = NULL;
   SecRequirementRef req = ourSigner();
-  BOOL ok = (req || (testing() && getenv("PINSHOT_TEST_ANY_SIGNER"))) &&
+  BOOL ok = (req || (ps_test_run() && getenv("PINSHOT_TEST_ANY_SIGNER"))) &&
             SecStaticCodeCreateWithPath((__bridge CFURLRef)[NSURL fileURLWithPath:path], kSecCSDefaultFlags, &code) ==
                 errSecSuccess &&
             SecStaticCodeCheckValidity(code, kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode,
@@ -73,7 +70,7 @@ static BOOL signedByUs(NSString *path) {
 // (this run's own signature as the kernel checked it: no reading the bundle through again)
 int32_t ps_install_kind(void) {
   if (!installedApp()) return 3;
-  if (testing()) return getenv("PINSHOT_UPDATE_URL") ? 0 : 3;
+  if (ps_test_run()) return getenv("PINSHOT_UPDATE_URL") ? 0 : 3;
   SecCodeRef me = NULL;
   SecRequirementRef req = ourSigner();
   BOOL ok = req && SecCodeCopySelf(kSecCSDefaultFlags, &me) == errSecSuccess &&
@@ -174,7 +171,7 @@ int32_t ps_release_signed(const uint8_t *version, int64_t version_len, const uin
   free(sig_s);
   if (!hex_ok) return 0;
   const uint8_t *key_bytes = release_key;
-  const char *t = testing() ? getenv("PINSHOT_TEST_RELEASE_KEY") : NULL;
+  const char *t = ps_test_run() ? getenv("PINSHOT_TEST_RELEASE_KEY") : NULL;
   if (t) {
     if (!fromHex(t, test_key, 65)) return 0;
     key_bytes = test_key;
@@ -319,7 +316,7 @@ static atomic_int fetch_busy;
 
 static BOOL urlAllowed(NSURL *u) {
   if ([u.scheme isEqualToString:@"https"]) return YES;
-  return testing() && [u.scheme isEqualToString:@"http"] && [u.host isEqualToString:@"127.0.0.1"];
+  return ps_test_run() && [u.scheme isEqualToString:@"http"] && [u.host isEqualToString:@"127.0.0.1"];
 }
 
 int32_t ps_fetch(const uint8_t *url, int64_t url_len, const uint8_t *path, int64_t path_len,
@@ -401,7 +398,7 @@ int32_t ps_swap_exe(const uint8_t *path, int64_t path_len, const uint8_t *sha256
   [fm removeItemAtPath:zip error:nil];
   // (started once this run has ended: before, it would find this run's session lock and only hand it a capture)
   // (a test run's next run is started as itself, with its environment: open would start it as anyone's)
-  NSString *script = testing() ? @"while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; rm -rf \"$3\"; "
+  NSString *script = ps_test_run() ? @"while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; rm -rf \"$3\"; "
                                  @"exec \"$2/Contents/MacOS/PinShot\" --updated"
                                : @"while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; rm -rf \"$3\"; "
                                  @"/usr/bin/open -n \"$2\" --args --updated";

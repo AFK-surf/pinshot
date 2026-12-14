@@ -1,7 +1,7 @@
 #define NOMINMAX
 #define _USE_MATH_DEFINES
 #include <windows.h>
-#include <wincodec.h>
+#include "wic_util_win.h"
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wrl.h>
@@ -111,11 +111,7 @@ static void tr_run(TrJob *job) {
   ComPtr<IWICBitmapFrameDecode> frame;
   ComPtr<IWICBitmapSource> conv;
   ComPtr<IWICBitmap> bmp;
-  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
-      FAILED(wic->CreateStream(&in)) ||
-      FAILED(in->InitializeFromMemory(job->pic.data(), (DWORD)job->pic.size())) ||
-      FAILED(wic->CreateDecoderFromStream(in.Get(), NULL, WICDecodeMetadataCacheOnDemand, &dec)) ||
-      FAILED(dec->GetFrame(0, &frame)) ||
+  if (FAILED(ps_wic_decode(job->pic.data(), (DWORD)job->pic.size(), &wic, &in, &dec, &frame)) ||
       FAILED(WICConvertBitmapSource(GUID_WICPixelFormat32bppPBGRA, frame.Get(), &conv)) ||
       FAILED(wic->CreateBitmapFromSource(conv.Get(), WICBitmapCacheOnLoad, &bmp))) {
     tell_failed(job->id, "decode");
@@ -390,17 +386,14 @@ static void tr_run(TrJob *job) {
     ComPtr<IStream> mem;
     ComPtr<IWICBitmapEncoder> enc;
     ComPtr<IWICBitmapFrameEncode> fe;
-    if (SUCCEEDED(CreateStreamOnHGlobal(NULL, TRUE, &mem)) &&
-        SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, NULL, &enc)) &&
-        SUCCEEDED(enc->Initialize(mem.Get(), WICBitmapEncoderNoCache)) &&
-        SUCCEEDED(enc->CreateNewFrame(&fe, NULL)) && SUCCEEDED(fe->Initialize(NULL)) &&
-        SUCCEEDED(fe->SetSize(W, H))) {
+    if (SUCCEEDED(ps_wic_encoder(wic.Get(), &GUID_ContainerFormatPng, &mem, &enc, &fe, NULL)) &&
+        SUCCEEDED(ps_wic_frame(fe.Get(), NULL, W, H))) {
       WICPixelFormatGUID want = solid ? GUID_WICPixelFormat24bppBGR : GUID_WICPixelFormat32bppBGRA;
       WICPixelFormatGUID pf = want;
       fe->SetPixelFormat(&pf);
       ComPtr<IWICBitmapSource> conv_out;
       if (SUCCEEDED(WICConvertBitmapSource(pf, bmp.Get(), &conv_out)) &&
-          SUCCEEDED(fe->WriteSource(conv_out.Get(), NULL)) && SUCCEEDED(fe->Commit()) && SUCCEEDED(enc->Commit())) {
+          SUCCEEDED(fe->WriteSource(conv_out.Get(), NULL)) && SUCCEEDED(ps_wic_commit(enc.Get(), fe.Get()))) {
         HGLOBAL hg = NULL;
         if (SUCCEEDED(GetHGlobalFromStream(mem.Get(), &hg))) {
           STATSTG st = {};

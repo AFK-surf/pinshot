@@ -144,9 +144,7 @@ fn prepare_capture(
   overlay_seen.set(false)
   capturing.set(true)
   signals::end_batch()
-  if was != "" {
-    ui::forget_image(was)
-  }
+  forget_frozen(was)
   ps_capture_open(if warming.v { 2 } else { 1 })
   ps_cloak(0, 1)
   ps_place(0, x, y, w, h, 1, if warming.v { 0 } else { 1 })
@@ -174,6 +172,13 @@ fn capture_taken() -> Unit {
 let took_how : signals::Ref[String] = signals::ref_new("")
 
 let taken_at : signals::Ref[Double] = signals::ref_new(0.0)
+
+fn forget_frozen(key : String) -> Unit {
+  if key == "" { return }
+  // Invar pins ordered_collections v0.1.0, whose removed slots keep their values until compaction.
+  ui::add_image(key, "".to_bytes())
+  ui::forget_image(key)
+}
 
 fn close_capture() -> Unit {
   if exporting.v == "save" { exporting.v = "" }
@@ -221,9 +226,7 @@ fn close_capture() -> Unit {
   mean_cache_clear()
   ps_capture_release()
   windows_on.set([])
-  if key != "" {
-    ui::forget_image(key)
-  }
+  forget_frozen(key)
   trim_soon()
 }
 

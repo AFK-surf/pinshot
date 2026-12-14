@@ -1,5 +1,6 @@
 #import "mac_platform.h"
-#import "longshot_algo.h"
+#include "test_mode.h"
+#include "longshot_algo.h"
 #import <ImageIO/ImageIO.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -317,7 +318,7 @@ static void let_go(void) {
 static void taking_begin(void) {
   if (!keptOut)
     keptOut = [NSMutableSet set];
-  if (!(getenv("PINSHOT_TEST") && getenv("PINSHOT_TEST_CLOAKED"))) {
+  if (!ps_test_cloaked()) {
     frameWin = ps_region_frame(nil, screen, NSMakeRect(L.x, L.y, L.core.w, L.core.h), L.frame_color ?: 0x2F9BFF,
                                L.frame_dashed);
     if (!getenv("PINSHOT_LONG_SHOW"))

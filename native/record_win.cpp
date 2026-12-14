@@ -1,10 +1,14 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "gif_writer.h"
+#include "rec_math.h"
+#include "av1_obu.h"
+#include "test_mode.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <dwmapi.h>
-#include <d3d11.h>
+#include "hdr_win.h"
 #include <d3d11_1.h>
 #include <dxgi1_4.h>
 #include <d3dcompiler.h>
@@ -162,8 +166,7 @@ static int copy_file_to_clipboard(const std::wstring &path) {
     }
     return 1;
   }
-  const char *test_run = getenv("PINSHOT_TEST");
-  if (test_run && test_run[0] && strcmp(test_run, "0") != 0) return 1;
+  if (ps_test_run()) return 1;
 
   size_t bytes = sizeof(DROPFILES) + (path.size() + 2) * sizeof(wchar_t);
   HGLOBAL hMem = GlobalAlloc(GHND | GMEM_SHARE, bytes);
@@ -254,11 +257,6 @@ static struct {
   std::string master_codec;
   std::vector<uint8_t> preview_bmp;
 
-  std::wstring exp_dest;
-  int exp_fmt;
-  int exp_quality;
-  int exp_max_side;
-  int exp_gif_fps;
 } R;
 
 static const GUID PS_MFVideoFormat_AV1 = {
@@ -281,19 +279,7 @@ static void build_preview_bmp(const uint8_t *px, int w, int h, int pitch, bool i
   size_t pix_bytes = (size_t)pw * (size_t)ph * 4;
   out.resize(54 + pix_bytes, 0);
   uint8_t *hdr = out.data();
-  uint32_t fsz = (uint32_t)out.size();
-  uint32_t off = 54, hsize = 40;
-  int32_t bw = pw, bh = -ph;
-  uint16_t planes = 1, bits = 32;
-  hdr[0] = 'B';
-  hdr[1] = 'M';
-  memcpy(hdr + 2, &fsz, 4);
-  memcpy(hdr + 10, &off, 4);
-  memcpy(hdr + 14, &hsize, 4);
-  memcpy(hdr + 18, &bw, 4);
-  memcpy(hdr + 22, &bh, 4);
-  memcpy(hdr + 26, &planes, 2);
-  memcpy(hdr + 28, &bits, 2);
+  rec_bmp_header(hdr, pw, ph);
   uint8_t *dst = hdr + 54;
   int bo = is_bgra ? 0 : 2, go = 1, ro = is_bgra ? 2 : 0;
   for (int y = 0; y < ph; y++) {
@@ -335,20 +321,6 @@ static void build_preview_bmp(const uint8_t *px, int w, int h, int pitch, bool i
       d[x * 4 + 2] = (uint8_t)(r * keep + add_r + 0.5);
       d[x * 4 + 3] = 255;
     }
-  }
-}
-
-static void compute_scaled_dims(int src_w, int src_h, int scale_param, int &out_w, int &out_h) {
-  out_w = src_w;
-  out_h = src_h;
-  if (scale_param > 0 && scale_param < 100) {
-    double k = (double)scale_param / 100.0;
-    out_w = std::max(16, std::min(src_w, ((int)(src_w * k + 0.5)) & ~1));
-    out_h = std::max(16, std::min(src_h, ((int)(src_h * k + 0.5)) & ~1));
-  } else if (scale_param > 100 && (src_w > scale_param || src_h > scale_param)) {
-    double k = (double)scale_param / (double)(src_w > src_h ? src_w : src_h);
-    out_w = std::max(16, ((int)(src_w * k + 0.5)) & ~1);
-    out_h = std::max(16, ((int)(src_h * k + 0.5)) & ~1);
   }
 }
 
@@ -400,81 +372,6 @@ static void rec_post_rect(void) {
   char buf[96];
   int n = snprintf(buf, sizeof buf, "{\"do\":\"rec-rect\",\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d}", R.x, R.y, R.w, R.h);
   if (n > 0) mb_post("ps", buf, ps_print_len(n, sizeof buf), NULL, 0);
-}
-
-static bool rec_resize_aspect(int hx, int hy, int rx, int ry, int rw, int rh, int dx, int dy, int arw, int arh,
-                              int ml, int mt, int mr, int mb, int min_sz, int &nx, int &ny, int &nw, int &nh) {
-  double rwf = (double)arw, rhf = (double)arh;
-  auto snap_even = [min_sz](double v, int hi) -> int {
-    int raw = (int)llround(v);
-    int ev = (raw + 1) & ~1;
-    if (ev > hi) ev = hi & ~1;
-    if (ev < min_sz) ev = min_sz;
-    return ev;
-  };
-  if (hx != 0 && hy != 0) {
-    int ax = hx < 0 ? (rx + rw) : rx;
-    int ay = hy < 0 ? (ry + rh) : ry;
-    int px = hx < 0 ? (rx + dx) : (rx + rw + dx);
-    int py = hy < 0 ? (ry + dy) : (ry + rh + dy);
-    int sx = hx > 0 ? (px - ax) : (ax - px);
-    int sy = hy > 0 ? (py - ay) : (ay - py);
-    int max_w = (hx > 0 ? (mr - ax) : (ax - ml)) & ~1;
-    int max_h = (hy > 0 ? (mb - ay) : (ay - mt)) & ~1;
-    if (max_w < min_sz || max_h < min_sz) return false;
-    double max_t = std::min((double)max_w / rwf, (double)max_h / rhf);
-    double min_t = std::max((double)min_sz / rwf, (double)min_sz / rhf);
-    if (min_t > max_t) return false;
-    double want_t = std::max(std::max(0.0, (double)sx) / rwf, std::max(0.0, (double)sy) / rhf);
-    double t = std::max(min_t, std::min(max_t, want_t));
-    nw = snap_even(t * rwf, max_w);
-    nh = snap_even((double)nw * rhf / rwf, max_h);
-    if (nh == max_h) nw = snap_even((double)nh * rwf / rhf, max_w);
-    nx = hx < 0 ? (ax - nw) : ax;
-    ny = hy < 0 ? (ay - nh) : ay;
-    return nw >= min_sz && nh >= min_sz && nx >= ml && ny >= mt && nx + nw <= mr && ny + nh <= mb;
-  }
-  if (hx != 0) {
-    int ax = hx < 0 ? (rx + rw) : rx;
-    double cy = (double)ry + (double)rh * 0.5;
-    int px = hx < 0 ? (rx + dx) : (rx + rw + dx);
-    int sx = hx > 0 ? (px - ax) : (ax - px);
-    int max_w_edge = (hx > 0 ? (mr - ax) : (ax - ml)) & ~1;
-    int max_h_all = (mb - mt) & ~1;
-    double max_w = std::min((double)max_w_edge, (double)max_h_all * rwf / rhf);
-    double min_w = std::max((double)min_sz, (double)min_sz * rwf / rhf);
-    if (max_w < min_w) return false;
-    double wf = std::max(min_w, std::min(max_w, (double)sx));
-    nw = snap_even(wf, max_w_edge);
-    nh = snap_even((double)nw * rhf / rwf, max_h_all);
-    if (nh == max_h_all) nw = snap_even((double)nh * rwf / rhf, max_w_edge);
-    nx = hx < 0 ? (ax - nw) : ax;
-    ny = (int)llround(cy - (double)nh * 0.5);
-    if (ny < mt) ny = mt;
-    if (ny + nh > mb) ny = mb - nh;
-    return nw >= min_sz && nh >= min_sz && nx >= ml && ny >= mt && nx + nw <= mr && ny + nh <= mb;
-  }
-  if (hy != 0) {
-    int ay = hy < 0 ? (ry + rh) : ry;
-    double cx = (double)rx + (double)rw * 0.5;
-    int py = hy < 0 ? (ry + dy) : (ry + rh + dy);
-    int sy = hy > 0 ? (py - ay) : (ay - py);
-    int max_h_edge = (hy > 0 ? (mb - ay) : (ay - mt)) & ~1;
-    int max_w_all = (mr - ml) & ~1;
-    double max_h = std::min((double)max_h_edge, (double)max_w_all * rhf / rwf);
-    double min_h = std::max((double)min_sz, (double)min_sz * rhf / rwf);
-    if (max_h < min_h) return false;
-    double hf = std::max(min_h, std::min(max_h, (double)sy));
-    nh = snap_even(hf, max_h_edge);
-    nw = snap_even((double)nh * rwf / rhf, max_w_all);
-    if (nw == max_w_all) nh = snap_even((double)nw * rhf / rwf, max_h_edge);
-    ny = hy < 0 ? (ay - nh) : ay;
-    nx = (int)llround(cx - (double)nw * 0.5);
-    if (nx < ml) nx = ml;
-    if (nx + nw > mr) nx = mr - nw;
-    return nw >= min_sz && nh >= min_sz && nx >= ml && ny >= mt && nx + nw <= mr && ny + nh <= mb;
-  }
-  return false;
 }
 
 static bool rec_is_ui_hwnd(HWND h) {
@@ -619,7 +516,7 @@ static LRESULT CALLBACK rec_frame_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       bool ok = false;
       if (arw > 0 && arh > 0) {
         ok = rec_resize_aspect(R.drag_hx, R.drag_hy, R.drag_rx, R.drag_ry, R.drag_rw, R.drag_rh, dx, dy, arw, arh,
-                               ml, mt, mr, mb, min_sz, nx, ny, nw, nh);
+                               ml, mt, mr, mb, min_sz, &nx, &ny, &nw, &nh);
       } else {
         int x0 = R.drag_rx, y0 = R.drag_ry;
         int x1 = R.drag_rx + R.drag_rw, y1 = R.drag_ry + R.drag_rh;
@@ -900,22 +797,9 @@ static void patch_av1_obus_in_place(HANDLE hf, uint64_t at, uint64_t n, int w, i
   if (!mp4_read_at(hf, at, buf.data(), (DWORD)n)) return;
   bool changed = false;
   for (size_t p = 0; p < buf.size();) {
-    uint8_t hdr = buf[p];
-    int obu_type = (hdr >> 3) & 15;
-    int ext = (hdr >> 2) & 1;
-    int has_size = (hdr >> 1) & 1;
-    size_t q = p + 1 + (size_t)ext;
-    size_t len = 0;
-    if (has_size) {
-      for (int i = 0; q < buf.size() && i < 8; i++) {
-        uint8_t x = buf[q++];
-        len |= (size_t)(x & 0x7Fu) << (7 * i);
-        if (!(x & 0x80u)) break;
-      }
-    } else {
-      len = q < buf.size() ? (buf.size() - q) : 0;
-    }
-    if (q + len > buf.size()) break;
+    int obu_type;
+    size_t q, len;
+    if (!av1_obu(buf.data(), buf.size(), p, obu_type, q, len)) break;
     if (obu_type == 1) changed |= patch_av1_seq_hdr_obu(buf.data() + q, len, w, h);
     p = q + len;
   }
@@ -1030,456 +914,6 @@ static void patch_mp4_av1_size(const std::wstring &path, int w, int h) {
   CloseHandle(hf);
 }
 
-struct GifWriter {
-  FILE *fp = NULL;
-  int w = 0, h = 0;
-  bool header_written = false;
-  uint8_t global_pal[256 * 3];
-  uint8_t global_lut[32768];
-
-  std::vector<uint8_t> prev_rgb;
-  std::vector<uint8_t> prev_idx;
-  bool has_pending = false;
-  int pend_x = 0, pend_y = 0, pend_w = 0, pend_h = 0;
-  int pend_delay_cs = 0;
-  bool pend_local_pal = false;
-  uint8_t pend_pal[256 * 3];
-  std::vector<uint8_t> pend_idx;
-  int frames_written = 0;
-
-  int global_ncols = 0;
-  std::vector<int32_t> ht_key;
-  std::vector<uint16_t> ht_val;
-  std::vector<uint8_t> crop, mask;
-
-  static uint8_t lut_of(uint8_t lut[32768], const uint8_t pal[256 * 3], int ncols, uint32_t k) {
-    uint8_t v = lut[k];
-    if (v != 0xFF) return v;
-    int r = (int)((k >> 10) & 31) * 255 / 31;
-    int g = (int)((k >> 5) & 31) * 255 / 31;
-    int b = (int)(k & 31) * 255 / 31;
-    int best_i = 0, best_d = 1 << 30;
-    for (int i = 0; i < ncols; i++) {
-      int dr = r - (int)pal[i * 3 + 0];
-      int dg = g - (int)pal[i * 3 + 1];
-      int db = b - (int)pal[i * 3 + 2];
-      int d = dr * dr * 2 + dg * dg * 4 + db * db;
-      if (d < best_d) {
-        best_d = d;
-        best_i = i;
-      }
-    }
-    lut[k] = (uint8_t)best_i;
-    return (uint8_t)best_i;
-  }
-
-  static int build_palette(const uint8_t *rgb, int n_pixels, const uint8_t *mask, uint8_t pal[256 * 3],
-                           uint8_t lut[32768]) {
-    static const int MAX_COLORS = 255;
-    std::vector<uint32_t> hist(32768, 0);
-    for (int i = 0; i < n_pixels; i++) {
-      if (mask && !mask[i]) continue;
-      uint32_t r = rgb[i * 3 + 0] >> 3;
-      uint32_t g = rgb[i * 3 + 1] >> 3;
-      uint32_t b = rgb[i * 3 + 2] >> 3;
-      hist[(r << 10) | (g << 5) | b]++;
-    }
-    struct Entry {
-      uint16_t key;
-      uint32_t cnt;
-    };
-    std::vector<Entry> entries;
-    entries.reserve(2048);
-    for (uint32_t k = 0; k < 32768; k++) {
-      if (hist[k]) entries.push_back({(uint16_t)k, hist[k]});
-    }
-    memset(pal, 0, 256 * 3);
-    if (entries.empty()) {
-      memset(lut, 0, 32768);
-      return 1;
-    }
-    struct Box {
-      size_t lo, hi;
-      uint8_t r0, r1, g0, g1, b0, b1;
-      uint64_t pop;
-    };
-    auto fit_box = [&](Box &bx) {
-      bx.r0 = bx.g0 = bx.b0 = 31;
-      bx.r1 = bx.g1 = bx.b1 = 0;
-      bx.pop = 0;
-      for (size_t i = bx.lo; i < bx.hi; i++) {
-        uint16_t k = entries[i].key;
-        uint8_t r = (uint8_t)((k >> 10) & 31);
-        uint8_t g = (uint8_t)((k >> 5) & 31);
-        uint8_t b = (uint8_t)(k & 31);
-        if (r < bx.r0) bx.r0 = r;
-        if (r > bx.r1) bx.r1 = r;
-        if (g < bx.g0) bx.g0 = g;
-        if (g > bx.g1) bx.g1 = g;
-        if (b < bx.b0) bx.b0 = b;
-        if (b > bx.b1) bx.b1 = b;
-        bx.pop += entries[i].cnt;
-      }
-    };
-    std::vector<Box> boxes;
-    boxes.reserve(MAX_COLORS);
-    Box root = {0, entries.size(), 0, 31, 0, 31, 0, 31, 0};
-    fit_box(root);
-    boxes.push_back(root);
-
-    while ((int)boxes.size() < MAX_COLORS) {
-      int best = -1;
-      uint64_t best_score = 0;
-      for (int i = 0; i < (int)boxes.size(); i++) {
-        const Box &bx = boxes[i];
-        if (bx.hi - bx.lo < 2) continue;
-        int dr = bx.r1 - bx.r0, dg = bx.g1 - bx.g0, db = bx.b1 - bx.b0;
-        int span = std::max({dr, dg, db});
-        if (span == 0) continue;
-        uint64_t score = (uint64_t)span * bx.pop;
-        if (score > best_score) {
-          best_score = score;
-          best = i;
-        }
-      }
-      if (best < 0) break;
-      Box bx = boxes[best];
-      int dr = bx.r1 - bx.r0, dg = bx.g1 - bx.g0, db = bx.b1 - bx.b0;
-      int shift = (dg >= dr && dg >= db) ? 5 : (dr >= db ? 10 : 0);
-      std::sort(entries.begin() + (ptrdiff_t)bx.lo, entries.begin() + (ptrdiff_t)bx.hi,
-                [shift](const Entry &a, const Entry &b) {
-                  return ((a.key >> shift) & 31) < ((b.key >> shift) & 31);
-                });
-      uint64_t half = bx.pop / 2, acc = 0;
-      size_t mid = bx.lo + 1;
-      for (size_t i = bx.lo; i + 1 < bx.hi; i++) {
-        acc += entries[i].cnt;
-        mid = i + 1;
-        if (acc >= half) break;
-      }
-      Box b1 = {bx.lo, mid, 0, 0, 0, 0, 0, 0, 0};
-      Box b2 = {mid, bx.hi, 0, 0, 0, 0, 0, 0, 0};
-      fit_box(b1);
-      fit_box(b2);
-      boxes[best] = b1;
-      boxes.push_back(b2);
-    }
-
-    int ncols = (int)boxes.size();
-    for (int i = 0; i < ncols; i++) {
-      uint64_t sr = 0, sg = 0, sb = 0, cnt = 0;
-      for (size_t j = boxes[i].lo; j < boxes[i].hi; j++) {
-        uint16_t k = entries[j].key;
-        uint64_t c = entries[j].cnt;
-        uint32_t r = ((k >> 10) & 31) * 255 / 31;
-        uint32_t g = ((k >> 5) & 31) * 255 / 31;
-        uint32_t b = (k & 31) * 255 / 31;
-        sr += r * c;
-        sg += g * c;
-        sb += b * c;
-        cnt += c;
-      }
-      pal[i * 3 + 0] = (uint8_t)(cnt ? sr / cnt : 0);
-      pal[i * 3 + 1] = (uint8_t)(cnt ? sg / cnt : 0);
-      pal[i * 3 + 2] = (uint8_t)(cnt ? sb / cnt : 0);
-    }
-    memset(lut, 0xFF, 32768);
-    for (int i = 0; i < ncols; i++) {
-      for (size_t j = boxes[i].lo; j < boxes[i].hi; j++) lut[entries[j].key] = (uint8_t)i;
-    }
-    return ncols;
-  }
-
-  bool open(const std::wstring &path, int width, int height) {
-    if (_wfopen_s(&fp, path.c_str(), L"wb") != 0 || !fp) return false;
-    w = width;
-    h = height;
-    prev_rgb.assign((size_t)w * h * 3, 0);
-    prev_idx.assign((size_t)w * h, 255);
-    header_written = false;
-    has_pending = false;
-    frames_written = 0;
-    return true;
-  }
-
-  void write_u16(uint16_t v) {
-    uint8_t b[2] = {(uint8_t)(v & 0xFF), (uint8_t)((v >> 8) & 0xFF)};
-    fwrite(b, 1, 2, fp);
-  }
-
-  void write_header() {
-    fwrite("GIF89a", 1, 6, fp);
-    write_u16((uint16_t)w);
-    write_u16((uint16_t)h);
-    fputc(0xF7, fp);
-    fputc(0, fp);
-    fputc(0, fp);
-    fwrite(global_pal, 1, 256 * 3, fp);
-    static const uint8_t netscape[] = {0x21, 0xFF, 0x0B, 'N', 'E', 'T', 'S', 'C', 'A', 'P', 'E', '2', '.', '0',
-                                       0x03, 0x01, 0x00, 0x00, 0x00};
-    fwrite(netscape, 1, sizeof netscape, fp);
-    header_written = true;
-  }
-
-  void write_lzw(const uint8_t *indices, size_t count) {
-    const int min_code_size = 8;
-    const int clear_code = 256;
-    const int eoi_code = 257;
-    fputc(min_code_size, fp);
-
-    static const int HT_SIZE = 8192;
-    ht_key.assign(HT_SIZE, -1);
-    ht_val.resize(HT_SIZE);
-
-    uint8_t sub[256];
-    int sub_len = 0;
-    uint32_t bit_buf = 0;
-    int bit_cnt = 0;
-
-    auto flush_sub = [&]() {
-      if (sub_len > 0) {
-        fputc(sub_len, fp);
-        fwrite(sub, 1, (size_t)sub_len, fp);
-        sub_len = 0;
-      }
-    };
-    auto emit_code = [&](int code, int bits) {
-      bit_buf |= ((uint32_t)code << bit_cnt);
-      bit_cnt += bits;
-      while (bit_cnt >= 8) {
-        sub[sub_len++] = (uint8_t)(bit_buf & 0xFF);
-        bit_buf >>= 8;
-        bit_cnt -= 8;
-        if (sub_len == 255) flush_sub();
-      }
-    };
-
-    int next_code = eoi_code + 1;
-    int code_bits = min_code_size + 1;
-    emit_code(clear_code, code_bits);
-
-    if (count > 0) {
-      int prefix = indices[0];
-      for (size_t i = 1; i < count; i++) {
-        int ch = indices[i];
-        int32_t key = (prefix << 8) | ch;
-        int slot = ((key * 2654435761u) >> 19) & (HT_SIZE - 1);
-        int found = -1;
-        while (ht_key[slot] != -1) {
-          if (ht_key[slot] == key) {
-            found = ht_val[slot];
-            break;
-          }
-          slot = (slot + 1) & (HT_SIZE - 1);
-        }
-        if (found >= 0) {
-          prefix = found;
-        } else {
-          emit_code(prefix, code_bits);
-          if (next_code < 4096) {
-            ht_key[slot] = key;
-            ht_val[slot] = (uint16_t)next_code++;
-            if (next_code > (1 << code_bits) && code_bits < 12) code_bits++;
-          } else {
-            emit_code(clear_code, code_bits);
-            std::fill(ht_key.begin(), ht_key.end(), -1);
-            next_code = eoi_code + 1;
-            code_bits = min_code_size + 1;
-          }
-          prefix = ch;
-        }
-      }
-      emit_code(prefix, code_bits);
-    }
-
-    emit_code(eoi_code, code_bits);
-    if (bit_cnt > 0) {
-      sub[sub_len++] = (uint8_t)(bit_buf & 0xFF);
-      if (sub_len == 255) flush_sub();
-    }
-    flush_sub();
-    fputc(0, fp);
-  }
-
-  void flush_pending() {
-    if (!has_pending || !fp) return;
-    if (!header_written) write_header();
-    uint16_t delay = (uint16_t)(pend_delay_cs < 2 ? 2 : (pend_delay_cs > 65535 ? 65535 : pend_delay_cs));
-    uint8_t gce[8] = {0x21, 0xF9, 0x04, 0x05, (uint8_t)(delay & 0xFF), (uint8_t)((delay >> 8) & 0xFF), 255, 0x00};
-    fwrite(gce, 1, sizeof gce, fp);
-    fputc(0x2C, fp);
-    write_u16((uint16_t)pend_x);
-    write_u16((uint16_t)pend_y);
-    write_u16((uint16_t)pend_w);
-    write_u16((uint16_t)pend_h);
-    fputc(pend_local_pal ? 0x87 : 0x00, fp);
-    if (pend_local_pal) fwrite(pend_pal, 1, 256 * 3, fp);
-    write_lzw(pend_idx.data(), pend_idx.size());
-    has_pending = false;
-    frames_written++;
-  }
-
-  void extend_pending_delay(int extra_cs) {
-    if (has_pending && extra_cs > 0) {
-      int total = pend_delay_cs + extra_cs;
-      pend_delay_cs = total > 65535 ? 65535 : total;
-    }
-  }
-
-  void add_frame(const uint8_t *rgb, int delay_cs) {
-    if (!fp) return;
-    static const int DIFF_THRESH = 18;
-    const int n = w * h;
-    if (!header_written && !has_pending) {
-      global_ncols = build_palette(rgb, n, NULL, global_pal, global_lut);
-      pend_x = 0;
-      pend_y = 0;
-      pend_w = w;
-      pend_h = h;
-      pend_delay_cs = delay_cs;
-      pend_local_pal = false;
-      pend_idx.resize((size_t)n);
-      memcpy(prev_rgb.data(), rgb, (size_t)n * 3);
-      for (int i = 0; i < n; i++) {
-        uint32_t k = (((uint32_t)rgb[i * 3 + 0] >> 3) << 10) | (((uint32_t)rgb[i * 3 + 1] >> 3) << 5) |
-                     ((uint32_t)rgb[i * 3 + 2] >> 3);
-        uint8_t idx = lut_of(global_lut, global_pal, global_ncols, k);
-        pend_idx[i] = idx;
-        prev_idx[i] = idx;
-      }
-      has_pending = true;
-      return;
-    }
-
-    int x0 = w, y0 = h, x1 = -1, y1 = -1;
-    int changed = 0;
-    uint64_t err_sum = 0;
-    for (int y = 0; y < h; y++) {
-      const uint8_t *cur = rgb + (size_t)y * w * 3;
-      const uint8_t *prv = prev_rgb.data() + (size_t)y * w * 3;
-      const uint8_t *pidx = prev_idx.data() + (size_t)y * w;
-      for (int x = 0; x < w; x++) {
-        int dr = abs((int)cur[x * 3 + 0] - (int)prv[x * 3 + 0]);
-        int dg = abs((int)cur[x * 3 + 1] - (int)prv[x * 3 + 1]);
-        int db = abs((int)cur[x * 3 + 2] - (int)prv[x * 3 + 2]);
-        if (dr + dg + db <= DIFF_THRESH) continue;
-        uint32_t k = (((uint32_t)cur[x * 3 + 0] >> 3) << 10) | (((uint32_t)cur[x * 3 + 1] >> 3) << 5) |
-                     ((uint32_t)cur[x * 3 + 2] >> 3);
-        uint8_t gidx = lut_of(global_lut, global_pal, global_ncols, k);
-        int gerr = abs((int)cur[x * 3 + 0] - (int)global_pal[gidx * 3 + 0]) +
-                   abs((int)cur[x * 3 + 1] - (int)global_pal[gidx * 3 + 1]) +
-                   abs((int)cur[x * 3 + 2] - (int)global_pal[gidx * 3 + 2]);
-        if (pidx[x] == gidx && gerr <= 24) continue;
-        if (x < x0) x0 = x;
-        if (x > x1) x1 = x;
-        if (y < y0) y0 = y;
-        if (y > y1) y1 = y;
-        changed++;
-        err_sum += (uint64_t)gerr;
-      }
-    }
-
-    if (changed == 0 && has_pending && pend_delay_cs + delay_cs <= 500) {
-      pend_delay_cs += delay_cs;
-      return;
-    }
-    flush_pending();
-    if (changed == 0) {
-      pend_x = 0;
-      pend_y = 0;
-      pend_w = 1;
-      pend_h = 1;
-      pend_delay_cs = delay_cs;
-      pend_local_pal = false;
-      pend_idx.assign(1, 255);
-      has_pending = true;
-      return;
-    }
-
-    int dw = x1 - x0 + 1;
-    int dh = y1 - y0 + 1;
-    bool use_local = (changed > 256 && (err_sum / (uint64_t)changed) > 26);
-    uint8_t local_lut[32768];
-    uint8_t *lut = global_lut;
-    const uint8_t *lut_pal = global_pal;
-    int lut_n = global_ncols;
-    if (use_local) {
-      crop.resize((size_t)dw * dh * 3);
-      mask.assign((size_t)dw * dh, 0);
-      for (int y = 0; y < dh; y++) {
-        const uint8_t *cur = rgb + ((size_t)(y0 + y) * w + x0) * 3;
-        const uint8_t *prv = prev_rgb.data() + ((size_t)(y0 + y) * w + x0) * 3;
-        memcpy(crop.data() + (size_t)y * dw * 3, cur, (size_t)dw * 3);
-        for (int x = 0; x < dw; x++) {
-          int d = abs((int)cur[x * 3 + 0] - (int)prv[x * 3 + 0]) + abs((int)cur[x * 3 + 1] - (int)prv[x * 3 + 1]) +
-                  abs((int)cur[x * 3 + 2] - (int)prv[x * 3 + 2]);
-          mask[(size_t)y * dw + x] = d > DIFF_THRESH ? 1 : 0;
-        }
-      }
-      lut_n = build_palette(crop.data(), dw * dh, mask.data(), pend_pal, local_lut);
-      lut = local_lut;
-      lut_pal = pend_pal;
-    }
-
-    pend_x = x0;
-    pend_y = y0;
-    pend_w = dw;
-    pend_h = dh;
-    pend_delay_cs = delay_cs;
-    pend_local_pal = use_local;
-    pend_idx.resize((size_t)dw * dh);
-    for (int y = 0; y < dh; y++) {
-      const uint8_t *cur = rgb + ((size_t)(y0 + y) * w + x0) * 3;
-      uint8_t *prv = prev_rgb.data() + ((size_t)(y0 + y) * w + x0) * 3;
-      uint8_t *pidx = prev_idx.data() + ((size_t)(y0 + y) * w + x0);
-      for (int x = 0; x < dw; x++) {
-        int d = abs((int)cur[x * 3 + 0] - (int)prv[x * 3 + 0]) + abs((int)cur[x * 3 + 1] - (int)prv[x * 3 + 1]) +
-                abs((int)cur[x * 3 + 2] - (int)prv[x * 3 + 2]);
-        if (d <= DIFF_THRESH) {
-          pend_idx[(size_t)y * dw + x] = 255;
-        } else {
-          uint32_t k = (((uint32_t)cur[x * 3 + 0] >> 3) << 10) | (((uint32_t)cur[x * 3 + 1] >> 3) << 5) |
-                       ((uint32_t)cur[x * 3 + 2] >> 3);
-          uint8_t idx = lut_of(lut, lut_pal, lut_n, k);
-          if (!use_local && pidx[x] == idx) {
-            int gerr = abs((int)cur[x * 3 + 0] - (int)global_pal[idx * 3 + 0]) +
-                       abs((int)cur[x * 3 + 1] - (int)global_pal[idx * 3 + 1]) +
-                       abs((int)cur[x * 3 + 2] - (int)global_pal[idx * 3 + 2]);
-            if (gerr <= 24) {
-              pend_idx[(size_t)y * dw + x] = 255;
-              continue;
-            }
-          }
-          pend_idx[(size_t)y * dw + x] = idx;
-          prv[x * 3 + 0] = cur[x * 3 + 0];
-          prv[x * 3 + 1] = cur[x * 3 + 1];
-          prv[x * 3 + 2] = cur[x * 3 + 2];
-          pidx[x] = use_local ? 255 : idx;
-        }
-      }
-    }
-    has_pending = true;
-  }
-
-  uint64_t finish() {
-    if (!fp) return 0;
-    flush_pending();
-    if (header_written) fputc(0x3B, fp);
-    bool ok = !ferror(fp) && fflush(fp) == 0;
-    int64_t sz = ok ? _ftelli64(fp) : 0;
-    if (fclose(fp) != 0) sz = 0;
-    fp = NULL;
-    return sz > 0 ? (uint64_t)sz : 0;
-  }
-
-  void abort() {
-    if (fp) {
-      fclose(fp);
-      fp = NULL;
-    }
-  }
-};
-
 static void rgb_to_nv12(const uint8_t *src, int pitch, bool is_bgra, int w, int h, uint8_t *dst_y, uint8_t *dst_uv) {
   int ro = is_bgra ? 2 : 0;
   int go = 1;
@@ -1526,7 +960,6 @@ struct Mp4Encoder {
   bool is_hevc = false;
   bool is_av1 = false;
   bool has_audio = false;
-  bool audio_passthrough = false;
   std::string codec_name;
   int out_w = 0, out_h = 0, fps = 30;
   UINT32 custom_bps_hevc = 0, custom_bps_h264 = 0, custom_bps_av1 = 0;
@@ -1588,15 +1021,7 @@ struct Mp4Encoder {
     return (UINT32)raw;
   }
 
-  bool add_aac_stream(IMFMediaType *passthrough_mt) {
-    if (passthrough_mt) {
-      if (SUCCEEDED(writer->AddStream(passthrough_mt, &audio_stream)) &&
-          SUCCEEDED(writer->SetInputMediaType(audio_stream, passthrough_mt, NULL))) {
-        has_audio = true;
-        audio_passthrough = true;
-        return true;
-      }
-    }
+  bool add_aac_stream() {
     ComPtr<IMFMediaType> a_out;
     if (FAILED(MFCreateMediaType(&a_out))) return false;
     a_out->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
@@ -1619,12 +1044,11 @@ struct Mp4Encoder {
     a_in->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 48000 * 4);
     if (FAILED(writer->SetInputMediaType(audio_stream, a_in.Get(), NULL))) return false;
     has_audio = true;
-    audio_passthrough = false;
     return true;
   }
 
   bool try_open_tier(ID3D11Device *dev, IMFDXGIDeviceManager *shared_mgr, int codec_mode, bool try_hw,
-                     bool want_audio, IMFMediaType *passthrough_audio) {
+                     bool want_audio) {
     writer.Reset();
     dev_mgr.Reset();
     vdev.Reset();
@@ -1632,7 +1056,6 @@ struct Mp4Encoder {
     vpenum.Reset();
     vp.Reset();
     has_audio = false;
-    audio_passthrough = false;
 
     ComPtr<IMFAttributes> attr;
     if (FAILED(MFCreateAttributes(&attr, 4))) return false;
@@ -1751,7 +1174,7 @@ struct Mp4Encoder {
       }
     }
 
-    if (want_audio) add_aac_stream(passthrough_audio);
+    if (want_audio) add_aac_stream();
 
     if (FAILED(writer->BeginWriting())) {
       writer.Reset();
@@ -1810,7 +1233,7 @@ struct Mp4Encoder {
   }
 
   bool open(ID3D11Device *dev, IMFDXGIDeviceManager *shared_mgr, const std::wstring &path, int w, int h,
-            int target_fps, bool want_audio, IMFMediaType *passthrough_audio = NULL, int want_codec = 0) {
+            int target_fps, bool want_audio, int want_codec = 0) {
     if (!mf_begin()) return false;
     if (!lock_init) {
       InitializeCriticalSection(&write_lock);
@@ -1825,7 +1248,7 @@ struct Mp4Encoder {
     bool allow_hw = !force || !force[0] || strcmp(force, "sw") != 0;
 
     if (want_codec == 3) {
-      if ((dev || shared_mgr) && allow_hw && try_open_tier(dev, shared_mgr, 3, true, want_audio, passthrough_audio))
+      if ((dev || shared_mgr) && allow_hw && try_open_tier(dev, shared_mgr, 3, true, want_audio))
         return true;
       DeleteFileW(out_path.c_str());
       if (lock_init) {
@@ -1838,22 +1261,22 @@ struct Mp4Encoder {
     bool allow_hevc = (want_codec == 0) && (!force || !force[0] || strcmp(force, "hevc") == 0);
 
     if ((dev || shared_mgr) && allow_hw && allow_hevc &&
-        try_open_tier(dev, shared_mgr, 0, true, want_audio, passthrough_audio))
+        try_open_tier(dev, shared_mgr, 0, true, want_audio))
       return true;
     DeleteFileW(out_path.c_str());
     if ((dev || shared_mgr) && allow_hw &&
-        try_open_tier(dev, shared_mgr, 1, true, want_audio, passthrough_audio))
+        try_open_tier(dev, shared_mgr, 1, true, want_audio))
       return true;
     DeleteFileW(out_path.c_str());
     if (fps > 60 && (dev || shared_mgr) && allow_hw) {
       fps = 60;
-      if (allow_hevc && try_open_tier(dev, shared_mgr, 0, true, want_audio, passthrough_audio)) return true;
+      if (allow_hevc && try_open_tier(dev, shared_mgr, 0, true, want_audio)) return true;
       DeleteFileW(out_path.c_str());
-      if (try_open_tier(dev, shared_mgr, 1, true, want_audio, passthrough_audio)) return true;
+      if (try_open_tier(dev, shared_mgr, 1, true, want_audio)) return true;
       DeleteFileW(out_path.c_str());
     }
     if (fps > 60) fps = 60;
-    if (try_open_tier(NULL, NULL, 1, false, want_audio, passthrough_audio)) return true;
+    if (try_open_tier(NULL, NULL, 1, false, want_audio)) return true;
     DeleteFileW(out_path.c_str());
     if (lock_init) {
       DeleteCriticalSection(&write_lock);
@@ -2288,6 +1711,7 @@ struct SysAudioPump {
     stop_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
     thread = CreateThread(NULL, 0, audio_proc, this, 0, NULL);
     active = (thread != NULL);
+    if (!active) stop();
   }
 
   void stop() {
@@ -2561,30 +1985,8 @@ static DWORD WINAPI rec_worker(LPVOID arg) {
       ox = oy = 0;
       if (FAILED(dev->CreateShaderResourceView(hdr_half_copy.Get(), NULL, &srv))) return NULL;
     }
-    D3D11_MAPPED_SUBRESOURCE kp = {};
-    if (FAILED(ctx->Map(to_srgb_k.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &kp))) return NULL;
-    struct {
-      float inv_white;
-      uint32_t ox;
-      uint32_t oy;
-      uint32_t pad;
-    } k = {1.0f / sdr_white, ox, oy, 0};
-    memcpy(kp.pData, &k, sizeof k);
-    ctx->Unmap(to_srgb_k.Get(), 0);
-
-    ID3D11ShaderResourceView *srvs[1] = {srv.Get()};
-    ID3D11UnorderedAccessView *uavs[1] = {hdr_srgb_uav.Get()};
-    ID3D11Buffer *ks[1] = {to_srgb_k.Get()};
-    ctx->CSSetShader(to_srgb.Get(), NULL, 0);
-    ctx->CSSetShaderResources(0, 1, srvs);
-    ctx->CSSetUnorderedAccessViews(0, 1, uavs, NULL);
-    ctx->CSSetConstantBuffers(0, 1, ks);
-    ctx->Dispatch(((UINT)rw + 15) / 16, ((UINT)rh + 15) / 16, 1);
-    ID3D11ShaderResourceView *no_srv[1] = {NULL};
-    ID3D11UnorderedAccessView *no_uav[1] = {NULL};
-    ctx->CSSetShaderResources(0, 1, no_srv);
-    ctx->CSSetUnorderedAccessViews(0, 1, no_uav, NULL);
-    ctx->CSSetShader(NULL, NULL, 0);
+    if (!hdr_convert_gpu(ctx.Get(), to_srgb.Get(), to_srgb_k.Get(), srv.Get(), hdr_srgb_uav.Get(),
+                         sdr_white, ox, oy, rw, rh, 1)) return NULL;
     return hdr_srgb_tex.Get();
   };
 
@@ -3001,7 +2403,7 @@ static DWORD export_work(const ExportJob &job) {
   rec_make_dirs(dst);
 
   int out_w = src_w, out_h = src_h;
-  compute_scaled_dims(src_w, src_h, max_side, out_w, out_h);
+  compute_scaled_dims(src_w, src_h, max_side, &out_w, &out_h);
   bool need_resize = (out_w != src_w || out_h != src_h);
   bool master_is_hevc = (job.master_codec.rfind("HEVC", 0) == 0);
   bool want_hevc = (fmt == 0);
@@ -3146,8 +2548,8 @@ static DWORD export_work(const ExportJob &job) {
       enc.custom_bps_av1  = (UINT32)(r_av1  < kLoAv1[qi]  ? kLoAv1[qi]  : (r_av1  > kHiAv1[qi]  * hi_mul ? kHiAv1[qi]  * hi_mul : r_av1));
       enc.custom_quality  = (fmt == 0) ? kQualHevc[qi] : (fmt == 1 ? kQualH264[qi] : kQualAv1[qi]);
 
-      if (!enc.open(gpu_dec ? dev.Get() : NULL, gpu_dec ? mgr.Get() : NULL, dst, out_w, out_h, src_fps, has_src_audio,
-                    NULL, fmt)) {
+      if (!enc.open(gpu_dec ? dev.Get() : NULL, gpu_dec ? mgr.Get() : NULL, dst, out_w, out_h, src_fps,
+                    has_src_audio, fmt)) {
         reader.Reset();
         InterlockedExchange(&R.exporting, 0);
         rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "无法启动压缩编码");
@@ -3393,8 +2795,10 @@ static DWORD export_work(const ExportJob &job) {
     return 0;
   }
 
-  GifWriter gif;
-  if (!gif.open(dst, gif_w, gif_h)) {
+  PSGifWriter gif;
+  FILE *gif_file = NULL;
+  if (_wfopen_s(&gif_file, dst.c_str(), L"wb") != 0 || !gifOpen(&gif, gif_file, gif_w, gif_h)) {
+    if (gif_file) DeleteFileW(dst.c_str());
     reader.Reset();
     InterlockedExchange(&R.exporting, 0);
     rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "GIF", dst, "无法创建 GIF 文件");
@@ -3524,14 +2928,14 @@ static DWORD export_work(const ExportJob &job) {
       }
       if (prev_ts >= 0 && ts > prev_ts) {
         int real_cs = (int)((ts - prev_ts + 50000LL) / 100000LL);
-        if (real_cs > step_cs) gif.extend_pending_delay(std::min(real_cs - step_cs, 500));
+        if (real_cs > step_cs) gifExtendPendingDelay(&gif, std::min(real_cs - step_cs, 500));
       }
       prev_ts = ts;
-      gif.add_frame(rgb_frame.data(), step_cs);
+      gifAddFrame(&gif, rgb_frame.data(), step_cs);
       if (locked_2d) buf2d->Unlock2D();
       else raw_buf->Unlock();
     }
-    if ((!locked_2d && !locked_1d) || ferror(gif.fp)) {
+    if ((!locked_2d && !locked_1d) || gif.failed || ferror(gif.fp)) {
       gif_failed = true;
       break;
     }
@@ -3547,16 +2951,15 @@ static DWORD export_work(const ExportJob &job) {
 
   bool cancelled = export_called_off(job);
   uint64_t out_bytes = 0;
-  if (cancelled || gif_failed) {
-    gif.abort();
-    if (cancelled) DeleteFileW(dst.c_str());
-  } else {
+  if (!cancelled && !gif_failed) {
     if (prev_ts >= 0 && end_hns > prev_ts) {
       int tail_cs = (int)((end_hns - prev_ts + 50000LL) / 100000LL);
-      if (tail_cs > step_cs) gif.extend_pending_delay(std::min(tail_cs - step_cs, 300));
+      if (tail_cs > step_cs) gifExtendPendingDelay(&gif, std::min(tail_cs - step_cs, 300));
     }
-    out_bytes = gif.finish();
+    out_bytes = gifFinish(&gif);
   }
+  gifFree(&gif);
+  if (cancelled) DeleteFileW(dst.c_str());
   reader.Reset();
   InterlockedExchange(&R.exporting, 0);
 
@@ -3593,23 +2996,6 @@ struct TrimWinState {
 };
 
 static TrimWinState T;
-
-static void trim_write_bmp_hdr(uint8_t *hdr, int w, int h) {
-  memset(hdr, 0, 54);
-  uint32_t fsz = (uint32_t)(54 + (size_t)w * (size_t)h * 4);
-  uint32_t off = 54, hsize = 40;
-  int32_t bw = w, bh = -h;
-  uint16_t planes = 1, bits = 32;
-  hdr[0] = 'B';
-  hdr[1] = 'M';
-  memcpy(hdr + 2, &fsz, 4);
-  memcpy(hdr + 10, &off, 4);
-  memcpy(hdr + 14, &hsize, 4);
-  memcpy(hdr + 18, &bw, 4);
-  memcpy(hdr + 22, &bh, 4);
-  memcpy(hdr + 26, &planes, 2);
-  memcpy(hdr + 28, &bits, 2);
-}
 
 static bool trim_open_reader(const std::wstring &path, ComPtr<IMFSourceReader> &out, int &dec_w, int &dec_h,
                              LONG &def_stride) {
@@ -3852,7 +3238,7 @@ static DWORD WINAPI trim_worker(LPVOID) {
           int ow = std::max(2, (int)(bw * s + 0.5));
           int oh = std::max(2, (int)(bh * s + 0.5));
           std::vector<uint8_t> bmp(54 + (size_t)ow * (size_t)oh * 4);
-          trim_write_bmp_hdr(bmp.data(), ow, oh);
+          rec_bmp_header(bmp.data(), ow, oh);
           trim_blit_scaled(bgra.data(), bw, bh, bmp.data() + 54, ow, 0, ow, oh, false);
           char j[128];
           int n = snprintf(j, sizeof j, "{\"do\":\"rec-frame\",\"id\":%d,\"ms\":%d,\"w\":%d,\"h\":%d}", f_id, ams, ow, oh);
@@ -3866,7 +3252,7 @@ static DWORD WINAPI trim_worker(LPVOID) {
       if (trim_open_reader(s_path, sr, sdw, sdh, sst)) {
         int total_w = s_cnt * s_tw;
         std::vector<uint8_t> bmp(54 + (size_t)total_w * (size_t)s_th * 4, 0);
-        trim_write_bmp_hdr(bmp.data(), total_w, s_th);
+        rec_bmp_header(bmp.data(), total_w, s_th);
         int slast = -1;
         bool any = false;
         for (int i = 0; i < s_cnt; i++) {
@@ -4205,14 +3591,6 @@ static DWORD WINAPI trim_reap(LPVOID th) {
   if (T.has_frame || T.has_strip) trim_ensure_worker();
   ReleaseSRWLockExclusive(&T.lock);
   return 0;
-}
-
-void ps_rec_trim_close(void) {
-  rec_master_rd_close();
-  HANDLE th = trim_stop();
-  if (!th) return;
-  if (WaitForSingleObject(th, 1500) == WAIT_TIMEOUT && QueueUserWorkItem(trim_reap, th, WT_EXECUTELONGFUNCTION)) return;
-  trim_reap(th);
 }
 
 void ps_rec_export_cancel(void) { InterlockedIncrement(&R.exp_gen); }

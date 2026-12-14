@@ -1,7 +1,7 @@
 #define NOMINMAX
 #define _USE_MATH_DEFINES
 #include <windows.h>
-#include <wincodec.h>
+#include "wic_util_win.h"
 #include <roapi.h>
 #include <wrl.h>
 #include <wrl/wrappers/corewrappers.h>
@@ -85,15 +85,11 @@ struct RawImage {
 
 static HRESULT decode_raw(const uint8_t *png, int len, double scale_up, UINT32 most, RawImage &out) {
   ComPtr<IWICImagingFactory> wic;
-  HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
-  if (FAILED(hr)) return hr;
   ComPtr<IWICStream> stream;
-  if (FAILED(hr = wic->CreateStream(&stream))) return hr;
-  if (FAILED(hr = stream->InitializeFromMemory((BYTE *)png, (DWORD)len))) return hr;
   ComPtr<IWICBitmapDecoder> dec;
-  if (FAILED(hr = wic->CreateDecoderFromStream(stream.Get(), NULL, WICDecodeMetadataCacheOnDemand, &dec))) return hr;
   ComPtr<IWICBitmapFrameDecode> frame;
-  if (FAILED(hr = dec->GetFrame(0, &frame))) return hr;
+  HRESULT hr = ps_wic_decode(png, (DWORD)len, &wic, &stream, &dec, &frame);
+  if (FAILED(hr)) return hr;
   UINT w = 0, h = 0;
   frame->GetSize(&w, &h);
   if (w == 0 || h == 0) return E_FAIL;

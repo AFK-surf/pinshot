@@ -1,5 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #import "ps_buf.h"
+#import "rec_math.h"
 
 NSWindow *mb_app_window_of(int wid);
 void mb_app_window_clear(int wid);
@@ -21,7 +22,6 @@ NSScreen *ps_screen_at_pixel(NSPoint p);
 NSRect ps_screen_pixels(NSScreen *screen, NSRect frame);
 NSRect ps_screen_points(NSScreen *screen, NSRect pixels);
 void ps_capture_ask(void);
-void ps_bmp_header(uint8_t h[54], int32_t w, int32_t hh);
 BOOL ps_is_pin_window_number(NSInteger num);
 BOOL ps_is_own_selectable_window_number(NSInteger num);
 BOOL ps_window_hit_solid(int wid, NSPoint screenPt);

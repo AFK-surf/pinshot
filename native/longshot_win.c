@@ -1,13 +1,15 @@
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
+#include "wgc_shm.h"
 #include <windows.h>
-#include <wincodec.h>
+#include "wic_util_win.h"
 #include <dwmapi.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "ps_buf.h"
+#include "test_mode.h"
 #include "longshot_algo.h"
 
 #pragma comment(lib, "windowscodecs.lib")
@@ -29,18 +31,10 @@ int ps_wgc_mon_hdr(HMONITOR mon, float *white);
 int ps_wgc_borderless_ok(void);
 int ps_capture_keep_on(void);
 extern void ps_update_region_frame(HWND hwnd, int rx, int ry, int rw, int rh, COLORREF color, int dashed, int handles);
-void ps_bmp_header(uint8_t h[54], int32_t w, int32_t hh);
+#include "rec_math.h"
 extern void *mb_app_hwnd_of(int wid);
 extern void mb_render_set_clear(int wid, int on);
 
-typedef struct {
-  int32_t ok;
-  int32_t w, h, pitch;
-  double take_ms;
-  double white;
-  int32_t said_half;
-  int32_t need_first;
-} LongWgcShmHeader;
 
 typedef struct {
   uint8_t *base;
@@ -201,7 +195,7 @@ static void long_helper_stop(void) {
 
 static int long_helper_start(void) {
   long_helper_stop();
-  size_t need = sizeof(LongWgcShmHeader) + (size_t)L.core.w * (size_t)L.core.h * 4;
+  size_t need = sizeof(WgcShmHeader) + (size_t)L.core.w * (size_t)L.core.h * 4;
   DWORD pid = GetCurrentProcessId();
   LONG seq = InterlockedIncrement(&long_helper_seq);
   wchar_t shm_n[64], req_n[64], rsp_n[64], stop_n[64];
@@ -279,7 +273,7 @@ static void long_capture_end(void) {
 static int take_now(void) {
   int need_first = L.core.pictures == 0 ? 1 : 0;
   if (L.use_helper && L.h_view && L.h_req && L.h_rsp && L.h_proc) {
-    LongWgcShmHeader *hdr = (LongWgcShmHeader *)L.h_view;
+    WgcShmHeader *hdr = (WgcShmHeader *)L.h_view;
     hdr->ok = 0;
     hdr->need_first = need_first;
     ResetEvent(L.h_rsp);
@@ -294,7 +288,7 @@ static int take_now(void) {
         return 0;
       }
       if (hdr->ok == 1 && hdr->w == L.core.w && hdr->h == L.core.h && hdr->pitch >= L.core.w * 4) {
-        const uint8_t *src = (const uint8_t *)hdr + sizeof(LongWgcShmHeader);
+        const uint8_t *src = (const uint8_t *)hdr + sizeof(WgcShmHeader);
         if (hdr->pitch == L.core.w * 4) {
           memcpy(L.core.now, src, (size_t)L.core.w * (size_t)L.core.h * 4);
         } else {
@@ -428,7 +422,7 @@ static void exclude(HWND h) {
 }
 
 static void frame_show(void) {
-  if (getenv("PINSHOT_TEST") && getenv("PINSHOT_TEST_CLOAKED")) return;
+  if (ps_test_cloaked()) return;
   static int made;
   if (!made) {
     WNDCLASSEXW wc = {sizeof wc};
@@ -606,16 +600,12 @@ static int encode_png_bgra(const uint8_t *px, int w, int h, uint8_t **out_buf, s
   IWICBitmapFrameEncode *fr = NULL;
   int ok = 0;
   WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
-  if (SUCCEEDED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory,
-                                 (void **)&f)) &&
-      SUCCEEDED(CreateStreamOnHGlobal(NULL, TRUE, &st)) &&
-      SUCCEEDED(IWICImagingFactory_CreateEncoder(f, &GUID_ContainerFormatPng, NULL, &enc)) &&
-      SUCCEEDED(IWICBitmapEncoder_Initialize(enc, st, WICBitmapEncoderNoCache)) &&
-      SUCCEEDED(IWICBitmapEncoder_CreateNewFrame(enc, &fr, NULL)) && SUCCEEDED(IWICBitmapFrameEncode_Initialize(fr, NULL)) &&
-      SUCCEEDED(IWICBitmapFrameEncode_SetSize(fr, (UINT)w, (UINT)h)) &&
+  if (SUCCEEDED(ps_wic_factory(&f)) &&
+      SUCCEEDED(ps_wic_encoder(f, &GUID_ContainerFormatPng, &st, &enc, &fr, NULL)) &&
+      SUCCEEDED(ps_wic_frame(fr, NULL, (UINT)w, (UINT)h)) &&
       SUCCEEDED(IWICBitmapFrameEncode_SetPixelFormat(fr, &fmt)) &&
       SUCCEEDED(write_opaque_rows(fr, px, w, h)) &&
-      SUCCEEDED(IWICBitmapFrameEncode_Commit(fr)) && SUCCEEDED(IWICBitmapEncoder_Commit(enc))) {
+      SUCCEEDED(ps_wic_commit(enc, fr))) {
     HGLOBAL g = NULL;
     if (SUCCEEDED(GetHGlobalFromStream(st, &g))) {
       STATSTG ss;

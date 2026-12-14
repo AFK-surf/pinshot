@@ -1,14 +1,50 @@
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
 #include <windows.h>
-#include <wincodec.h>
+#include "wic_util_win.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "ps_buf.h"
+#include "rec_math.h"
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
+
+HRESULT ps_wic_factory(IWICImagingFactory **factory) {
+  return CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory,
+                          (void **)factory);
+}
+
+HRESULT ps_wic_decode(const BYTE *data, DWORD size, IWICImagingFactory **factory, IWICStream **stream,
+                      IWICBitmapDecoder **decoder, IWICBitmapFrameDecode **frame) {
+  HRESULT hr = ps_wic_factory(factory);
+  if (SUCCEEDED(hr)) hr = IWICImagingFactory_CreateStream(*factory, stream);
+  if (SUCCEEDED(hr)) hr = IWICStream_InitializeFromMemory(*stream, (BYTE *)data, size);
+  if (SUCCEEDED(hr))
+    hr = IWICImagingFactory_CreateDecoderFromStream(*factory, (IStream *)*stream, NULL, WICDecodeMetadataCacheOnDemand, decoder);
+  if (SUCCEEDED(hr)) hr = IWICBitmapDecoder_GetFrame(*decoder, 0, frame);
+  return hr;
+}
+
+HRESULT ps_wic_encoder(IWICImagingFactory *factory, const GUID *container, IStream **stream,
+                       IWICBitmapEncoder **encoder, IWICBitmapFrameEncode **frame, IPropertyBag2 **options) {
+  HRESULT hr = CreateStreamOnHGlobal(NULL, TRUE, stream);
+  if (SUCCEEDED(hr)) hr = IWICImagingFactory_CreateEncoder(factory, container, NULL, encoder);
+  if (SUCCEEDED(hr)) hr = IWICBitmapEncoder_Initialize(*encoder, *stream, WICBitmapEncoderNoCache);
+  if (SUCCEEDED(hr)) hr = IWICBitmapEncoder_CreateNewFrame(*encoder, frame, options);
+  return hr;
+}
+
+HRESULT ps_wic_frame(IWICBitmapFrameEncode *frame, IPropertyBag2 *options, UINT w, UINT h) {
+  HRESULT hr = IWICBitmapFrameEncode_Initialize(frame, options);
+  return SUCCEEDED(hr) ? IWICBitmapFrameEncode_SetSize(frame, w, h) : hr;
+}
+
+HRESULT ps_wic_commit(IWICBitmapEncoder *encoder, IWICBitmapFrameEncode *frame) {
+  HRESULT hr = IWICBitmapFrameEncode_Commit(frame);
+  return SUCCEEDED(hr) ? IWICBitmapEncoder_Commit(encoder) : hr;
+}
 
 static uint8_t *pic_none(void) { return ps_buf_empty(); }
 
@@ -41,13 +77,7 @@ static int decoded(const uint8_t *b, size_t n, Decoded *d) {
   memset(d, 0, sizeof *d);
   d->co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   if (!is_png_or_jpeg(b, n) || n > 0x7FFFFFFF) return 0;
-  return SUCCEEDED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory,
-                                    (void **)&d->f)) &&
-         SUCCEEDED(IWICImagingFactory_CreateStream(d->f, &d->in)) &&
-         SUCCEEDED(IWICStream_InitializeFromMemory(d->in, (BYTE *)b, (DWORD)n)) &&
-         SUCCEEDED(IWICImagingFactory_CreateDecoderFromStream(d->f, (IStream *)d->in, NULL,
-                                                              WICDecodeMetadataCacheOnDemand, &d->dec)) &&
-         SUCCEEDED(IWICBitmapDecoder_GetFrame(d->dec, 0, &d->frame));
+  return SUCCEEDED(ps_wic_decode(b, (DWORD)n, &d->f, &d->in, &d->dec, &d->frame));
 }
 
 static uint8_t *encoded(IWICImagingFactory *f, IWICBitmapSource *src, const GUID *container, int q) {
@@ -60,10 +90,7 @@ static uint8_t *encoded(IWICImagingFactory *f, IWICBitmapSource *src, const GUID
   WICPixelFormatGUID fmt;
   IWICBitmapSource_GetPixelFormat(src, &fmt);
   IWICBitmapSource_GetSize(src, &w, &h);
-  int ok = SUCCEEDED(CreateStreamOnHGlobal(NULL, TRUE, &st)) &&
-           SUCCEEDED(IWICImagingFactory_CreateEncoder(f, container, NULL, &enc)) &&
-           SUCCEEDED(IWICBitmapEncoder_Initialize(enc, st, WICBitmapEncoderNoCache)) &&
-           SUCCEEDED(IWICBitmapEncoder_CreateNewFrame(enc, &fr, &opts));
+  int ok = SUCCEEDED(ps_wic_encoder(f, container, &st, &enc, &fr, &opts));
   if (ok && q > 0 && opts) {
     PROPBAG2 p[2];
     VARIANT v[2];
@@ -78,10 +105,9 @@ static uint8_t *encoded(IWICImagingFactory *f, IWICBitmapSource *src, const GUID
     v[1].bVal = (BYTE)WICJpegYCrCbSubsampling444;
     IPropertyBag2_Write(opts, 2, p, v);
   }
-  ok = ok && SUCCEEDED(IWICBitmapFrameEncode_Initialize(fr, opts)) && SUCCEEDED(IWICBitmapFrameEncode_SetSize(fr, w, h)) &&
+  ok = ok && SUCCEEDED(ps_wic_frame(fr, opts, w, h)) &&
        SUCCEEDED(IWICBitmapFrameEncode_SetPixelFormat(fr, &fmt)) &&
-       SUCCEEDED(IWICBitmapFrameEncode_WriteSource(fr, src, NULL)) && SUCCEEDED(IWICBitmapFrameEncode_Commit(fr)) &&
-       SUCCEEDED(IWICBitmapEncoder_Commit(enc));
+       SUCCEEDED(IWICBitmapFrameEncode_WriteSource(fr, src, NULL)) && SUCCEEDED(ps_wic_commit(enc, fr));
   if (ok) {
     HGLOBAL g = NULL;
     STATSTG ss;
@@ -100,21 +126,11 @@ static uint8_t *encoded(IWICImagingFactory *f, IWICBitmapSource *src, const GUID
   return out ? out : pic_none();
 }
 
-static IWICBitmapSource *converted(IWICImagingFactory *f, IWICBitmapSource *src, REFWICPixelFormatGUID fmt) {
-  IWICFormatConverter *c = NULL;
-  if (FAILED(IWICImagingFactory_CreateFormatConverter(f, &c))) return NULL;
-  if (FAILED(IWICFormatConverter_Initialize(c, src, fmt, WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom))) {
-    IWICFormatConverter_Release(c);
-    return NULL;
-  }
-  return (IWICBitmapSource *)c;
-}
-
 uint8_t *ps_picture_jpeg(const uint8_t *pic, int64_t pic_len, int32_t quality) {
   Decoded d = {.co = E_FAIL};
   uint8_t *out = NULL;
   if (pic && pic_len > 0 && decoded(pic, (size_t)pic_len, &d)) {
-    IWICBitmapSource *bgr = converted(d.f, (IWICBitmapSource *)d.frame, &GUID_WICPixelFormat24bppBGR);
+    IWICBitmapSource *bgr = ps_wic_convert(d.f, (IWICBitmapSource *)d.frame, &GUID_WICPixelFormat24bppBGR);
     if (bgr) {
       out = encoded(d.f, bgr, &GUID_ContainerFormatJpeg, quality < 1 ? 1 : (quality > 100 ? 100 : quality));
       IWICBitmapSource_Release(bgr);
@@ -136,7 +152,7 @@ uint8_t *ps_picture_oriented(const uint8_t *pic, int64_t pic_len, int32_t turns,
   static const WICBitmapTransformOptions rots[4] = {WICBitmapTransformRotate0, WICBitmapTransformRotate90,
                                                     WICBitmapTransformRotate180, WICBitmapTransformRotate270};
   WICBitmapTransformOptions how = (WICBitmapTransformOptions)(rots[wic_turns] | (flipped ? WICBitmapTransformFlipHorizontal : 0));
-  bgra = converted(d.f, (IWICBitmapSource *)d.frame, &GUID_WICPixelFormat32bppBGRA);
+  bgra = ps_wic_convert(d.f, (IWICBitmapSource *)d.frame, &GUID_WICPixelFormat32bppBGRA);
   if (!bgra || FAILED(IWICImagingFactory_CreateBitmapFlipRotator(d.f, &rot)) ||
       FAILED(IWICBitmapFlipRotator_Initialize(rot, bgra, how)))
     goto done;
@@ -151,19 +167,7 @@ uint8_t *ps_picture_oriented(const uint8_t *pic, int64_t pic_len, int32_t turns,
   int opaque = 1;
   for (size_t i = 0; i < n && opaque; i++) opaque = bits[i * 4 + 3] == 0xFF;
   if (shown && opaque) {
-    uint32_t size = (uint32_t)(54 + n * 4), off = 54, hs = 40, img = (uint32_t)(n * 4);
-    int32_t bw = (int32_t)w, bh = -(int32_t)h;
-    uint16_t planes = 1, bpp = 32;
-    memset(px, 0, 54);
-    px[0] = 'B', px[1] = 'M';
-    memcpy(px + 2, &size, 4);
-    memcpy(px + 10, &off, 4);
-    memcpy(px + 14, &hs, 4);
-    memcpy(px + 18, &bw, 4);
-    memcpy(px + 22, &bh, 4);
-    memcpy(px + 26, &planes, 2);
-    memcpy(px + 28, &bpp, 2);
-    memcpy(px + 34, &img, 4);
+    ps_bmp_header(px, (int32_t)w, (int32_t)h);
     out = pic_bytes(px, 54 + n * 4);
   } else {
     IWICBitmap *bm = NULL;

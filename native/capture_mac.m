@@ -1,24 +1,6 @@
 #import "mac_platform.h"
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
-void ps_bmp_header(uint8_t h[54], int32_t w, int32_t hh) {
-  memset(h, 0, 54);
-  uint32_t img = (uint32_t)((size_t)w * (size_t)hh * 4);
-  uint32_t size = 54u + img, off = 54u, hsize = 40u;
-  int32_t neg_h = -hh;
-  uint16_t planes = 1, bits = 32;
-  h[0] = 'B';
-  h[1] = 'M';
-  memcpy(h + 2, &size, 4);
-  memcpy(h + 10, &off, 4);
-  memcpy(h + 14, &hsize, 4);
-  memcpy(h + 18, &w, 4);
-  memcpy(h + 22, &neg_h, 4);
-  memcpy(h + 26, &planes, 2);
-  memcpy(h + 28, &bits, 2);
-  memcpy(h + 34, &img, 4);
-}
-
 static uint8_t *ps_raw_bmp(const uint8_t *bits, int32_t w, int32_t hh, int32_t pitch) {
   if (!bits || w <= 0 || hh <= 0)
     return ps_buf_empty();
