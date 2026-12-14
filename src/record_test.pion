@@ -149,6 +149,10 @@ test "record: the export card and the bar lay every label whole in English and C
             if opts && ph < 4 {
               continue
             }
+            if ph == 5 {
+              rec_phase.set(4)
+              t.frame(ms=16.0)
+            }
             rec_phase.set(ph)
             rec_opts_open.set(opts)
             t.frame(ms=16.0)
@@ -650,6 +654,7 @@ fn rec_test_reset_editor() -> Unit {
   rec_confirm_discard.set(false)
   rec_opts_open.set(false)
   rec_capture_failed.set(false)
+  rec_compact_reset()
   rec_exports.clear()
   rec_exports_ver.set(rec_exports_ver.untracked() + 1)
 }
