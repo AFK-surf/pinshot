@@ -21,6 +21,7 @@ on:
       - 'scripts/check-ui-contracts.py'
       - 'scripts/check-release.py'
       - 'packaging/pack-msix.ps1'
+      - '.github/scripts/pack_ci_cas.py'
       - '.github/workflows/macos.yml'
   # (and once merged: a pull request reads only its own caches and master's, so master keeps the toolchain and the
   # pionc cache warm for the next pull request and tag)
@@ -40,6 +41,7 @@ on:
       - 'scripts/check-ui-contracts.py'
       - 'scripts/check-release.py'
       - 'packaging/pack-msix.ps1'
+      - '.github/scripts/pack_ci_cas.py'
       - '.github/workflows/macos.yml'
 permissions:
   contents: read
@@ -199,31 +201,49 @@ jobs:
           bash pinshot/scripts/build-mac.sh
           python3 pinshot/scripts/check-release.py pinshot/out/build/PinShot.app/Contents/Info.plist
 
-      # (src/*_test.pion: the app's tests, on the objects the build just put into pionc's cache)
+      # (the app's tests, src/*_test.pion on the objects the build just put into pionc's cache, and
+      # longshot_algo.h under ASan/UBSan: independent of each other, so run side by side; both must pass before the
+      # cache is saved)
       - name: Test
         timeout-minutes: 3
         working-directory: pinshot
         run: |
           export PINSHOT_TEST=1 PINSHOT_TEST_ID="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          trap 'rm -rf "$HOME/Library/Application Support/PinShot-test$PINSHOT_TEST_ID"' EXIT
-          "$PIONC" test --only-pkg .
+          LOGS=$(mktemp -d "$RUNNER_TEMP/test-logs.XXXXXX")
+          trap 'rm -rf "$HOME/Library/Application Support/PinShot-test$PINSHOT_TEST_ID" "$LOGS"' EXIT
+          ( clang -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Inative \
+              native/longshot_algo_test.c -o "$RUNNER_TEMP/longshot_algo_test" &&
+            "$RUNNER_TEMP/longshot_algo_test" 200 ) > "$LOGS/longshot.log" 2>&1 &
+          PID_LONGSHOT=$!
+          "$PIONC" test --only-pkg . > "$LOGS/pion.log" 2>&1 &
+          PID_PION=$!
+          RC_PION=0; wait "$PID_PION" || RC_PION=$?
+          RC_LONGSHOT=0; wait "$PID_LONGSHOT" || RC_LONGSHOT=$?
+          echo "::group::pionc test --only-pkg . (exit $RC_PION)"; cat "$LOGS/pion.log"; echo "::endgroup::"
+          echo "::group::longshot_algo.h ASan/UBSan (exit $RC_LONGSHOT)"; cat "$LOGS/longshot.log"; echo "::endgroup::"
+          grep '^test result:' "$LOGS/pion.log" || true
+          if [ "$RC_PION" -ne 0 ]; then echo "::error title=Test::pionc test failed (exit $RC_PION)"; fi
+          if [ "$RC_LONGSHOT" -ne 0 ]; then echo "::error title=Test::longshot_algo.h ASan/UBSan failed (exit $RC_LONGSHOT)"; fi
+          if [ "$RC_PION" -ne 0 ] || [ "$RC_LONGSHOT" -ne 0 ]; then exit 1; fi
 
-      # (after the build and the tests passed, before the timing check; the whole CAS, ssa/ included)
-      - name: Save pionc objects
+      # (after the build and both tests passed: only what this job's pionc runs used, ssa/ and the objects kept, bin/
+      # and testbin/ dropped, and the git checkouts pion.lock pins; .github/scripts/pack_ci_cas.py. Fail-closed: on
+      # any doubt it says ok=false, nothing is saved and master's previous cache stays)
+      - name: Pack pionc CAS before save
+        id: pack-cas
         if: github.ref == 'refs/heads/master' && steps.pion-cas.outputs.cache-hit != 'true'
-        timeout-minutes: 3
+        timeout-minutes: 1
+        run: python3 -I pinshot/.github/scripts/pack_ci_cas.py pinshot/pion.lock
+
+      - name: Save pionc objects
+        if: github.ref == 'refs/heads/master' && steps.pion-cas.outputs.cache-hit != 'true' && steps.pack-cas.outputs.ok == 'true'
+        # (a stalled upload is cut at a minute, well inside the job's three, and does not fail the build it follows)
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/pion-cas
           key: pion-cas-macos-arm64-${{ env.PION_SHA }}-mt15.0-${{ hashFiles('pinshot/pion.lock') }}-${{ hashFiles('pinshot/pion.toml', 'pinshot/src/**', 'pinshot/native/**', 'pinshot/assets/**') }}
-
-      - name: Test longshot_algo.h (ASan/UBSan)
-        timeout-minutes: 3
-        working-directory: pinshot
-        run: |
-          clang -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Inative \
-            native/longshot_algo_test.c -o "$RUNNER_TEMP/longshot_algo_test"
-          "$RUNNER_TEMP/longshot_algo_test" 200
 
       # (AFK AI's Developer ID, the keychain AFK-surf/monoid signs still.fail with: a fork's run, without the secrets,
       # fails here rather than put out an ad hoc build. In steps of their own, so that only Apple's notary wait has the

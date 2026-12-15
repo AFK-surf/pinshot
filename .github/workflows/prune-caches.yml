@@ -1,0 +1,93 @@
+name: Prune caches
+# Every master build saves a pionc CAS snapshot under a key of its own, and GitHub evicts only at the repository's
+# 10 GB quota, least recently used first: so once a master push's macOS or Windows package run has finished (and saved
+# its snapshot), the newest 2 of master's caches per key family are kept and the older ones deleted
+# (.github/scripts/prune_caches.py; tag and pull-request caches are never touched). Whether the build passed does not
+# matter: the old caches go either way. A pull request that changes the scripts runs their unit tests, read-only, and
+# never reaches the job that can delete caches.
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ['macOS package', 'Windows package']
+    types: [completed]
+    branches: [master]
+  pull_request:
+    paths:
+      - '.github/scripts/**'
+      - '.github/workflows/prune-caches.yml'
+permissions:
+  contents: read
+concurrency:
+  group: prune-caches-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - name: Record job start
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      # (workflow_run: master's own copy, never pull-request code)
+      - uses: actions/checkout@v4
+        timeout-minutes: 1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Test the CI scripts
+        timeout-minutes: 1
+        run: python3 -B -W error::ResourceWarning -m unittest discover -s .github/scripts -p 'test_*.py' -v
+
+      - name: Check 60s duration target
+        if: always()
+        timeout-minutes: 1
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job prune-caches test duration: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::prune-caches test took ${ELAPSED}s (target <= 60s, hard timeout 180s)"
+          fi
+
+  prune:
+    needs: test
+    if: >-
+      github.ref == 'refs/heads/master' && (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'master'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write
+    # (the macOS and Windows runs of one push finish close together: their prunes take turns, never cancel each other)
+    concurrency:
+      group: prune-caches-master
+      cancel-in-progress: false
+    steps:
+      - name: Record job start
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        timeout-minutes: 1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Prune master's caches
+        timeout-minutes: 2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -B -I .github/scripts/prune_caches.py
+
+      - name: Check 60s duration target
+        if: always()
+        timeout-minutes: 1
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job prune-caches duration: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::prune-caches took ${ELAPSED}s (target <= 60s, hard timeout 180s)"
+          fi
