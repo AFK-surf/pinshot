@@ -12,6 +12,7 @@ Environment: GITHUB_TOKEN (actions: write), GITHUB_REPOSITORY, GITHUB_API_URL (o
 would go.
 """
 
+import http.client
 import json
 import os
 import sys
@@ -135,8 +136,9 @@ def run(gh, dry_run=False, out=print):
             else:
                 out(f"gone   {c['key']} (already deleted)")
                 gone += 1
-        except (ApiError, urllib.error.URLError, TimeoutError, OSError) as e:
-            # (one failed delete does not stop the others; the run still fails at the end)
+        except (ApiError, OSError, http.client.HTTPException) as e:
+            # (one failed delete does not stop the others; the run still fails at the end. OSError covers URLError and
+            # TimeoutError; HTTPException is a dropped or truncated answer: RemoteDisconnected, IncompleteRead)
             out(f"::error title=prune-caches::delete {c['key']}: {e}")
             failed.append(c)
     out(f"{REF}: {len(caches)} caches, {mib(total)}; deleted {len(delete) - gone - len(failed)} ({mib(freed)}), "
@@ -155,7 +157,7 @@ def main(argv=None):
     gh = GitHub(repo, token, os.environ.get("GITHUB_API_URL") or "https://api.github.com")
     try:
         return run(gh, dry_run=dry_run)
-    except (ApiError, urllib.error.URLError, ValueError) as e:
+    except (ApiError, OSError, http.client.HTTPException, ValueError) as e:
         print(f"::error title=prune-caches::{e}")
         return 1
 

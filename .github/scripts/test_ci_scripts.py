@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests of pack_ci_cas.py and prune_caches.py: `python3 -m unittest discover -s .github/scripts -p 'test_*.py'`."""
 
+import http.client
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -402,6 +404,18 @@ class PruneRun(unittest.TestCase):
         self.assertEqual(sorted(int(u.rsplit("/", 1)[1]) for m, u in api.calls if m == "DELETE"), [1, 2, 3, 4])
         self.assertIn("deleted 1 (1.0 MiB), already gone 0, failed 3", lines[-1])
 
+    def test_http_protocol_error_keeps_going(self):
+        # (a peer that drops the connection or truncates the answer raises http.client.HTTPException, which is not an
+        # OSError: one such delete must not stop the others)
+        caches = [cache(i, f"pion-cas-windows-{i}", f"2026-12-{i:02d}T00:00:00Z") for i in range(1, 6)]
+        api = FakeApi(caches, transport={1: http.client.RemoteDisconnected("remote closed"),
+                                         2: http.client.IncompleteRead(b"partial")})
+        lines = []
+        self.assertEqual(prune_caches.run(self.gh(api), out=lines.append), 1)
+        self.assertEqual(sorted(int(u.rsplit("/", 1)[1]) for m, u in api.calls if m == "DELETE"), [1, 2, 3])
+        self.assertEqual(sum(1 for ln in lines if ln.startswith("::error")), 2)
+        self.assertIn("deleted 1 (1.0 MiB), already gone 0, failed 2", lines[-1])
+
     def test_dry_run_deletes_nothing(self):
         api = FakeApi([cache(i, f"pion-cas-windows-{i}", f"2026-12-{i:02d}T00:00:00Z") for i in range(1, 6)])
         lines = []
@@ -419,6 +433,26 @@ class PruneRun(unittest.TestCase):
                 self.assertEqual(prune_caches.main([]), 2)
             finally:
                 sys.stdout = old
+        finally:
+            os.environ.clear()
+            os.environ.update(env)
+
+    def test_main_listing_errors_exit_one(self):
+        env = dict(os.environ)
+        try:
+            os.environ["GITHUB_TOKEN"] = "t0ken"
+            os.environ["GITHUB_REPOSITORY"] = "AFK-surf/pinshot"
+            for err in (http.client.RemoteDisconnected("remote closed"), http.client.IncompleteRead(b"partial"),
+                        ConnectionResetError("rst"), TimeoutError("slow"), urllib.error.URLError("down")):
+                with self.subTest(err=type(err).__name__), \
+                        mock.patch.object(prune_caches.GitHub, "list_caches", side_effect=err):
+                    old, sys.stdout = sys.stdout, io.StringIO()
+                    try:
+                        self.assertEqual(prune_caches.main([]), 1)
+                        printed = sys.stdout.getvalue()
+                    finally:
+                        sys.stdout = old
+                    self.assertTrue(printed.startswith("::error title=prune-caches::"), printed)
         finally:
             os.environ.clear()
             os.environ.update(env)
