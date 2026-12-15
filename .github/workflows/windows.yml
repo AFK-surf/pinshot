@@ -17,6 +17,7 @@ on:
       - 'scripts/check-ui-contracts.py'
       - 'scripts/check-release.py'
       - 'packaging/pack-msix.ps1'
+      - '.github/scripts/pack_ci_cas.py'
       - '.github/workflows/windows.yml'
   # (and once merged: a pull request reads only its own caches and master's, so master keeps the toolchain and the
   # pionc cache warm for the next pull request and tag)
@@ -33,6 +34,7 @@ on:
       - 'scripts/check-ui-contracts.py'
       - 'scripts/check-release.py'
       - 'packaging/pack-msix.ps1'
+      - '.github/scripts/pack_ci_cas.py'
       - '.github/workflows/windows.yml'
 permissions:
   contents: read
@@ -56,12 +58,33 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 3
     steps:
+      # (also takes Defender's real-time scan off the build: every file pionc, clang and link.exe write or read would
+      # otherwise be scanned. Best effort, each part on its own: a runner image without Defender, or one that refuses,
+      # builds as before; the line printed says what actually holds afterwards)
       - name: Record job start
-        shell: bash
+        timeout-minutes: 1
+        shell: pwsh
         run: |
-          echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          "JOB_START_EPOCH=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           # (pionc's content-addressed cache; the runner context is not available to a job's env)
-          echo "PION_CACHE_DIR=${{ runner.temp }}\pion-cas" >> "$GITHUB_ENV"
+          "PION_CACHE_DIR=${{ runner.temp }}\pion-cas" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $dirs = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", $env:LOCALAPPDATA, $env:APPDATA,
+            'C:\Program Files\Microsoft Visual Studio', 'C:\Program Files (x86)\Windows Kits', 'C:\msys64')
+          $excluded = 0
+          try {
+            Add-MpPreference -ExclusionPath $dirs -ErrorAction Stop
+            $excluded = $dirs.Count
+          } catch { "Defender exclusions not set: $($_.Exception.Message)" }
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+          } catch { "Defender real-time monitoring not turned off: $($_.Exception.Message)" }
+          $rtp = 'unknown'
+          try {
+            $st = Get-MpComputerStatus -ErrorAction Stop
+            $rtp = if ($st.RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' }
+          } catch { "Defender status not read: $($_.Exception.Message)" }
+          "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms"
 
       - name: Checkout PinShot
         uses: actions/checkout@v4
@@ -188,9 +211,21 @@ jobs:
           $exe = Get-Item pinshot\out\Release\pinshot.exe
           "pinshot.exe: $($exe.Length) bytes, sha256 $((Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower())"
 
-      # (after the build and the tests passed, before the timing check; the whole CAS, ssa/ included)
-      - name: Save pionc objects
+      # (after the build and the tests passed: only what this job's pionc runs used, ssa/ and the objects kept, bin/
+      # and testbin/ dropped, and the git checkouts pion.lock pins; .github/scripts/pack_ci_cas.py. Fail-closed: on
+      # any doubt it says ok=false, nothing is saved and master's previous cache stays)
+      - name: Pack pionc CAS before save
+        id: pack-cas
         if: github.ref == 'refs/heads/master' && steps.pion-cas.outputs.cache-hit != 'true'
+        timeout-minutes: 1
+        shell: bash
+        run: python -I pinshot/.github/scripts/pack_ci_cas.py pinshot/pion.lock
+
+      - name: Save pionc objects
+        if: github.ref == 'refs/heads/master' && steps.pion-cas.outputs.cache-hit != 'true' && steps.pack-cas.outputs.ok == 'true'
+        # (a stalled upload is cut at a minute, well inside the job's three, and does not fail the build it follows)
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}\pion-cas
