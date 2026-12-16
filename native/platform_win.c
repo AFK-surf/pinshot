@@ -91,6 +91,7 @@ static double ps_ms(void) {
 }
 
 #define WM_PS_TAKEN (WM_APP + 42)
+#define WM_PS_WINDOWS (WM_APP + 47)
 #define PS_FREE_TIMER 7
 #define PS_WGC_TIMER 8
 #define PS_IDLE_TRIM_TIMER 9
@@ -141,10 +142,19 @@ static int cap_ok;
 static int cap_x, cap_y, cap_w, cap_h, cap_dpi;
 static int cap_wx, cap_wy, cap_ww, cap_wh;
 static double cap_t0, cap_ms, cap_key_lag;
+static double cap_mon_ms, cap_hdr_ms, cap_dispatch_t, cap_sched_ms, cap_lock_ms, cap_ipc_ms;
+static int cap_hdr_mode = -1;
+static float cap_hdr_white = 1.0f;
+static volatile LONG cap_gen;
 static volatile LONG keep_gpu_warm = 1;
-static char *win_list;
-static size_t win_list_len;
-static void windows_listed(void);
+static void windows_list_begin(LONG gen);
+static void windows_wait_ready(DWORD ms);
+static void windows_timing_read(double *out_ms, int *out_ready);
+static void windows_note_delivered(LONG gen, double *out_ms, int *out_late);
+static void win_worker_shutdown(void);
+static int warm_worker_ensure(void);
+static void warm_worker_shutdown(void);
+void ps_log(const uint8_t *line, int64_t line_len);
 
 static UINT idle_trim_ms(void) {
   static int cached = -1;
@@ -558,8 +568,9 @@ static void warm_prewarm_if_hdr(void) {
   EnumDisplayMonitors(NULL, NULL, hdr_scan_cb, (LPARAM)&scan);
   if (!scan.has_hdr || scan.max_bytes == 0) return;
   warm_lock_enter();
-  warm_ensure_locked(scan.max_bytes, scan.hx, scan.hy, scan.hw, scan.hh);
+  int ok = warm_ensure_locked(scan.max_bytes, scan.hx, scan.hy, scan.hw, scan.hh);
   warm_lock_leave();
+  if (ok) warm_worker_ensure();
 }
 
 static DWORD WINAPI warm_maint_work(void *arg) {
@@ -597,11 +608,15 @@ static void warm_maint_async(int do_recycle) {
   else InterlockedExchange(&warm_bg_busy, 0);
 }
 
-static DWORD WINAPI wgc_warm_work(void *arg) {
-  (void)arg;
+static HANDLE warm_worker_thread, warm_worker_go, warm_worker_stop;
+
+static void wgc_warm_run(void) {
+  double t_enter = ps_ms();
+  cap_sched_ms = t_enter - cap_dispatch_t;
   int ok = 0;
   size_t need = (cap_w > 0 && cap_h > 0) ? (size_t)cap_w * (size_t)cap_h * 4 : 0;
   warm_lock_enter();
+  cap_lock_ms = ps_ms() - t_enter;
   if (need > 0 && warm_ensure_locked(need, cap_x, cap_y, cap_w, cap_h)) {
     WgcWarmHeader *hdr = (WgcWarmHeader *)warm.view;
     hdr->cmd = 1;
@@ -610,10 +625,14 @@ static DWORD WINAPI wgc_warm_work(void *arg) {
     hdr->y = cap_y;
     hdr->w = cap_w;
     hdr->h = cap_h;
+    hdr->hdr_mode = cap_hdr_mode;
+    hdr->hdr_white = cap_hdr_white;
     ResetEvent(warm.rsp);
+    double t_ipc0 = ps_ms();
     SetEvent(warm.req);
     HANDLE waits[2] = {warm.rsp, warm.proc};
     DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 1500);
+    cap_ipc_ms = ps_ms() - t_ipc0;
     if (wr == WAIT_OBJECT_0 && hdr->ok == 1 && hdr->pitch >= cap_w * 4) {
       cap.bits = (uint8_t *)hdr + sizeof(WgcWarmHeader);
       cap.uses_warm = 1;
@@ -664,26 +683,59 @@ static DWORD WINAPI wgc_warm_work(void *arg) {
   cap_ms = ps_ms() - cap_t0;
   InterlockedExchange(&cap_busy, 0);
   if (tray_hwnd) PostMessageW(tray_hwnd, WM_PS_TAKEN, (WPARAM)ok, 0);
+}
+
+static DWORD WINAPI warm_worker_proc(void *arg) {
+  (void)arg;
+  HANDLE waits[2] = {warm_worker_stop, warm_worker_go};
+  for (;;) {
+    DWORD r = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+    if (r != WAIT_OBJECT_0 + 1) break;
+    wgc_warm_run();
+  }
   return 0;
 }
 
-static int wgc_warm_begin(void) {
-  InterlockedExchange(&cap_busy, 1);
-  HANDLE t = CreateThread(NULL, 0, wgc_warm_work, NULL, 0, NULL);
-  if (!t) {
-    InterlockedExchange(&cap_busy, 0);
+static int warm_worker_ensure(void) {
+  if (warm_worker_thread && WaitForSingleObject(warm_worker_thread, 0) == WAIT_TIMEOUT) return 1;
+  warm_worker_shutdown();
+  warm_worker_go = CreateEventW(NULL, FALSE, FALSE, NULL);
+  warm_worker_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!warm_worker_go || !warm_worker_stop) {
+    warm_worker_shutdown();
     return 0;
   }
-  CloseHandle(t);
+  warm_worker_thread = CreateThread(NULL, 64 * 1024, warm_worker_proc, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+  if (!warm_worker_thread) {
+    warm_worker_shutdown();
+    return 0;
+  }
   return 1;
 }
 
-static int cap_begin(void) {
-  if (cap_busy) return 0;
-  cap_t0 = ps_ms();
-  if (!monitor_under_pointer()) return 0;
-  cap_drop();
-  windows_listed();
+static void warm_worker_shutdown(void) {
+  if (warm_worker_stop) SetEvent(warm_worker_stop);
+  int exited = 1;
+  if (warm_worker_thread) {
+    exited = WaitForSingleObject(warm_worker_thread, 500) == WAIT_OBJECT_0;
+    CloseHandle(warm_worker_thread);
+    warm_worker_thread = NULL;
+  }
+  if (exited) {
+    if (warm_worker_go) CloseHandle(warm_worker_go), warm_worker_go = NULL;
+    if (warm_worker_stop) CloseHandle(warm_worker_stop), warm_worker_stop = NULL;
+  }
+}
+
+static int wgc_warm_begin(void) {
+  if (!warm_worker_ensure()) return 0;
+  InterlockedExchange(&cap_busy, 1);
+  cap_dispatch_t = ps_ms();
+  SetEvent(warm_worker_go);
+  return 1;
+}
+
+static int cap_begin_pixels(void) {
   cap_ok = 0;
   cap_used_helper = 0;
   cap_used_warm = 0;
@@ -693,7 +745,11 @@ static int cap_begin(void) {
   int test_screen = ps_test_run() && getenv("PINSHOT_TEST_SCREEN");
   if (!wgc_off && !test_screen && tray_hwnd) {
     float hdr_white = 1.0f;
+    double t_hdr0 = ps_ms();
     int is_hdr = ps_wgc_mon_hdr(cap_mon, &hdr_white);
+    cap_hdr_ms = ps_ms() - t_hdr0;
+    cap_hdr_mode = is_hdr;
+    cap_hdr_white = hdr_white;
     if (is_hdr && ps_wgc_borderless_ok()) {
       if (keep_gpu_warm && (warm_alive() || dd_cursor_skip_mon == cap_mon)) {
         if (wgc_warm_begin()) return 1;
@@ -750,6 +806,23 @@ static int cap_begin(void) {
   return gdi_begin();
 }
 
+static int cap_begin(void) {
+  if (cap_busy) return 0;
+  cap_t0 = ps_ms();
+  if (!monitor_under_pointer()) return 0;
+  cap_drop();
+  cap_mon_ms = ps_ms() - cap_t0;
+  cap_hdr_ms = 0.0;
+  cap_sched_ms = 0.0;
+  cap_lock_ms = 0.0;
+  cap_ipc_ms = 0.0;
+  cap_hdr_mode = -1;
+  cap_hdr_white = 1.0f;
+  int started = cap_begin_pixels();
+  if (started) windows_list_begin(InterlockedIncrement(&cap_gen));
+  return started;
+}
+
 static int gdi_begin(void) {
   BITMAPINFO bi;
   memset(&bi, 0, sizeof bi);
@@ -793,14 +866,24 @@ int32_t ps_capture_now(void) {
   }
   while (PeekMessageW(&m, tray_hwnd, WM_PS_TAKEN, WM_PS_TAKEN, PM_REMOVE)) {
   }
+  windows_wait_ready(500);
   return cap_ok;
+}
+
+static int log_phases_always(void) {
+  static int cached = -1;
+  if (cached < 0) {
+    const char *e = getenv("PINSHOT_LOG_PHASES");
+    cached = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+  }
+  return cached;
 }
 
 void ps_wgc_timing(double *out);
 void ps_wgc_state(char *out, int n);
 uint8_t *ps_capture_info(void) {
   if (!cap.bits || cap_busy) return ps_buf_empty();
-  char s[320], lag[48] = {0}, blk[64] = {0};
+  char s[448], lag[48] = {0}, blk[64] = {0}, phases[160] = {0};
   if (cap_key_lag >= 10.0) snprintf(lag, sizeof lag, "; key lag %.0f ms", cap_key_lag);
   if (!ps_wgc_last_used_dd()) {
     int bk = 0;
@@ -808,24 +891,36 @@ uint8_t *ps_capture_info(void) {
     if (ps_wgc_dd_cursor_baked() > 0 && bk < (int)sizeof blk)
       snprintf(blk + bk, sizeof blk - bk, "; dxgi cursor %d", ps_wgc_dd_cursor_baked());
   }
+  double t[5] = {0, 0, 0, 0, 0};
+  if (!cap_used_warm && !cap_used_helper && cap.staging) ps_wgc_timing(t);
+  double inner_ms = (cap_used_warm || cap_used_helper) ? helper_ms : (cap.staging ? t[0] : 0.0);
+  int slow = (cap_used_warm || cap_used_helper || cap.staging) ? (cap_ms - inner_ms >= 30.0) : (cap_ms >= 100.0);
+  if (slow || log_phases_always()) {
+    double wms = 0.0;
+    int wrdy = 0;
+    windows_timing_read(&wms, &wrdy);
+    char ws[24];
+    if (wrdy) snprintf(ws, sizeof ws, "%.1f", wms);
+    else lstrcpynA(ws, "pending", sizeof ws);
+    snprintf(phases, sizeof phases, "; phases mon %.1f hdr %.1f sched %.1f lock %.1f ipc %.1f win %s", cap_mon_ms,
+             cap_hdr_ms, cap_sched_ms, cap_lock_ms, cap_ipc_ms, ws);
+  }
   if (cap_used_warm) {
-    snprintf(s, sizeof s, "%d,%d,%d,%d,%d,%.2f,wgc warm %.1f; hdr white %.2f%s; frame %.1f s old%s%s%s", cap_x, cap_y,
+    snprintf(s, sizeof s, "%d,%d,%d,%d,%d,%.2f,wgc warm %.1f; hdr white %.2f%s; frame %.1f s old%s%s%s%s", cap_x, cap_y,
              cap_w, cap_h, cap_dpi, cap_ms, helper_ms, helper_white, helper_said_half > 0 ? " (copied first)" : "",
-             warm_age_s, warm_fresh > 0 ? " (session made again)" : "", blk, lag);
+             warm_age_s, warm_fresh > 0 ? " (session made again)" : "", blk, lag, phases);
   } else if (cap_used_helper) {
-    snprintf(s, sizeof s, "%d,%d,%d,%d,%d,%.2f,wgc helper %.1f; hdr white %.2f%s%s%s", cap_x, cap_y, cap_w, cap_h, cap_dpi,
-             cap_ms, helper_ms, helper_white, helper_said_half > 0 ? " (copied first)" : "", blk, lag);
+    snprintf(s, sizeof s, "%d,%d,%d,%d,%d,%.2f,wgc helper %.1f; hdr white %.2f%s%s%s%s", cap_x, cap_y, cap_w, cap_h, cap_dpi,
+             cap_ms, helper_ms, helper_white, helper_said_half > 0 ? " (copied first)" : "", blk, lag, phases);
   } else if (cap.staging) {
-    double t[5];
-    ps_wgc_timing(t);
-    snprintf(s, sizeof s, "%d,%d,%d,%d,%d,%.2f,%s copy %.1f; hdr white %.2f%s; frame %.1f s old%s%s%s", cap_x, cap_y, cap_w,
+    snprintf(s, sizeof s, "%d,%d,%d,%d,%d,%.2f,%s copy %.1f; hdr white %.2f%s; frame %.1f s old%s%s%s%s", cap_x, cap_y, cap_w,
              cap_h, cap_dpi, cap_ms, ps_wgc_last_used_dd() ? "dxgi" : "wgc", t[0], t[1],
-             t[2] > 0 ? " (copied first)" : "", t[3], t[4] > 0 ? " (session made again)" : "", blk, lag);
+             t[2] > 0 ? " (copied first)" : "", t[3], t[4] > 0 ? " (session made again)" : "", blk, lag, phases);
   } else {
     char st[128];
     ps_wgc_state(st, sizeof st);
-    snprintf(s, sizeof s, "%d,%d,%d,%d,%d,%.2f,gdi (%s%s%s%s)", cap_x, cap_y, cap_w, cap_h, cap_dpi, cap_ms,
-             cap_helper_fail[0] ? cap_helper_fail : "", cap_helper_fail[0] ? "; " : "", st, lag);
+    snprintf(s, sizeof s, "%d,%d,%d,%d,%d,%.2f,gdi (%s%s%s%s%s)", cap_x, cap_y, cap_w, cap_h, cap_dpi, cap_ms,
+             cap_helper_fail[0] ? cap_helper_fail : "", cap_helper_fail[0] ? "; " : "", st, lag, phases);
   }
   return ps_text(s);
 }
@@ -918,10 +1013,44 @@ typedef struct {
   HWND *hwnds;
   size_t n, hwnds_cap;
   RECT parent;
+  int x, y, w, h;
+  HWND overlay;
 } WinList;
 
+typedef struct {
+  LONG gen;
+  int x, y, w, h;
+  HWND overlay;
+  double t0;
+} WinReq;
+
+static CRITICAL_SECTION win_lock;
+static INIT_ONCE win_lock_once = INIT_ONCE_STATIC_INIT;
+static HANDLE win_worker_thread, win_worker_go, win_worker_stop, win_done_ev;
+static WinReq win_req;
+static LONG win_ready_gen;
+static double win_last_ms;
+static int win_read_pending;
+static int win_x, win_y;
+static char *win_list;
+static size_t win_list_len;
 static HWND *win_hwnds;
 static size_t win_hwnds_n;
+
+static BOOL CALLBACK win_lock_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+  (void)once;
+  (void)param;
+  (void)ctx;
+  InitializeCriticalSection(&win_lock);
+  return TRUE;
+}
+
+static void win_lock_enter(void) {
+  InitOnceExecuteOnce(&win_lock_once, win_lock_init_cb, NULL, NULL);
+  EnterCriticalSection(&win_lock);
+}
+
+static void win_lock_leave(void) { LeaveCriticalSection(&win_lock); }
 
 static void list_put(WinList *l, RECT r, HWND h) {
   if (l->n + 1 > l->hwnds_cap) {
@@ -931,7 +1060,7 @@ static void list_put(WinList *l, RECT r, HWND h) {
   l->hwnds[l->n++] = h;
   char s[200], cls[96] = {0};
   GetClassNameA(h, cls, sizeof cls);
-  int n = snprintf(s, sizeof s, "%ld,%ld,%ld,%ld;%s\n", r.left - cap_x, r.top - cap_y, r.right - r.left, r.bottom - r.top, cls);
+  int n = snprintf(s, sizeof s, "%ld,%ld,%ld,%ld;%s\n", r.left - l->x, r.top - l->y, r.right - r.left, r.bottom - r.top, cls);
   if (l->len + n + 1 > l->cap) {
     l->cap = (l->len + n + 1) * 2;
     l->out = (char *)realloc(l->out, l->cap);
@@ -940,8 +1069,8 @@ static void list_put(WinList *l, RECT r, HWND h) {
   l->len += (size_t)n;
 }
 
-static int rect_on_monitor(RECT r) {
-  RECT m = {cap_x, cap_y, cap_x + cap_w, cap_y + cap_h}, i;
+static int rect_on_monitor(const WinList *l, RECT r) {
+  RECT m = {l->x, l->y, l->x + l->w, l->y + l->h}, i;
   return IntersectRect(&i, &r, &m) && (i.right - i.left) >= 8 && (i.bottom - i.top) >= 8;
 }
 
@@ -972,7 +1101,7 @@ static BOOL CALLBACK child_found(HWND h, LPARAM lp) {
   RECT r;
   if (!GetWindowRect(h, &r)) return TRUE;
   if (!IntersectRect(&r, &r, &l->parent)) return TRUE;
-  if ((r.right - r.left) < 40 || (r.bottom - r.top) < 24 || !rect_on_monitor(r)) return TRUE;
+  if ((r.right - r.left) < 40 || (r.bottom - r.top) < 24 || !rect_on_monitor(l, r)) return TRUE;
   list_put(l, r, h);
   return TRUE;
 }
@@ -988,7 +1117,7 @@ static BOOL CALLBACK window_found(HWND h, LPARAM lp) {
   int is_pin = is_self && GetPropW(h, L"PinShot.Pin") != NULL;
   LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
   if (is_self && !is_pin &&
-      (h == own_window(0) || GetPropW(h, L"PinShot.Own") != NULL || (ex & WS_EX_TOOLWINDOW) != 0)) {
+      (h == l->overlay || GetPropW(h, L"PinShot.Own") != NULL || (ex & WS_EX_TOOLWINDOW) != 0)) {
     return TRUE;
   }
   BOOL cloaked = FALSE;
@@ -1008,7 +1137,7 @@ static BOOL CALLBACK window_found(HWND h, LPARAM lp) {
   } else if (!GetWindowRect(h, &r)) {
     return TRUE;
   }
-  if ((r.right - r.left) < 8 || (r.bottom - r.top) < 8 || !rect_on_monitor(r)) return TRUE;
+  if ((r.right - r.left) < 8 || (r.bottom - r.top) < 8 || !rect_on_monitor(l, r)) return TRUE;
   list_put(l, r, h);
   if (!is_pin) {
     l->parent = r;
@@ -1017,24 +1146,164 @@ static BOOL CALLBACK window_found(HWND h, LPARAM lp) {
   return TRUE;
 }
 
-static void windows_listed(void) {
-  WinList l = {NULL, 0, 0, 0, NULL, 0, 0, {0, 0, 0, 0}};
-  EnumWindows(window_found, (LPARAM)&l);
+static DWORD WINAPI win_worker_proc(void *arg) {
+  (void)arg;
+  HANDLE waits[2] = {win_worker_stop, win_worker_go};
+  for (;;) {
+    DWORD r = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+    if (r != WAIT_OBJECT_0 + 1) break;
+    for (;;) {
+      WinReq req;
+      win_lock_enter();
+      req = win_req;
+      int already = (req.gen == 0 || req.gen == win_ready_gen);
+      win_lock_leave();
+      if (already) break;
+      WinList l = {NULL, 0, 0, 0, NULL, 0, 0, {0, 0, 0, 0}, req.x, req.y, req.w, req.h, req.overlay};
+      EnumWindows(window_found, (LPARAM)&l);
+      double ms = ps_ms() - req.t0;
+      int publish = 0, more = 0;
+      win_lock_enter();
+      if (win_req.gen == req.gen) {
+        free(win_list);
+        win_list = l.out;
+        win_list_len = l.len;
+        free(win_hwnds);
+        win_hwnds = l.hwnds;
+        win_hwnds_n = l.n;
+        win_x = req.x;
+        win_y = req.y;
+        win_ready_gen = req.gen;
+        win_last_ms = ms;
+        if (win_done_ev) SetEvent(win_done_ev);
+        publish = 1;
+      } else {
+        free(l.out);
+        free(l.hwnds);
+        more = (win_req.gen != win_ready_gen);
+      }
+      win_lock_leave();
+      if (publish && tray_hwnd) PostMessageW(tray_hwnd, WM_PS_WINDOWS, (WPARAM)req.gen, 0);
+      if (!more) break;
+      if (WaitForSingleObject(win_worker_stop, 0) == WAIT_OBJECT_0) return 0;
+    }
+  }
+  return 0;
+}
+
+static int win_worker_ensure(void) {
+  if (win_worker_thread && WaitForSingleObject(win_worker_thread, 0) == WAIT_TIMEOUT) return 1;
+  win_worker_shutdown();
+  win_worker_go = CreateEventW(NULL, FALSE, FALSE, NULL);
+  win_worker_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+  win_done_ev = CreateEventW(NULL, TRUE, TRUE, NULL);
+  if (!win_worker_go || !win_worker_stop || !win_done_ev) {
+    win_worker_shutdown();
+    return 0;
+  }
+  win_worker_thread = CreateThread(NULL, 64 * 1024, win_worker_proc, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+  if (!win_worker_thread) {
+    win_worker_shutdown();
+    return 0;
+  }
+  return 1;
+}
+
+static void win_worker_shutdown(void) {
+  if (win_worker_stop) SetEvent(win_worker_stop);
+  int exited = 1;
+  if (win_worker_thread) {
+    exited = WaitForSingleObject(win_worker_thread, 250) == WAIT_OBJECT_0;
+    CloseHandle(win_worker_thread);
+    win_worker_thread = NULL;
+  }
+  if (exited) {
+    if (win_worker_go) CloseHandle(win_worker_go), win_worker_go = NULL;
+    if (win_worker_stop) CloseHandle(win_worker_stop), win_worker_stop = NULL;
+    if (win_done_ev) CloseHandle(win_done_ev), win_done_ev = NULL;
+  }
+}
+
+static void windows_list_begin(LONG gen) {
+  HWND ov = own_window(0);
+  double t0 = ps_ms();
+  if (!win_worker_ensure()) {
+    WinList l = {NULL, 0, 0, 0, NULL, 0, 0, {0, 0, 0, 0}, cap_x, cap_y, cap_w, cap_h, ov};
+    EnumWindows(window_found, (LPARAM)&l);
+    win_lock_enter();
+    win_req.gen = gen;
+    win_req.x = cap_x, win_req.y = cap_y, win_req.w = cap_w, win_req.h = cap_h;
+    win_req.overlay = ov;
+    win_req.t0 = t0;
+    free(win_list);
+    win_list = l.out;
+    win_list_len = l.len;
+    free(win_hwnds);
+    win_hwnds = l.hwnds;
+    win_hwnds_n = l.n;
+    win_x = cap_x;
+    win_y = cap_y;
+    win_ready_gen = gen;
+    win_last_ms = ps_ms() - t0;
+    win_read_pending = 0;
+    win_lock_leave();
+    return;
+  }
+  win_lock_enter();
+  win_req.gen = gen;
+  win_req.x = cap_x, win_req.y = cap_y, win_req.w = cap_w, win_req.h = cap_h;
+  win_req.overlay = ov;
+  win_req.t0 = t0;
   free(win_list);
-  win_list = l.out;
-  win_list_len = l.len;
+  win_list = NULL;
+  win_list_len = 0;
   free(win_hwnds);
-  win_hwnds = l.hwnds;
-  win_hwnds_n = l.n;
+  win_hwnds = NULL;
+  win_hwnds_n = 0;
+  win_ready_gen = 0;
+  win_last_ms = 0.0;
+  win_read_pending = 0;
+  if (win_done_ev) ResetEvent(win_done_ev);
+  win_lock_leave();
+  SetEvent(win_worker_go);
+}
+
+static void windows_wait_ready(DWORD ms) {
+  if (win_done_ev) WaitForSingleObject(win_done_ev, ms);
+}
+
+static void windows_timing_read(double *out_ms, int *out_ready) {
+  win_lock_enter();
+  int ready = (win_req.gen != 0 && win_ready_gen == win_req.gen);
+  *out_ready = ready;
+  *out_ms = ready ? win_last_ms : (win_req.gen ? ps_ms() - win_req.t0 : 0.0);
+  win_lock_leave();
+}
+
+static void windows_note_delivered(LONG gen, double *out_ms, int *out_late) {
+  win_lock_enter();
+  int match = (win_ready_gen == gen && gen != 0);
+  *out_ms = match ? win_last_ms : 0.0;
+  *out_late = match ? win_read_pending : 0;
+  if (match) win_read_pending = 0;
+  win_lock_leave();
 }
 
 int32_t ps_window_shows(int32_t of, int32_t i, int32_t x, int32_t y) {
-  if (i < 0 || (size_t)i >= win_hwnds_n || of < 0 || (size_t)of >= win_hwnds_n) return 0;
-  HWND h = win_hwnds[i];
-  if (!IsWindow(h)) return 0;
+  HWND h = NULL, root_want = NULL;
+  int ox = 0, oy = 0;
+  win_lock_enter();
+  if (i >= 0 && (size_t)i < win_hwnds_n && of >= 0 && (size_t)of < win_hwnds_n) {
+    h = win_hwnds[i];
+    root_want = win_hwnds[of];
+    ox = win_x;
+    oy = win_y;
+  }
+  win_lock_leave();
+  if (!h || !root_want || !IsWindow(h)) return 0;
   HWND cur = GetAncestor(h, GA_ROOT);
-  if (!cur || cur == h || cur != win_hwnds[of]) return 0;
-  POINT screen = {x + cap_x, y + cap_y};
+  if (!cur || cur == h || cur != root_want) return 0;
+  POINT screen = {x + ox, y + oy};
   for (int depth = 0; depth < 32; depth++) {
     POINT pt = screen;
     ScreenToClient(cur, &pt);
@@ -1046,7 +1315,13 @@ int32_t ps_window_shows(int32_t of, int32_t i, int32_t x, int32_t y) {
   return cur == h || IsChild(h, cur) ? 1 : 0;
 }
 
-uint8_t *ps_windows(void) { return ps_bytes(win_list, win_list_len); }
+uint8_t *ps_windows(void) {
+  win_lock_enter();
+  if (win_req.gen != 0 && win_ready_gen != win_req.gen) win_read_pending = 1;
+  uint8_t *out = ps_bytes(win_list, win_list_len);
+  win_lock_leave();
+  return out;
+}
 
 #define PS_CLASS L"PinShot.Tray"
 static const wchar_t *test_id(void) {
@@ -1289,6 +1564,20 @@ static LRESULT CALLBACK tray_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       ps_tell(json);
       return 0;
     }
+    case WM_PS_WINDOWS: {
+      if ((LONG)wp == InterlockedCompareExchange(&cap_gen, 0, 0) && capture_open) {
+        double wms = 0.0;
+        int late = 0;
+        windows_note_delivered((LONG)wp, &wms, &late);
+        if (late && wms >= 30.0) {
+          char line[64];
+          int n = snprintf(line, sizeof line, "windows: ready in %.1f ms", wms);
+          if (n > 0) ps_log((const uint8_t *)line, n);
+        }
+        ps_tell("{\"do\":\"windows\"}");
+      }
+      return 0;
+    }
     case WM_PS_TRAY:
       switch (LOWORD(lp)) {
         case NIN_SELECT:
@@ -1398,7 +1687,10 @@ void ps_set_capture_keep(int32_t keep) {
       KillTimer(tray_hwnd, PS_WARM_TRIM_TIMER);
       PostMessageW(tray_hwnd, WM_PS_TRIM, 0, 0);
     }
-    if (!capture_open && !cap_busy) warm_helper_stop();
+    if (!capture_open && !cap_busy) {
+      warm_helper_stop();
+      warm_worker_shutdown();
+    }
   } else {
     warm_prewarm_if_hdr();
   }
@@ -2493,6 +2785,8 @@ uint8_t *ps_clipboard_image(void) {
 }
 
 void ps_run_handover(void) {
+  warm_worker_shutdown();
+  win_worker_shutdown();
   warm_helper_stop();
   tray_gone();
   tray_on = 0;
@@ -2519,6 +2813,8 @@ void ps_run_handover(void) {
 void ps_rec_quit(void);
 void ps_long_end(void);
 void ps_quit(void) {
+  warm_worker_shutdown();
+  win_worker_shutdown();
   warm_helper_stop();
   tray_gone();
   ps_rec_quit();

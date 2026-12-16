@@ -14,6 +14,8 @@ typedef struct {
   int32_t cmd;  // 1 = capture, 2 = trim
   int32_t ok;
   int32_t x, y, w, h;
+  int32_t hdr_mode;
+  float hdr_white;
   int32_t pitch;
   double take_ms;
   double white;

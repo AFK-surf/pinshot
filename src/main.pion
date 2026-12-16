@@ -154,6 +154,10 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
       } else {
         ps_capture_release()
       }
+    "windows" =>
+      if capturing.untracked() {
+        windows_on.set(parse_windows(ps_windows()))
+      }
     "capture-failed" => toast(tr("截图失败，请重试。"))
     "pin-clipboard" => pin_clipboard()
     "pin-restore" => restore_pin()
