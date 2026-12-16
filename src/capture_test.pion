@@ -148,3 +148,22 @@ test "capture: Ctrl+A picks the whole monitor while nothing is marked" {
   overlay_root.v = None
   t.dispose()
 }
+
+test "capture: late windows message updates only while capturing" {
+  let saved_cap = capturing.untracked()
+  let saved_ws = windows_on.untracked()
+  let sentinel = [Rect::{ x: 12, y: 34, w: 560, h: 420 }]
+  capturing.set(false)
+  windows_on.set(sentinel)
+  told("{\"do\":\"windows\"}", None)
+  if windows_on.untracked() != sentinel {
+    panic("windows message overwrote window list while not capturing")
+  }
+  capturing.set(true)
+  told("{\"do\":\"windows\"}", None)
+  if windows_on.untracked() == sentinel {
+    panic("windows message did not refresh window list while capturing")
+  }
+  capturing.set(saved_cap)
+  windows_on.set(saved_ws)
+}

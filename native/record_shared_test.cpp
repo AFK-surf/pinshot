@@ -7,7 +7,7 @@
 #include "wgc_shm.h"
 
 static_assert(sizeof(WgcShmHeader) == 40 && offsetof(WgcShmHeader, need_first) == 36, "shot ABI");
-static_assert(sizeof(WgcWarmHeader) == 136 && offsetof(WgcWarmHeader, bmp_pad) == 72, "warm ABI");
+static_assert(sizeof(WgcWarmHeader) == 144 && offsetof(WgcWarmHeader, bmp_pad) == 80, "warm ABI");
 
 static void dimensions() {
   int x, y, w, h;

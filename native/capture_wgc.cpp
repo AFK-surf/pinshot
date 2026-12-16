@@ -522,7 +522,7 @@ static void target_monitor_key(LUID adapter_id, UINT32 target_id, const wchar_t 
   out[o] = 0;
 }
 
-#define HDR_ASKED_MS 1000
+#define HDR_ASKED_MS 30000
 static struct {
   HMONITOR mon;
   ULONGLONG at;
@@ -883,6 +883,8 @@ static void device_lost(void) {
 #define FRAME_TRUSTED_S 5.0
 #define FIRST_FRAME_MS 250
 
+static void *take_ex(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh, int any_age, int hdr_hint,
+                     float white_hint, uint8_t **bits, int *pitch);
 static void *take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh, int any_age, uint8_t **bits, int *pitch);
 
 extern "C" void *ps_wgc_take_now(HMONITOR mon, int w, int h, uint8_t **bits, int *pitch) {
@@ -1471,7 +1473,8 @@ extern "C" int ps_wgc_long_take(HMONITOR mon, int w, int h, int rx, int ry, int 
   return wgc_long_take(mon, w, h, rx, ry, rw, rh, need_first, seq, bits, pitch, out_taken);
 }
 
-static void *take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh, int any_age, uint8_t **bits, int *pitch) {
+static void *take_ex(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh, int any_age, int hdr_hint,
+                     float white_hint, uint8_t **bits, int *pitch) {
   take_used_dd = 0;
   if (void *dd_res = dd_take(mon, w, h, rx, ry, rw, rh, bits, pitch)) return dd_res;
   LARGE_INTEGER t0, t1, f;
@@ -1500,7 +1503,15 @@ static void *take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh, in
   }
   if (!m) return NULL;
   float white = 1.0f;
-  int hdr = (to_srgb && to_srgb_k) ? mon_hdr(mon, &white) : PS_COLOR_SDR;
+  int hdr = PS_COLOR_SDR;
+  if (to_srgb && to_srgb_k) {
+    if (hdr_hint >= 0) {
+      hdr = hdr_hint;
+      if (hdr == PS_COLOR_HDR && white_hint > 1.001f) white = white_hint;
+    } else {
+      hdr = mon_hdr(mon, &white);
+    }
+  }
   if ((m->pool && hdr != m->hdr) || m->w != w || m->h != h) {
     mon_stop(m);
     m->mon = mon, m->w = w, m->h = h;
@@ -1641,6 +1652,10 @@ static void *take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh, in
   QueryPerformanceCounter(&t1);
   take_ms = (t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart;
   return staging.Detach();
+}
+
+static void *take(HMONITOR mon, int w, int h, int rx, int ry, int rw, int rh, int any_age, uint8_t **bits, int *pitch) {
+  return take_ex(mon, w, h, rx, ry, rw, rh, any_age, -1, 1.0f, bits, pitch);
 }
 
 extern "C" void ps_wgc_trim(void) {
@@ -1794,7 +1809,7 @@ static int wgc_warm_cli(LPWSTR *argv, int argc) {
             HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
             uint8_t *bits = NULL;
             int pitch = 0;
-            taken = take(mon, mw, mh, 0, 0, mw, mh, 0, &bits, &pitch);
+            taken = take_ex(mon, mw, mh, 0, 0, mw, mh, 0, hdr->hdr_mode, hdr->hdr_white, &bits, &pitch);
             if (taken && bits && pitch >= mw * 4) {
               if (take_fresh) recreates++;
               size_t row = (size_t)mw * 4;
