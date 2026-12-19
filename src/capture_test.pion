@@ -184,3 +184,37 @@ test "capture: platform messages behind a queued event arrive once and in order"
   assert_true(seen == ["first", "prepare", "capture", "next"])
   t.dispose()
 }
+
+test "capture: start on the whole display, latch window picking after six points and keep drag selection" {
+  let t = overlay_tester()
+  let saved = (pointer_px.untracked(), windows_on.untracked(), initial_pointer.untracked())
+  let part = Rect::{ x: 200, y: 200, w: 900, h: 600 }
+  windows_on.set([part])
+  let start = fn() {
+    sel.set(None)
+    hand.set(Free)
+    last_click.v = (0.0, 0.0, 0.0)
+    initial_pointer.set(Some((400.0, 400.0)))
+    capture_pointer(400.0, 400.0)
+    t.run_shown(200.0)
+  }
+  start()
+  capture_pointer(411.0, 400.0)
+  assert_true(clear_part() == Some(mon.v))
+  t.tap(200.0, 200.0)
+  assert_true(sel.untracked() == Some(mon.v))
+  assert_true(second_click(400.0, 400.0))
+  start()
+  capture_pointer(412.0, 400.0)
+  assert_true(clear_part() == Some(part))
+  capture_pointer(400.0, 400.0)
+  t.tap(200.0, 200.0)
+  assert_true(sel.untracked() == Some(part))
+  start()
+  t.drag(200.0, 200.0, 204.0, 203.0)
+  assert_true(sel.untracked() == Some(Rect::{ x: 400, y: 400, w: 8, h: 6 }))
+  initial_pointer.set(saved.2)
+  windows_on.set(saved.1)
+  pointer_px.set(saved.0)
+  overlay_tester_done(t)
+}

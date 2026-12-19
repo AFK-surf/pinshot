@@ -455,7 +455,7 @@ fn overlay_window(root : view::View) -> Unit {
       match stage.pointer_here() {
         Some((x, y)) => {
           let (px, py) = to_px(x, y)
-          pointer_px.set((px, py))
+          capture_pointer(px, py)
           match cap_text.untracked() {
             Some(p) => cap_text_hover(p, px, py)
             None => ()
@@ -821,7 +821,7 @@ let words_put_down : signals::Ref[Bool] = signals::ref_new(false)
 
 fn stage_drag(d : view::Drag) -> Unit {
   let (x, y) = to_px(d.x, d.y)
-  pointer_px.set((x, y))
+  capture_pointer(x, y)
   match cap_text.untracked() {
     Some(p) => {
       cap_text_drag(p, d, x, y)
