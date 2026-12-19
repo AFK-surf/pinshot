@@ -789,13 +789,20 @@ uint8_t *ps_clipboard_image(void) {
   return ps_data(png);
 }
 void ps_shutter(void) {
-  static NSSound *sound;
-  if (!sound)
-    sound = [[NSSound alloc] initWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"shutter"
-                                                                         withExtension:@"wav"]
-                                       byReference:YES];
-  [sound stop];
-  [sound play];
+  static dispatch_queue_t queue;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    queue = dispatch_queue_create("pinshot.shutter", DISPATCH_QUEUE_SERIAL);
+  });
+  dispatch_async(queue, ^{
+    static NSSound *sound;
+    if (!sound) {
+      NSURL *url = [NSBundle.mainBundle URLForResource:@"shutter" withExtension:@"wav"];
+      if (url) sound = [[NSSound alloc] initWithContentsOfURL:url byReference:YES];
+    }
+    [sound stop];
+    [sound play];
+  });
 }
 void ps_set_capture_keep(int32_t keep) { (void)keep; }
 void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b) {
