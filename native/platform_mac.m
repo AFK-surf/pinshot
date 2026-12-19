@@ -800,33 +800,76 @@ static dispatch_queue_t shutterQueue(void) {
   return queue;
 }
 
-static AVAudioPlayer *shutterPlayer(void) {
-  NSURL *url = [NSBundle.mainBundle URLForResource:@"shutter" withExtension:@"wav"];
-  return url ? [[AVAudioPlayer alloc] initWithContentsOfURL:url error:nil] : nil;
-}
+@interface PSShutter : NSObject
+@property(nonatomic, strong) AVAudioEngine *engine;
+@property(nonatomic, strong) AVAudioPlayerNode *node;
+@property(nonatomic, strong) AVAudioPCMBuffer *buffer;
+@end
 
-static AVAudioPlayer *preparedShutter;
+@implementation PSShutter
+- (instancetype)init {
+  if (!(self = [super init])) return nil;
+  NSURL *url = [NSBundle.mainBundle URLForResource:@"shutter" withExtension:@"wav"];
+  if (!url) return nil;
+  AVAudioFile *file = [[AVAudioFile alloc] initForReading:url error:nil];
+  if (!file || file.length <= 0) return nil;
+  _buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat frameCapacity:(AVAudioFrameCount)file.length];
+  if (!_buffer || ![file readIntoBuffer:_buffer error:nil]) return nil;
+  _engine = [AVAudioEngine new];
+  _node = [AVAudioPlayerNode new];
+  [_engine attachNode:_node];
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+  if (@available(macOS 27.0, *)) {
+    if (![_engine connect:_node to:_engine.mainMixerNode format:_buffer.format error:nil]) return nil;
+  } else
+#endif
+  {
+    [_engine connect:_node to:_engine.mainMixerNode format:_buffer.format];
+  }
+  if (![_engine startAndReturnError:nil]) return nil;
+  return self;
+}
+@end
+
+static PSShutter *preparedShutter;
 
 void ps_shutter_prepare(int32_t on) {
   dispatch_async(shutterQueue(), ^{
     if (!on) {
-      [preparedShutter stop];
+      [preparedShutter.engine stop];
       preparedShutter = nil;
     } else if (!preparedShutter) {
-      AVAudioPlayer *player = shutterPlayer();
-      if ([player prepareToPlay]) preparedShutter = player;
+      preparedShutter = [PSShutter new];
     }
   });
 }
 
 void ps_shutter(void) {
   dispatch_async(shutterQueue(), ^{
-    // Closing the selection immediately after copy must not stop the sound just started.
-    static AVAudioPlayer *playing;
-    [playing stop];
-    playing = preparedShutter ?: shutterPlayer();
+    static PSShutter *playing;
+    [playing.engine stop];
+    playing = preparedShutter.engine.running ? preparedShutter : [PSShutter new];
     preparedShutter = nil;
-    if (![playing play]) playing = nil;
+    if (!playing) return;
+    __weak PSShutter *shot = playing;
+    [playing.node scheduleBuffer:playing.buffer completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
+        completionHandler:^(AVAudioPlayerNodeCompletionCallbackType type) {
+      dispatch_async(shutterQueue(), ^{
+        if (playing != shot) return;
+        [playing.engine stop];
+        playing = nil;
+      });
+    }];
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+    if (@available(macOS 27.0, *)) {
+      if (![playing.node playAndReturnError:nil]) {
+        [playing.engine stop];
+        playing = nil;
+      }
+      return;
+    }
+#endif
+    [playing.node play];
   });
 }
 void ps_set_capture_keep(int32_t keep) { (void)keep; }
