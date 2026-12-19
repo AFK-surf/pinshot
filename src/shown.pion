@@ -31,7 +31,8 @@ fn shown_follow(stage : view::View) -> Unit {
           Drawing(_, _) | Moving(_, _, _) | Sizing(_, _, _) => true
           _ => false
         }
-        let at_once = !shown_had.v || held
+        let opening = is_mac() && !overlay_seen.untracked()
+        let at_once = !shown_had.v || held || opening
         for wv in [(shown_x, r.x), (shown_y, r.y), (shown_w, r.w), (shown_h, r.h)] {
           let (way, v) = wv
           if at_once {
@@ -44,7 +45,7 @@ fn shown_follow(stage : view::View) -> Unit {
           Some(f) => (r.x - f.x).to_double()
           None => 0.0
         }
-        if shown_had.v {
+        if shown_had.v && !opening {
           shown_room.go(room, motion_tween(140.0), at=at)
         } else {
           shown_room.put(room)

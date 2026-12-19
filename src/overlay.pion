@@ -276,6 +276,17 @@ fn chrome_frame(parent : view::View, k : Double, r : Rect, picked : Bool, pretty
 fn chrome_layer(stage : view::View) -> Unit {
   let _ = stage.box(fn(c) {
     let _ = c.over(true).presses(false)
+    let fade = is_mac() && !reduce_motion()
+    let backdrop = motion::NodeWay::new(0.0)
+    if fade {
+      c.reacts(fn() { overlay_seen.get() }, fn(visible) {
+        if visible {
+          backdrop.go_from(c, 0.0, 1.0, motion_tween(90.0, ease=ui::Ease::Linear))
+        } else {
+          backdrop.put(0.0)
+        }
+      })
+    }
     c.pick(fn() {
       if !capturing.get() { return None }
       let picked = sel.get().is_some()
@@ -284,10 +295,15 @@ fn chrome_layer(stage : view::View) -> Unit {
     }, fn(b, state) {
       guard state is Some((k, part, frame, picked, pretty, handles)) else { return }
       let _ = b.over(true)
+      let mask = if fade {
+        b.box(fn(m) {
+          let _ = m.over(true).alpha(view::Live::By(fn() { backdrop.shown(c) }))
+        })
+      } else { b }
       match part {
-        None => { let _ = b.ground(0x00000072L) }
+        None => { let _ = mask.ground(0x00000072L) }
         Some(r) => {
-          chrome_mask(b, k, mon.v.w.to_double(), mon.v.h.to_double(), frame.unwrap_or(r))
+          chrome_mask(mask, k, mon.v.w.to_double(), mon.v.h.to_double(), frame.unwrap_or(r))
           chrome_frame(b, k, r, picked, pretty, handles)
         }
       }

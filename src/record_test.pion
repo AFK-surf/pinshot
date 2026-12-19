@@ -862,6 +862,19 @@ test "record: export options open from the summary chip, pick without closing, a
   if output.qual.untracked() != 0 || !rec_ui.opts_open.untracked() {
     panic("picking 原画 gave quality \{output.qual.untracked()} open=\{rec_ui.opts_open.untracked()}")
   }
+  let had_av1 = output.has_av1.untracked()
+  for available in [false, true] {
+    output.has_av1.set(available)
+    t.frame(ms=300.0)
+    assert_eq(t.find("当前设备无法编码 AV1").is_some(), !available)
+    match t.find("AV1") {
+      Some((x, y)) => t.tap(x, y)
+      None => panic("AV1 must remain visible even without an encoder")
+    }
+    t.frame(ms=300.0)
+    assert_eq(output.fmt.untracked(), if available { 3 } else { 1 })
+  }
+  output.has_av1.set(had_av1)
   match t.find("H.265") {
     Some((x, y)) => t.tap(x, y)
     None => panic("the export options do not list the codecs")

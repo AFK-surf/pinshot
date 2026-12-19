@@ -151,6 +151,7 @@ fn make_en_words() -> Map[String, String] {
   m["复制并关闭"] = "Copy & close"
   m["导出参数"] = "Export options"
   m["还原裁剪"] = "Reset trim"
+  m["当前设备无法编码 AV1"] = "AV1 encoding is unavailable on this device"
   m["H.264 兼容性最好；H.265 / AV1 体积更小"] = "H.264 plays everywhere; H.265 / AV1 are smaller"
   m["截图"] = "Screenshot"
   m["贴剪贴板图片"] = "Pin clipboard image"
