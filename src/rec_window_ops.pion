@@ -407,7 +407,9 @@ fn rec_out() -> Unit {
     ps_cloak(wid, 1)
   }
   let est_w = 300.0
-  rec_place_initial(est_w + rec_pad_l + rec_pad_r, bar_height + rec_pad_t + rec_pad_b, false)
+  // macOS pauses the bar's display link while the full-screen overlay covers it.
+  rec_place_initial(est_w + rec_pad_l + rec_pad_r, bar_height + rec_pad_t + rec_pad_b, is_mac())
+  if is_mac() { ps_hide(0) }
   rec_av1_told(ps_rec_has_av1())
   log("rec: ready \{part.w}x\{part.h} at \{part.x},\{part.y}")
 }
