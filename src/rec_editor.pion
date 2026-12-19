@@ -186,13 +186,12 @@ fn rec_seg_item(
   label_fn : () -> String,
   active : () -> Bool,
   press : () -> Unit,
-  enabled~ : () -> Bool = fn() { true },
 ) -> Unit {
   let _ = row.box(fn(b) {
     views[key] = b
-    let hov = smooth_hover(b, live=enabled)
+    let hov = smooth_hover(b)
     let act = motion::eased_on(b, active, motion_tween(130.0))
-    tactile_press(b, live=enabled, sink_px=0.9)
+    tactile_press(b, sink_px=0.9)
     hig_focus(b)
     let _ = b
     .row(view::Live::Is(true))
@@ -202,12 +201,11 @@ fn rec_seg_item(
     .radius(view::Live::Is(6.0))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
-    .presses(view::Live::By(enabled))
-    .focusable(view::Live::By(enabled))
-    .cursor(view::Live::By(fn() { if enabled() { Some(view::Cursor::Hand) } else { None } }))
+    .presses(view::Live::Is(true))
+    .cursor(view::Live::Is(Some(view::Cursor::Hand)))
     .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=label_fn())) }))
     .on_press(fn() {
-      if enabled() && rec.phase.untracked() != RecPhase::Exporting {
+      if rec.phase.untracked() != RecPhase::Exporting {
         rec_disarm_discard()
         press()
         rec_sync_combo_state()
@@ -220,7 +218,6 @@ fn rec_seg_item(
       .shrink(view::Live::Is(0.0))
       .words(view::Live::By(label_fn), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false })
       .ink(view::Live::By(fn() {
-        if !enabled() { return 0x727987FFL }
         let rest = mix_rgba(0xA6ADBCFFL, 0xE2E6F0FFL, hov())
         mix_rgba(rest, 0xFFFFFFFFL, act.shown(t))
       }))
@@ -1233,13 +1230,16 @@ fn rec_options(ed : view::View) -> Unit {
       rec_opt_row(mp4, "编码", fn() { output.fmt.get() }, fn(opts, views) {
         rec_seg_item(opts, 1, views, fn() { "H.264" }, fn() { output.fmt.get() == 1 }, fn() { output.fmt.set(1) })
         rec_seg_item(opts, 0, views, fn() { "H.265" }, fn() { output.fmt.get() == 0 }, fn() { output.fmt.set(0) })
-        rec_seg_item(opts, 3, views, fn() { "AV1" }, fn() { output.fmt.get() == 3 }, fn() { output.fmt.set(3) }, enabled=fn() { output.has_av1.get() })
+        opts.show(fn() { output.has_av1.get() }, fn(av1_slot) {
+          let _ = av1_slot.row(view::Live::Is(true)).shrink(view::Live::Is(0.0))
+          rec_seg_item(av1_slot, 3, views, fn() { "AV1" }, fn() { output.fmt.get() == 3 }, fn() { output.fmt.set(3) })
+        }, at_once=true)
       })
       let _ = mp4.box(fn(note) {
         let _ = note
         .shrink(view::Live::Is(0.0))
         .words(view::Live::By(fn() {
-          if output.has_av1.get() { tr("H.264 兼容性最好；H.265 / AV1 体积更小") } else { tr("当前设备无法编码 AV1") }
+          if output.has_av1.get() { tr("H.264 兼容性最好；H.265 / AV1 体积更小") } else { tr("H.264 兼容性最好，H.265 体积更小") }
         }), look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 400, line: 13.0, wrap: false })
         .ink(view::Live::Is(0x7F8796FFL))
       })
