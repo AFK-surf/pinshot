@@ -104,7 +104,8 @@ pub fn main(world : World) -> Int {
   })
   apply_keys()
   start_updates(updated, installed=installed)
-  hostapi::window_hold()
+  // A held Mac window can wait forever for its first frame while the tray app is idle.
+  if is_mac() { hostapi::window_hide() } else { hostapi::window_hold() }
   hostapi::window_setup(100.0, 100.0, 320.0, 200.0, inset=false)
   if again == 1 {
     started_with_settings.v = true

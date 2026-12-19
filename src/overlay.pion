@@ -305,8 +305,6 @@ fn overlay_first_frame() -> Unit {
   let _ = ps_own(0, 1)
   if !capturing.untracked() {
     ps_hide(0)
-    // OrderOut keeps the window offscreen. Finish Invar's startup hold so hidden frames can drain posts.
-    if is_mac() { hostapi::window_show() }
   }
   if started_with_settings.v {
     open_settings()
