@@ -37,10 +37,7 @@ pub fn main(world : World) -> Int {
   let updated = args.length() > 0 && args[0] == "--updated"
   let installed = args.length() > 0 && args[0] == "--installed"
   log("started \{app_version}: icon \{if ps_tray_on() == 1 { "shown" } else { "not shown" }}")
-  ui::on_message_said("ps", fn(json, bytes) {
-    told(json, bytes)
-    true
-  })
+  listen_platform("ps", told)
   ui::set_window_tree(fn(wid, what) {
     let build = if what == "settings" {
       settings_window
@@ -123,6 +120,15 @@ pub fn main(world : World) -> Int {
     http_stop(world)
   })
   0
+}
+
+fn listen_platform(channel : String, receive : (String, Option[Bytes]) -> Unit) -> Unit {
+  // Behind an ordinary message Invar only calls the frame handler, skipping the between-frame handler.
+  ui::on_message(channel, receive)
+  ui::on_message_said(channel, fn(json, bytes) {
+    receive(json, bytes)
+    true
+  })
 }
 
 fn told(json : String, bytes : Option[Bytes]) -> Unit {

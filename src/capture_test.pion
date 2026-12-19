@@ -167,3 +167,20 @@ test "capture: late windows message updates only while capturing" {
   capturing.set(saved_cap)
   windows_on.set(saved_ws)
 }
+
+test "capture: platform messages behind a queued event arrive once and in order" {
+  let t = ui::Tester::tree(fn(_root) { () }, w=100.0, h=100.0, platform=0)
+  t.frame(ms=16.0)
+  let seen : Array[String] = []
+  ui::on_message("test-ordinary", fn(json, _) { seen.push(json) })
+  listen_platform("test-capture", fn(json, _) { seen.push(json) })
+  t.post("test-ordinary", "first")
+  t.post("test-capture", "prepare")
+  t.post("test-capture", "capture")
+  t.frame(ms=16.0)
+  t.post("test-capture", "next")
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  assert_true(seen == ["first", "prepare", "capture", "next"])
+  t.dispose()
+}
