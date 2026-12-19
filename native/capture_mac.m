@@ -178,9 +178,11 @@ static void permissionHelp(void) {
 
 static void capture(BOOL interactive, NSString *mode, void (^done)(BOOL)) {
   if (pending || captureOpen) {
+    if (interactive) NSLog(@"PinShot capture skipped: %@", pending ? @"pending" : @"open");
     done(NO);
     return;
   }
+  double start = ps_now_ms();
   pending = YES;
   if (!CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess()) {
     if (interactive)
@@ -190,7 +192,6 @@ static void capture(BOOL interactive, NSString *mode, void (^done)(BOOL)) {
     return;
   }
   ps_capture_release();
-  double start = ps_now_ms();
   NSScreen *s = ps_mouse_screen();
   capturedScreen = s;
   CGDirectDisplayID displayID = ps_display_id(s);
@@ -238,34 +239,64 @@ static void capture(BOOL interactive, NSString *mode, void (^done)(BOOL)) {
       done(ok);
     });
   };
-  void (^available)(SCShareableContent *, NSError *) = ^(SCShareableContent *content, NSError *error) {
-    for (SCDisplay *display in content.displays) {
-      if (display.displayID != displayID) continue;
-      SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
-      SCStreamConfiguration *cfg = [SCStreamConfiguration new];
-      cfg.width = (size_t)NSWidth(bounds);
-      cfg.height = (size_t)NSHeight(bounds);
-      cfg.scalesToFit = NO;
-      cfg.pixelFormat = kCVPixelFormatType_32BGRA;
-      cfg.colorSpaceName = kCGColorSpaceSRGB;
-      cfg.showsCursor = NO;
+  SCStreamConfiguration *cfg = [SCStreamConfiguration new];
+  cfg.width = (size_t)NSWidth(bounds);
+  cfg.height = (size_t)NSHeight(bounds);
+  cfg.scalesToFit = NO;
+  cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+  cfg.colorSpaceName = kCGColorSpaceSRGB;
+  cfg.showsCursor = NO;
 #if defined(__MAC_14_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_14_0
-      if (@available(macOS 14.0, *)) {
-        cfg.captureResolution = SCCaptureResolutionBest;
-      }
+  if (@available(macOS 14.0, *)) {
+    cfg.captureResolution = SCCaptureResolutionBest;
+  }
 #endif
 #if defined(__MAC_15_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_15_0
-      if (@available(macOS 15.0, *)) {
-        cfg.captureDynamicRange = SCCaptureDynamicRangeSDR;
-      }
+  if (@available(macOS 15.0, *)) {
+    cfg.captureDynamicRange = SCCaptureDynamicRangeSDR;
+  }
 #endif
-      [SCScreenshotManager captureImageWithFilter:filter configuration:cfg
-          completionHandler:^(CGImageRef image, NSError *err) { finish(image, snapWindows, err); }];
-      return;
-    }
-    finish(NULL, nil, error);
+  static SCContentFilter *cached;
+  static CGDirectDisplayID cachedID;
+  static NSRect cachedBounds;
+  static CGFloat cachedScale;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+          cached = nil;
+        }];
+  });
+  void (^refresh)(void) = ^{
+    cached = nil;
+    [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
+        completionHandler:^(SCShareableContent *content, NSError *error) {
+          dispatch_async(dispatch_get_main_queue(), ^{
+            for (SCDisplay *display in content.displays) {
+              if (display.displayID != displayID) continue;
+              cached = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+              cachedID = displayID;
+              cachedBounds = bounds;
+              cachedScale = scale;
+              [SCScreenshotManager captureImageWithFilter:cached configuration:cfg
+                  completionHandler:^(CGImageRef image, NSError *err) { finish(image, snapWindows, err); }];
+              return;
+            }
+            finish(NULL, nil, error);
+          });
+        }];
   };
-  [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES completionHandler:available];
+  if (cached && cachedID == displayID && NSEqualRects(cachedBounds, bounds) && cachedScale == scale) {
+    [SCScreenshotManager captureImageWithFilter:cached configuration:cfg
+        completionHandler:^(CGImageRef image, NSError *err) {
+          if (image)
+            finish(image, snapWindows, err);
+          else
+            dispatch_async(dispatch_get_main_queue(), refresh);
+        }];
+  } else {
+    refresh();
+  }
 }
 
 void ps_capture_ask(void) { capture(YES, @"", ^(BOOL ok) { (void)ok; }); }

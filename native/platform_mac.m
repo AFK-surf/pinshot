@@ -268,9 +268,11 @@ static OSStatus hitKey(EventHandlerCallRef next, EventRef event, void *user) {
     return eventNotHandledErr;
   if (key.signature != 'PnSh')
     return eventNotHandledErr;
-  if (key.id == 1)
+  if (key.id == 1) {
+    double delay = (GetCurrentEventTime() - GetEventTime(event)) * 1000.0;
+    if (delay > 30) NSLog(@"PinShot capture hotkey queued %.1f ms", delay);
     ps_capture_ask();
-  else
+  } else
     ps_post(@{
       @"do" : key.id == 2   ? @"pin-clipboard"
               : key.id == 4 ? @"pin-restore"
