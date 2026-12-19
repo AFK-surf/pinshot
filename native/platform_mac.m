@@ -1,5 +1,6 @@
 #include "test_mode.h"
 #import "mac_platform.h"
+#import <AVFoundation/AVFoundation.h>
 #import <Carbon/Carbon.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <sys/file.h>
@@ -790,20 +791,85 @@ uint8_t *ps_clipboard_image(void) {
   }
   return ps_data(png);
 }
-void ps_shutter(void) {
+static dispatch_queue_t shutterQueue(void) {
   static dispatch_queue_t queue;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     queue = dispatch_queue_create("pinshot.shutter", DISPATCH_QUEUE_SERIAL);
   });
-  dispatch_async(queue, ^{
-    static NSSound *sound;
-    if (!sound) {
-      NSURL *url = [NSBundle.mainBundle URLForResource:@"shutter" withExtension:@"wav"];
-      if (url) sound = [[NSSound alloc] initWithContentsOfURL:url byReference:YES];
+  return queue;
+}
+
+@interface PSShutter : NSObject
+@property(nonatomic, strong) AVAudioEngine *engine;
+@property(nonatomic, strong) AVAudioPlayerNode *node;
+@property(nonatomic, strong) AVAudioPCMBuffer *buffer;
+@end
+
+@implementation PSShutter
+- (instancetype)init {
+  if (!(self = [super init])) return nil;
+  NSURL *url = [NSBundle.mainBundle URLForResource:@"shutter" withExtension:@"wav"];
+  if (!url) return nil;
+  AVAudioFile *file = [[AVAudioFile alloc] initForReading:url error:nil];
+  if (!file || file.length <= 0) return nil;
+  _buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat frameCapacity:(AVAudioFrameCount)file.length];
+  if (!_buffer || ![file readIntoBuffer:_buffer error:nil]) return nil;
+  _engine = [AVAudioEngine new];
+  _node = [AVAudioPlayerNode new];
+  [_engine attachNode:_node];
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+  if (@available(macOS 27.0, *)) {
+    if (![_engine connect:_node to:_engine.mainMixerNode format:_buffer.format error:nil]) return nil;
+  } else
+#endif
+  {
+    [_engine connect:_node to:_engine.mainMixerNode format:_buffer.format];
+  }
+  if (![_engine startAndReturnError:nil]) return nil;
+  return self;
+}
+@end
+
+static PSShutter *preparedShutter;
+
+void ps_shutter_prepare(int32_t on) {
+  dispatch_async(shutterQueue(), ^{
+    if (!on) {
+      [preparedShutter.engine stop];
+      preparedShutter = nil;
+    } else if (!preparedShutter) {
+      preparedShutter = [PSShutter new];
     }
-    [sound stop];
-    [sound play];
+  });
+}
+
+void ps_shutter(void) {
+  dispatch_async(shutterQueue(), ^{
+    static PSShutter *playing;
+    [playing.engine stop];
+    playing = preparedShutter.engine.running ? preparedShutter : [PSShutter new];
+    preparedShutter = nil;
+    if (!playing) return;
+    __weak PSShutter *shot = playing;
+    [playing.node scheduleBuffer:playing.buffer completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
+        completionHandler:^(AVAudioPlayerNodeCompletionCallbackType type) {
+      dispatch_async(shutterQueue(), ^{
+        if (playing != shot) return;
+        [playing.engine stop];
+        playing = nil;
+      });
+    }];
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+    if (@available(macOS 27.0, *)) {
+      if (![playing.node playAndReturnError:nil]) {
+        [playing.engine stop];
+        playing = nil;
+      }
+      return;
+    }
+#endif
+    [playing.node play];
   });
 }
 void ps_set_capture_keep(int32_t keep) { (void)keep; }

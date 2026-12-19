@@ -95,6 +95,7 @@ fn chars_to_string(cs : Array[Char], lo : Int, hi : Int) -> String {
 }
 
 extern "C" fn ps_start(again : Int) -> Int = "ps_start"
+extern "C" fn ps_shutter_prepare(on : Int) -> Unit = "ps_shutter_prepare"
 extern "C" fn ps_shutter() -> Unit = "ps_shutter"
 extern "C" fn ps_shadow(wid : Int) -> Unit = "ps_shadow"
 extern "C" fn ps_move_window(wid : Int) -> Unit = "ps_move_window"

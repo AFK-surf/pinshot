@@ -2825,6 +2825,8 @@ void ps_quit(void) {
   ExitProcess(0);
 }
 
+void ps_shutter_prepare(int32_t on) { (void)on; }
+
 void ps_shutter(void) {
   PlaySoundW(L"SHUTTER", GetModuleHandleW(NULL), SND_RESOURCE | SND_ASYNC | SND_NODEFAULT);
 }

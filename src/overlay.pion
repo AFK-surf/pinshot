@@ -415,6 +415,9 @@ fn overlay_window(root : view::View) -> Unit {
         if capturing.untracked() && !overlay_seen.untracked() {
           if ui::env("PINSHOT_TEST_CLOAKED") == "" {
             ps_cloak(0, 0)
+            if settings.untracked().sound && !capture_recording.untracked() && !capture_translating.untracked() && !test_run() {
+              ps_shutter_prepare(1)
+            }
           }
           overlay_seen.set(true)
           said_shown()
