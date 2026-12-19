@@ -478,6 +478,8 @@ void ps_shadow(int wid) {
 }
 void ps_place(int wid, int x, int y, int width, int height, int show, int focus) {
   NSWindow *w = mb_app_window_of(wid);
+  // A capture can precede the first frame. Removing the title bar after setFrame shrinks the overlay.
+  if (!wid && show && (w.styleMask & NSWindowStyleMaskTitled)) ps_own(0, 1);
   NSScreen *s = ps_screen_at_pixel(NSMakePoint(x + width / 2, y + height / 2));
   if (!s) s = wid ? [windowScreens objectForKey:w] : ps_capture_screen();
   [w setFrame:ps_screen_points(s ?: ps_mouse_screen(), NSMakeRect(x, y, width, height)) display:YES];
