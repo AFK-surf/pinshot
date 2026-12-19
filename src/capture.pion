@@ -43,6 +43,20 @@ enum Hand {
 
 let hand : signals::Signal[Hand] = signals::signal_ref(Free)
 
+let initial_pointer : signals::Signal[Option[(Double, Double)]] = signals::signal_ref(None)
+
+fn capture_pointer(x : Double, y : Double) -> Unit {
+  pointer_px.set((x, y))
+  if initial_pointer.untracked() is Some((ox, oy)) {
+    let dx = x - ox
+    let dy = y - oy
+    let radius = 6.0 * mon_scale.untracked()
+    if dx * dx + dy * dy >= radius * radius {
+      initial_pointer.set(None)
+    }
+  }
+}
+
 fn window_under() -> Option[Rect] {
   if sel.get().is_some() {
     return None
@@ -52,6 +66,9 @@ fn window_under() -> Option[Rect] {
 }
 
 fn window_at(x : Double, y : Double) -> Option[Rect] {
+  if initial_pointer.get().is_some() {
+    return Some(Rect::{ x: 0, y: 0, w: mon.v.w, h: mon.v.h })
+  }
   pick_window(windows_on.get(), x, y, mon.v.w, mon.v.h, fn(i, j) { ps_window_shows(i, j, x.to_int(), y.to_int()) == 1 })
 }
 
@@ -136,10 +153,13 @@ fn prepare_capture(
   tool.set(Move)
   beauty_on.set(false)
   words_open.set(None)
+  last_click.v = (0.0, 0.0, 0.0)
+  last_click_undo.v = false
   let p = numbers_of(ps_pointer())
   if p.length() == 2 {
     pointer_px.set((p[0] - x.to_double(), p[1] - y.to_double()))
   }
+  initial_pointer.set(if mode != "record" && mode != "translate" && p.length() == 2 { Some(pointer_px.untracked()) } else { None })
   frozen_key.set("")
   overlay_seen.set(false)
   capturing.set(true)
@@ -209,6 +229,7 @@ fn close_capture() -> Unit {
   signals::start_batch()
   overlay_disarm_discard()
   capturing.set(false)
+  initial_pointer.set(None)
   overlay_seen.set(false)
   sel.set(None)
   hand.set(Free)
