@@ -181,6 +181,7 @@ fn close_capture() -> Unit {
   if warming.v {
     log("warm-up: done")
   }
+  if is_mac() { ps_shutter_prepare(0) }
   ps_capture_open(0)
   warming.v = false
   ps_cloak(0, 1)

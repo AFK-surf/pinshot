@@ -1,5 +1,6 @@
 #include "test_mode.h"
 #import "mac_platform.h"
+#import <AVFoundation/AVFoundation.h>
 #import <Carbon/Carbon.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <sys/file.h>
@@ -790,20 +791,42 @@ uint8_t *ps_clipboard_image(void) {
   }
   return ps_data(png);
 }
-void ps_shutter(void) {
+static dispatch_queue_t shutterQueue(void) {
   static dispatch_queue_t queue;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     queue = dispatch_queue_create("pinshot.shutter", DISPATCH_QUEUE_SERIAL);
   });
-  dispatch_async(queue, ^{
-    static NSSound *sound;
-    if (!sound) {
-      NSURL *url = [NSBundle.mainBundle URLForResource:@"shutter" withExtension:@"wav"];
-      if (url) sound = [[NSSound alloc] initWithContentsOfURL:url byReference:YES];
+  return queue;
+}
+
+static AVAudioPlayer *shutterPlayer(void) {
+  NSURL *url = [NSBundle.mainBundle URLForResource:@"shutter" withExtension:@"wav"];
+  return url ? [[AVAudioPlayer alloc] initWithContentsOfURL:url error:nil] : nil;
+}
+
+static AVAudioPlayer *preparedShutter;
+
+void ps_shutter_prepare(int32_t on) {
+  dispatch_async(shutterQueue(), ^{
+    if (!on) {
+      [preparedShutter stop];
+      preparedShutter = nil;
+    } else if (!preparedShutter) {
+      AVAudioPlayer *player = shutterPlayer();
+      if ([player prepareToPlay]) preparedShutter = player;
     }
-    [sound stop];
-    [sound play];
+  });
+}
+
+void ps_shutter(void) {
+  dispatch_async(shutterQueue(), ^{
+    // Closing the selection immediately after copy must not stop the sound just started.
+    static AVAudioPlayer *playing;
+    [playing stop];
+    playing = preparedShutter ?: shutterPlayer();
+    preparedShutter = nil;
+    if (![playing play]) playing = nil;
   });
 }
 void ps_set_capture_keep(int32_t keep) { (void)keep; }
