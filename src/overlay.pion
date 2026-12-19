@@ -280,10 +280,12 @@ fn chrome_layer(stage : view::View) -> Unit {
     let backdrop = motion::NodeWay::new(0.0)
     if fade {
       c.reacts(fn() { overlay_seen.get() }, fn(visible) {
-        if visible {
+        if !visible {
+          backdrop.put(0.0)
+        } else if capture_recording.untracked() || capture_translating.untracked() {
           backdrop.go_from(c, 0.0, 1.0, motion_tween(90.0, ease=ui::Ease::Linear))
         } else {
-          backdrop.put(0.0)
+          backdrop.put(1.0)
         }
       })
     }
