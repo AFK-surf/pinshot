@@ -55,6 +55,22 @@ test "capture: 4K chrome keeps the hole on pixels and only rasterizes local corn
     }, w=3840.0 / k, h=2160.0 / k, scale=k, transitions_only=false)
     t.motion_unjudged(true)
     check_chrome(t, k, screen, 4, 0)
+    if is_mac() {
+      let pointer = pointer_px.untracked()
+      let seen = overlay_seen.untracked()
+      overlay_seen.set(false)
+      pointer_px.set((300.0, 300.0))
+      windows_on.set([part])
+      t.frame()
+      let mut area = 0.0
+      for b in t.boxes_held() {
+        if b.bg == 0x00000072L { area += b.w * b.h * k * k }
+      }
+      assert_eq(area.round().to_int(), screen.w * screen.h - part.w * part.h)
+      windows_on.set([])
+      pointer_px.set(pointer)
+      overlay_seen.set(seen)
+    }
     sel.set(Some(screen))
     check_chrome(t, k, screen, 4, 4)
     sel.set(Some(part))
