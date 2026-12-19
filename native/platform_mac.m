@@ -489,6 +489,11 @@ void ps_place(int wid, int x, int y, int width, int height, int show, int focus)
       previousApp = NSWorkspace.sharedWorkspace.frontmostApplication;
     else if (wid)
       previousApp = nil;
+    if (!wid && [cloakedWids containsObject:@0]) {
+      // Keep the previous app active until ps_cloak reveals the frozen frame.
+      [w orderFrontRegardless];
+      return;
+    }
     [NSApp activateIgnoringOtherApps:YES];
     [w makeKeyAndOrderFront:nil];
     [w makeFirstResponder:mbViewOf(w)];
