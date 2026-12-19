@@ -866,10 +866,12 @@ test "record: export options open from the summary chip, pick without closing, a
   for available in [false, true] {
     output.has_av1.set(available)
     t.frame(ms=300.0)
-    assert_eq(t.find("当前设备无法编码 AV1").is_some(), !available)
+    assert_eq(t.find("H.264 兼容性最好，H.265 体积更小").is_some(), !available)
+    assert_eq(t.find("H.264 兼容性最好；H.265 / AV1 体积更小").is_some(), available)
+    assert_eq(t.find("AV1").is_some(), available)
     match t.find("AV1") {
       Some((x, y)) => t.tap(x, y)
-      None => panic("AV1 must remain visible even without an encoder")
+      None => ()
     }
     t.frame(ms=300.0)
     assert_eq(output.fmt.untracked(), if available { 3 } else { 1 })
