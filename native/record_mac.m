@@ -2110,7 +2110,7 @@ void ps_rec_exclude(int32_t wid) {
   if (!w)
     return;
   mb_app_window_clear(wid);
-  w.level = NSFloatingWindowLevel + 1;
+  ps_rec_bar_level(w);
   if (!excluded)
     excluded = [NSMutableSet set];
   [excluded addObject:@(w.windowNumber)];

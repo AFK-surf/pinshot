@@ -26,3 +26,4 @@ BOOL ps_is_pin_window_number(NSInteger num);
 BOOL ps_is_own_selectable_window_number(NSInteger num);
 BOOL ps_window_hit_solid(int wid, NSPoint screenPt);
 void ps_hit_inset_sync_now(void);
+void ps_rec_bar_level(NSWindow *bar);

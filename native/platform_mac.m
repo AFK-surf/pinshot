@@ -509,11 +509,26 @@ void ps_center(int wid, int width, int height) {
   [w makeFirstResponder:mbViewOf(w)];
 }
 void ps_move_window(int wid) { mb_host_window_drag(); }
+static __weak NSWindow *handoffBar;
+
+void ps_rec_bar_level(NSWindow *bar) {
+  NSWindow *overlay = mb_app_window_of(0);
+  // A fully occluded bar cannot draw the first frame that releases the overlay.
+  if (overlay.visible && overlay.level > NSFloatingWindowLevel + 1 && !handoffBar) {
+    handoffBar = bar;
+    bar.level = overlay.level + 1;
+  } else {
+    bar.level = NSFloatingWindowLevel + 1;
+  }
+}
+
 void ps_hide(int wid) {
   NSWindow *w = mb_app_window_of(wid);
   BOOL restore = !wid && w.keyWindow;
   [w orderOut:nil];
   if (!wid) {
+    handoffBar.level = NSFloatingWindowLevel + 1;
+    handoffBar = nil;
     if (restore && previousApp)
       [previousApp activateWithOptions:0];
     previousApp = nil;
