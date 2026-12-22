@@ -19,6 +19,16 @@ json = { std = true }
 fetch = { std = true }
 ioerr = { std = true }
 
+[link]
+c_sources = ["native/longshot_algo.c"]
+
+[link.test]
+c_sources = ["native/longshot_pion_test.c"]
+
+[link.test.macos]
+cc_flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+flags = ["-fsanitize=address,undefined"]
+
 [link.windows]
 c_sources = [
   "native/platform_win.c",

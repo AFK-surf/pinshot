@@ -1,0 +1,247 @@
+extern "C" fn compare_pixels(a : Ptr, b : Ptr, size : Int64) -> Int = "memcmp"
+extern "C" fn copy_pixels(dst : Ptr, src : Ptr, size : Int64) -> Ptr = "memcpy"
+extern "C" fn move_pixels(dst : Ptr, src : Ptr, size : Int64) -> Ptr = "memmove"
+extern "C" fn commit_rows(host : Ptr, lo : Int, hi : Int) -> Int = "ps_commit_rows"
+extern "C" fn note_step(host : Ptr, event : Int, out_height : Int, a : Int, b : Int, c : Int, d : Int) -> Unit = "ps_note_step"
+
+let row_limit : Int = 30000
+
+struct Stitch {
+  host : Ptr
+  base : Ptr
+  w : Int
+  h : Int
+  hw : Int
+  strips : Int
+  stride : Int64
+  ref : Frame
+  now : Frame
+  mut first : Int
+  mut out_height : Int
+  mut head : Int
+  mut foot : Int
+  mut grew_top : Bool
+  mut position : Int
+  mut pictures : Int
+  mut lost : Bool
+  mut full : Bool
+  mut last_direction : Int
+  mut pending_top : Int
+  mut ref_profile_ok : Bool
+  mut now_profile_ok : Bool
+}
+
+fn Stitch::room(self : Stitch, first : Int, end : Int) -> Bool {
+  first >= 0 && end <= row_limit * 2 && end - first <= row_limit &&
+  commit_rows(self.host, first, end) != 0
+}
+
+fn Stitch::output(self : Stitch, row : Int) -> Ptr {
+  ptr_offset(self.base, (self.first + row).to_int64() * self.stride)
+}
+
+fn Stitch::source(self : Stitch, row : Int) -> Ptr {
+  ptr_offset(self.now.pixels, row.to_int64() * self.stride)
+}
+
+fn Stitch::append(self : Stitch, from : Int, to : Int) -> Unit {
+  if to <= from { return }
+  let available = row_limit - self.out_height
+  let rows = (to - from).min(available)
+  if rows < to - from { self.full = true }
+  if rows <= 0 || !self.room(self.first, self.first + self.out_height + rows) {
+    self.full = true
+    return
+  }
+  let _ = copy_pixels(self.output(self.out_height), self.source(from), rows.to_int64() * self.stride)
+  self.out_height = self.out_height + rows
+}
+
+fn Stitch::prepend(self : Stitch, at : Int, from : Int, to : Int) -> Int {
+  if to <= from { return 0 }
+  let rows = (to - from).min(row_limit - self.out_height)
+  if rows < to - from { self.full = true }
+  if rows <= 0 || !self.room(self.first - rows, self.first + self.out_height) {
+    self.full = true
+    return 0
+  }
+  let old = self.output(0)
+  self.first = self.first - rows
+  if at > 0 {
+    let _ = move_pixels(self.output(0), old, at.to_int64() * self.stride)
+  }
+  let _ = copy_pixels(self.output(at), self.source(to - rows), rows.to_int64() * self.stride)
+  self.out_height = self.out_height + rows
+  rows
+}
+
+fn Stitch::refresh_edge(self : Stitch, dst : Int, src : Int, band : Int, shift : Int, up : Bool) -> Unit {
+  let rows = ((band - shift) / 2).min(band / 5)
+  if rows <= 0 { return }
+  let back = if up { 0 } else { rows }
+  let _ = copy_pixels(self.output(dst - back), self.source(src - back), rows.to_int64() * self.stride)
+}
+
+fn Stitch::note(self : Stitch, event : Int, a : Int, b : Int, c : Int, d : Int) -> Unit {
+  note_step(self.host, event, self.out_height, a, b, c, d)
+}
+
+fn Stitch::match_frame(self : Stitch) -> (Int, Bool, Alignment) {
+  let (moving, exact_up, exact) = find_exact(self.ref, self.now, self.h, self.strips)
+  let mut up = exact_up
+  let mut alignment = exact
+  let mut loose = false
+  if alignment.distance == 0 && moving != 0 {
+    if !self.now_profile_ok {
+      ps_profile_of(self.w, self.h, self.hw, self.now.pixels, self.now.profile)
+      self.now_profile_ok = true
+    }
+    if !self.ref_profile_ok {
+      ps_profile_of(self.w, self.h, self.hw, self.ref.pixels, self.ref.profile)
+      self.ref_profile_ok = true
+    }
+    let (loose_up, loose_alignment) = find_loose(self.ref, self.now, self.h)
+    up = loose_up
+    alignment = loose_alignment
+    loose = alignment.distance != 0
+  }
+  if alignment.distance == 0 { return (moving, up, alignment) }
+  let top = trim_edge(self.ref, self.now, self.w, self.hw, self.h, alignment.top, false)
+  let bottom = trim_edge(self.ref, self.now, self.w, self.hw, self.h, alignment.bottom, true)
+  if loose { self.note(if up { 1 } else { 2 }, moving, alignment.distance, if up { top } else { bottom }, 0) }
+  (moving, up, Alignment::{ distance: alignment.distance, top, bottom, votes: alignment.votes, score: alignment.score })
+}
+
+fn Stitch::match_edges(self : Stitch, head : Int, foot : Int) -> Unit {
+  if self.pictures == 1 {
+    if self.h - head - foot < 48 {
+      self.head = 0
+      self.foot = 0
+    } else {
+      self.head = head
+      self.foot = foot
+    }
+    self.position = 0
+  } else {
+    if head < self.head && !self.grew_top { self.head = head }
+    let band = self.h - self.head - self.foot
+    let laid = self.out_height - self.head - self.foot
+    if foot < self.foot && self.position + band == laid { self.foot = foot }
+  }
+}
+
+fn Stitch::step(self : Stitch) -> (Int, Bool) {
+  if self.full || (self.pictures > 0 &&
+    compare_pixels(self.now.pixels, self.ref.pixels, self.stride * self.h.to_int64()) == 0) {
+    return (0, false)
+  }
+  ps_hash_rows(self.w, self.h, self.hw, self.strips, self.now.pixels, self.now.hashes, self.now.flat)
+  self.now_profile_ok = false
+  if self.pictures == 0 {
+    self.note(0, 0, 0, 0, 0)
+    self.append(0, self.h)
+    self.head = 0
+    self.foot = 0
+  } else {
+    let (moving, up, alignment) = self.match_frame()
+    let distance = alignment.distance
+    if distance == 0 {
+      let still = self.strips - moving
+      self.lost = still < moving
+      self.note(if self.lost { 3 } else { 4 }, moving, still, 0, 0)
+      return (1, false)
+    }
+    self.match_edges(alignment.top, alignment.bottom)
+    let band = self.h - self.head - self.foot
+    let laid = self.out_height - self.head - self.foot
+    let effective = self.h - alignment.top.max(self.head) - alignment.bottom.max(self.foot)
+    let effective_band = if effective < 24 { band } else { effective }
+    if up {
+      if distance - self.position > effective_band {
+        self.lost = true
+        self.note(5, moving, distance, self.position, effective_band)
+        return (1, false)
+      }
+      self.note(6, moving, distance, self.position, laid)
+      self.position = self.position - distance
+      if self.position < 0 {
+        let needed = -self.position
+        let rows = needed.min(row_limit - self.out_height)
+        if rows < needed { self.full = true }
+        let added = self.prepend(self.head, self.head - self.position - rows, self.head - self.position)
+        if added > 0 {
+          self.refresh_edge(self.head + added, self.head - self.position, band, distance, true)
+          self.grew_top = true
+          self.last_direction = -1
+          self.pending_top = self.pending_top + added
+        }
+        self.position = 0
+      }
+    } else {
+      let past = self.position + distance + band - laid
+      if past > effective_band {
+        self.lost = true
+        self.note(7, moving, distance, past, effective_band)
+        return (1, false)
+      }
+      self.note(8, moving, distance, self.position, laid)
+      self.position = self.position + distance
+      if past > 0 {
+        let from = self.h - self.foot - past
+        let rows = past.min(row_limit - self.out_height)
+        if rows < past { self.full = true }
+        if rows > 0 {
+          let before = self.out_height
+          self.out_height = self.out_height - self.foot
+          self.append(from, from + rows)
+          if self.foot > 0 { self.append(self.h - self.foot, self.h) }
+          if self.out_height > before {
+            self.refresh_edge(before - self.foot, from, band, distance, false)
+            self.last_direction = 1
+          }
+        }
+        self.position = self.out_height - self.head - self.foot - band
+      }
+    }
+  }
+  self.lost = false
+  self.pictures = self.pictures + 1
+  (1, true)
+}
+
+// The native caller retains the canvas and both frame buffers. State is transferred
+// as an array of Int fields so the boundary does not depend on C struct padding.
+extern "C" fn ps_stitch_step(
+  host : Ptr, base : Ptr, w : Int, h : Int, hw : Int, strips : Int,
+  ref_pixels : Ptr, ref_hashes : Ptr, ref_flat : Ptr, ref_profile : Ptr,
+  now_pixels : Ptr, now_hashes : Ptr, now_flat : Ptr, now_profile : Ptr, state : Ptr,
+) -> Int {
+  let ref = Frame::{ pixels: ref_pixels, hashes: ref_hashes, flat: ref_flat, profile: ref_profile }
+  let now = Frame::{ pixels: now_pixels, hashes: now_hashes, flat: now_flat, profile: now_profile }
+  let stitch = Stitch::{
+    host, base, w, h, hw, strips, stride: w.to_int64() * 4L, ref, now,
+    first: ptr_read_i32(state, 0L), out_height: ptr_read_i32(state, 4L),
+    head: ptr_read_i32(state, 8L), foot: ptr_read_i32(state, 12L),
+    grew_top: ptr_read_i32(state, 16L) != 0, position: ptr_read_i32(state, 20L),
+    pictures: ptr_read_i32(state, 24L), lost: ptr_read_i32(state, 28L) != 0,
+    full: ptr_read_i32(state, 32L) != 0, last_direction: ptr_read_i32(state, 36L),
+    pending_top: ptr_read_i32(state, 40L),
+    ref_profile_ok: ptr_read_i32(state, 44L) != 0, now_profile_ok: ptr_read_i32(state, 48L) != 0,
+  }
+  let (changed, swap) = stitch.step()
+  ptr_write_i32(state, 0L, stitch.first)
+  ptr_write_i32(state, 4L, stitch.out_height)
+  ptr_write_i32(state, 8L, stitch.head)
+  ptr_write_i32(state, 12L, stitch.foot)
+  ptr_write_i32(state, 16L, if stitch.grew_top { 1 } else { 0 })
+  ptr_write_i32(state, 20L, stitch.position)
+  ptr_write_i32(state, 24L, stitch.pictures)
+  ptr_write_i32(state, 28L, if stitch.lost { 1 } else { 0 })
+  ptr_write_i32(state, 32L, if stitch.full { 1 } else { 0 })
+  ptr_write_i32(state, 36L, stitch.last_direction)
+  ptr_write_i32(state, 40L, stitch.pending_top)
+  ptr_write_i32(state, 44L, if stitch.ref_profile_ok { 1 } else { 0 })
+  ptr_write_i32(state, 48L, if stitch.now_profile_ok { 1 } else { 0 })
+  ptr_write_i32(state, 52L, if swap { 1 } else { 0 })
+  changed
+}

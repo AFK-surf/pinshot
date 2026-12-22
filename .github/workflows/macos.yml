@@ -201,9 +201,6 @@ jobs:
           bash pinshot/scripts/build-mac.sh
           python3 pinshot/scripts/check-release.py pinshot/out/build/PinShot.app/Contents/Info.plist
 
-      # (the app's tests, src/*_test.pion on the objects the build just put into pionc's cache, and
-      # longshot_algo.h under ASan/UBSan: independent of each other, so run side by side; both must pass before the
-      # cache is saved)
       - name: Test
         timeout-minutes: 3
         working-directory: pinshot
@@ -211,22 +208,15 @@ jobs:
           export PINSHOT_TEST=1 PINSHOT_TEST_ID="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           LOGS=$(mktemp -d "$RUNNER_TEMP/test-logs.XXXXXX")
           trap 'rm -rf "$HOME/Library/Application Support/PinShot-test$PINSHOT_TEST_ID" "$LOGS"' EXIT
-          ( clang -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Inative \
-              native/longshot_algo_test.c -o "$RUNNER_TEMP/longshot_algo_test" &&
-            "$RUNNER_TEMP/longshot_algo_test" 200 ) > "$LOGS/longshot.log" 2>&1 &
-          PID_LONGSHOT=$!
-          "$PIONC" test --only-pkg . > "$LOGS/pion.log" 2>&1 &
-          PID_PION=$!
-          RC_PION=0; wait "$PID_PION" || RC_PION=$?
-          RC_LONGSHOT=0; wait "$PID_LONGSHOT" || RC_LONGSHOT=$?
-          echo "::group::pionc test --only-pkg . (exit $RC_PION)"; cat "$LOGS/pion.log"; echo "::endgroup::"
-          echo "::group::longshot_algo.h ASan/UBSan (exit $RC_LONGSHOT)"; cat "$LOGS/longshot.log"; echo "::endgroup::"
-          grep '^test result:' "$LOGS/pion.log" || true
-          if [ "$RC_PION" -ne 0 ]; then echo "::error title=Test::pionc test failed (exit $RC_PION)"; fi
-          if [ "$RC_LONGSHOT" -ne 0 ]; then echo "::error title=Test::longshot_algo.h ASan/UBSan failed (exit $RC_LONGSHOT)"; fi
-          if [ "$RC_PION" -ne 0 ] || [ "$RC_LONGSHOT" -ne 0 ]; then exit 1; fi
+          if "$PIONC" test --only-pkg . > "$LOGS/pion.log" 2>&1; then
+            cat "$LOGS/pion.log"
+          else
+            cat "$LOGS/pion.log"
+            echo "::error title=Test::pionc test failed"
+            exit 1
+          fi
 
-      # (after the build and both tests passed: only what this job's pionc runs used, ssa/ and the objects kept, bin/
+      # (after the build and tests passed: only what this job's pionc runs used, ssa/ and the objects kept, bin/
       # and testbin/ dropped, and the git checkouts pion.lock pins; .github/scripts/pack_ci_cas.py. Fail-closed: on
       # any doubt it says ok=false, nothing is saved and master's previous cache stays)
       - name: Pack pionc CAS before save
