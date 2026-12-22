@@ -63,7 +63,6 @@ libs = [
 ]
 flags = [
   "-mwindows",
-  "-Wl,/OPT:ICF",
   "-Wl,/DELAYLOAD:mfplat.dll",
   "-Wl,/DELAYLOAD:mfreadwrite.dll",
   "-Wl,/DELAYLOAD:gdiplus.dll",
