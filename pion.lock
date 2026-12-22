@@ -23,6 +23,13 @@ rev = "1810d97be2f8ab2a61c05554fd83060c594729b6"
 subdir = "packages/dmath"
 
 [[package]]
+name = "gif"
+git = "https://github.com/AFK-surf/pion-packages.git"
+ref = "tag:gif-v0.3.2"
+rev = "3c4d8f2c4ca5fad9d0e42c0bcbcf82800db6f4f7"
+subdir = "packages/gif"
+
+[[package]]
 name = "host"
 git = "https://github.com/AFK-surf/invar.git"
 ref = "rev:e8a91cb2819fefc90f02dcd53e259fa3537ec590"

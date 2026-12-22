@@ -1,4 +1,5 @@
 #include "gif_writer.h"
+#include <pion_rt.h>
 #include "test_mode.h"
 #import "mac_platform.h"
 #import <AVFoundation/AVFoundation.h>
@@ -1843,6 +1844,8 @@ int32_t ps_rec_export(const uint8_t *dest_path, int64_t dest_path_len, int32_t f
   int gen = atomic_fetch_add(&expGen, 1) + 1;
   atomic_store(&expRunning, 1);
   dispatch_group_enter(expGroup);
+  // The export worker enters Pion while the main thread can continue running UI code.
+  if (fmt == 2) pion_enter_mt();
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     @autoreleasepool {
       BOOL sameCodec = (fmt == 0) == [mcodec hasPrefix:@"HEVC"];

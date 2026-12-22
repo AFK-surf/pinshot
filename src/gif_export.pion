@@ -1,0 +1,55 @@
+import "gif"
+
+extern "C" fn gif_fwrite(data : Ptr, size : Int64, count : Int64, file : Ptr) -> Int64 = "fwrite"
+
+fn gif_write_chunk(file : Ptr, bytes : Bytes) -> Bool {
+  let length = bytes.length().to_int64()
+  gif_fwrite(bytes_data_ptr(bytes), 1L, length, file) == length
+}
+
+fn copy_palette(data : Ptr) -> ImmBytes {
+  if ptr_is_null(data) {
+    Bytes::new(0).take_imm()
+  } else {
+    bytes_from_ptr(data, 768).take_imm()
+  }
+}
+
+fn write_frame(file : Ptr, width : Int, height : Int, global : Ptr, header : Int,
+  x : Int, y : Int, w : Int, h : Int, delay : Int, local : Ptr,
+  indices : Ptr) -> Result[Unit, gif::GifEncodeError] {
+  let encoder = gif::GifEncoder::new(gif::EncodeOptions::{
+    width, height, global_color_table: copy_palette(global), background_color_index: 0,
+    loop_count: gif::LoopCount::Infinite,
+  })?
+  if header != 0 {
+    let bytes = encoder.header()
+    if !gif_write_chunk(file, bytes) {
+      return Err(gif::GifEncodeError::SinkError("header write failed"))
+    }
+  }
+  encoder.write_frame(gif::IndexedFrame::{
+    left: x, top: y, width: w, height: h, delay_cs: delay,
+    disposal: gif::DisposalMethod::DoNotDispose, transparent_index: Some(255),
+    local_color_table: copy_palette(local), indices: bytes_from_ptr(indices, w * h).take_imm(),
+  }, fn(bytes) {
+    if gif_write_chunk(file, bytes) {
+      Ok(())
+    } else {
+      Err("frame write failed")
+    }
+  })
+}
+
+extern "C" fn ps_gif_write_frame(file : Ptr, width : Int, height : Int, global : Ptr, header : Int,
+  x : Int, y : Int, w : Int, h : Int, delay : Int, local : Ptr,
+  indices : Ptr) -> Int {
+  match write_frame(file, width, height, global, header, x, y, w, h, delay, local, indices) {
+    Ok(_) => 1
+    Err(_) => 0
+  }
+}
+
+extern "C" fn ps_gif_write_trailer(file : Ptr) -> Int {
+  if gif_write_chunk(file, gif::gif_trailer()) { 1 } else { 0 }
+}
