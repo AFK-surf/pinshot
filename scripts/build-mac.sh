@@ -39,7 +39,21 @@ source "$root/packaging/macos/bundle.sh"
 app_bundle "$app"
 codesign --force --deep --sign - "$app"
 rm -f "$root/out/build/PinShot-mac.zip" "$root/out/build/PinShot-mac.dmg"
-(cd "$root/out/build" && ditto -c -k --sequesterRsrc --keepParent PinShot.app PinShot-mac.zip)
+# Archive only signed payload files, in a fixed order with ZIP epoch timestamps.
+python3 - "$app" "$root/out/build/PinShot-mac.zip" <<'PY'
+from pathlib import Path
+import sys
+import zipfile
+
+app = Path(sys.argv[1])
+with zipfile.ZipFile(sys.argv[2], "w") as archive:
+    for path in sorted(app.rglob("*")):
+        if path.is_file():
+            entry = zipfile.ZipInfo(path.relative_to(app.parent).as_posix())
+            entry.create_system = 3
+            entry.external_attr = (0o100755 if path.stat().st_mode & 0o111 else 0o100644) << 16
+            archive.writestr(entry, path.read_bytes(), zipfile.ZIP_DEFLATED)
+PY
 dmg_stage=$(mktemp -d "${TMPDIR:-/tmp}/pinshot-dmg.XXXXXX")
 trap 'rm -rf "$dmg_stage"' EXIT
 ditto "$app" "$dmg_stage/PinShot.app"

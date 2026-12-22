@@ -83,6 +83,8 @@ flags = [
 ]
 
 [link.macos]
+# Avoid order-dependent Objective-C dispatch stubs in the Apple linker.
+flags = ["-Wl,-objc_stubs_small"]
 c_sources = [
   "native/platform_mac.m",
   "native/capture_mac.m",
