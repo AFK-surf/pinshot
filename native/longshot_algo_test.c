@@ -1,4 +1,4 @@
-// clang -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Inative native/longshot_algo_test.c -o longshot_algo_test && ./longshot_algo_test 200
+// Included by longshot_pion_test.c and run by pionc test.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +43,7 @@ static uint64_t case_seed;
 static int failures;
 static int shrink_on_commit_fail;
 static int determinism_runs;
+static uint64_t preview_digest;
 static uint8_t *canvas;
 static size_t canvas_len;
 
@@ -237,6 +238,8 @@ static void preview_checks(LongCore *c, Commit *cm) {
               y = ph, x = pw, ch = 3;
             }
     }
+    for (int y = 0; y < ph; y++)
+      preview_digest = (preview_digest ^ row_hash(dst + (size_t)y * pw * 4, pw)) * 1099511628211ULL;
     free(dst);
   }
 }
@@ -250,6 +253,7 @@ typedef struct {
 } RunOpt;
 
 static uint64_t last_digest;
+static uint64_t all_runs_digest;
 
 static void fill_garbage(void *p, size_t n, uint64_t *g) {
   uint8_t *b = (uint8_t *)p;
@@ -399,6 +403,7 @@ static int run(Scene *s, const int *ys, int n, RunOpt o, int *exact_out) {
     int st[] = {c.out_h, c.first, c.head_h, c.foot_h, c.at, c.pictures, c.full, c.lost, c.last_dir, c.pending_top};
     for (size_t k = 0; k < sizeof st / sizeof st[0]; k++) dg = (dg ^ (uint64_t)(uint32_t)st[k]) * 1099511628211ULL;
     last_digest = dg;
+    all_runs_digest = (all_runs_digest ^ dg) * 1099511628211ULL;
   }
   preview_checks(&c, o.mode ? &cm : NULL);
 out:
@@ -443,7 +448,15 @@ static int *make_path(int kind, int n, int y0, int maxy, int dmax, int *len) {
 }
 
 int main(int argc, char **argv) {
-  int cases = argc > 1 ? atoi(argv[1]) : 1500;
+  rs = 88172645463325252ULL;
+  failures = 0;
+  shrink_on_commit_fail = 0;
+  determinism_runs = 0;
+  preview_digest = 0;
+  last_digest = 0;
+  all_runs_digest = 0;
+
+  int cases = argc > 1 ? atoi(argv[1]) : 200;
   canvas_len = (size_t)LS_MOST_ROWS * 2 * MAXW * 4;
   canvas = (uint8_t *)malloc(canvas_len);
   int exact_runs = 0, inexact[6] = {0}, exact_tried[6] = {0};
@@ -561,6 +574,16 @@ int main(int argc, char **argv) {
   printf("determinism pairs %d\n", determinism_runs);
   printf("cases %d, exact-checked %d, doc inexact %d/%d, shrink-on-commit-fail %d, failures %d\n", cases, exact_runs, inexact[T_DOC],
          exact_tried[T_DOC], shrink_on_commit_fail, failures);
+  // The deterministic 200-case corpus also locks the entire stitched canvas,
+  // stitch state, and all scaled previews to the C reference.
+  if (cases == 200 && (all_runs_digest != 0x7e05b24c2fa15c62ULL ||
+                       preview_digest != 0x43bf63d8cdbd2245ULL)) {
+    fprintf(stderr, "longshot reference mismatch: canvas/state %016llx, previews %016llx\n",
+            (unsigned long long)all_runs_digest, (unsigned long long)preview_digest);
+    failures++;
+  }
   (void)tex_name;
+  free(canvas);
+  canvas = NULL;
   return failures ? 1 : 0;
 }

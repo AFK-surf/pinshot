@@ -156,16 +156,11 @@ $relFlag = if ($Configuration -eq "Release") { "--release" } else { "" }
 $qbeLine = if ($PionQbe) { "@set `"PION_QBE=$PionQbe`"" } else { "" }
 $testId = [guid]::NewGuid().ToString("N").Substring(0, 24)
 $testLine = if ($Test) {
-    $longshotTest = Join-Path $outDir "longshot_algo_test.exe"
     $nativeTest = Join-Path $outDir "record_shared_test.exe"
     @"
 @"$cxxWrap" -std=c++17 -O2 -D_CRT_SECURE_NO_WARNINGS native/record_shared_test.cpp -o "$nativeTest" >> "$buildLog" 2>&1
 @if errorlevel 1 exit /b %ERRORLEVEL%
 @"$nativeTest" "$outDir\$testId.gif" >> "$buildLog" 2>&1
-@if errorlevel 1 exit /b %ERRORLEVEL%
-@"$ccWrap" -std=c11 -O2 -Wall -Wextra -Werror native/longshot_algo_test.c -o "$longshotTest" >> "$buildLog" 2>&1
-@if errorlevel 1 exit /b %ERRORLEVEL%
-@"$longshotTest" 200 >> "$buildLog" 2>&1
 @if errorlevel 1 exit /b %ERRORLEVEL%
 @set PINSHOT_TEST=1
 @set PINSHOT_TEST_ID=$testId

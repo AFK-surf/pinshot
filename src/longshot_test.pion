@@ -221,3 +221,9 @@ test "longshot: discard and export take priority over capture warnings and progr
   long_stopped.set(stopped)
   long_exporting.set(exporting)
 }
+
+extern "C" fn test_longshot_core() -> Int = "ps_test_longshot"
+
+test "longshot: Pion stitching and previews agree with the C reference" {
+  assert_eq(test_longshot_core(), 0)
+}

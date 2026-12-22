@@ -1,0 +1,313 @@
+struct Frame {
+  pixels : Ptr
+  hashes : Ptr
+  flat : Ptr
+  profile : Ptr
+}
+
+val struct Alignment {
+  distance : Int
+  top : Int
+  bottom : Int
+  votes : Int
+  score : Double
+}
+
+fn empty_alignment() -> Alignment {
+  Alignment::{ distance: 0, top: 0, bottom: 0, votes: 0, score: 0.0 }
+}
+
+fn hash_at(rows : Ptr, y : Int) -> Int64 {
+  ptr_read_i64(rows, y.to_int64() * 8L)
+}
+
+fn shift_of(a : Ptr, b : Ptr, flat : Ptr, h : Int, top : Int, bottom : Int) -> Alignment {
+  let band = h - top - bottom
+  let mut best = empty_alignment()
+  if band < 48 { return best }
+  for d in 1..<(band - 23) {
+    let lines = band - d
+    let mut agree = 0
+    let mut differ = 0
+    for y in top..<(top + lines) {
+      if hash_at(a, y) == hash_at(b, y + d) {
+        if ptr_read_u8(flat, y.to_int64()) == 0 { agree = agree + 1 }
+      } else {
+        differ = differ + 1
+        if differ > lines / 8 { break }
+      }
+    }
+    if differ > lines / 8 || agree < 8 || agree * 16 < lines { continue }
+    let q = (lines - differ).to_double() / lines.to_double()
+    let score = agree.to_double() * q * q * q
+    if score > best.score {
+      best = Alignment::{ distance: d, top, bottom, votes: 0, score }
+    }
+  }
+  best
+}
+
+fn strip_matches(ref : Frame, now : Frame, h : Int, strip : Int) -> (Bool, Alignment, Alignment) {
+  let base = strip.to_int64() * h.to_int64()
+  let a = ptr_offset(now.hashes, base * 8L)
+  let b = ptr_offset(ref.hashes, base * 8L)
+  let mut differ = 0
+  for y in 0..<h {
+    if hash_at(a, y) != hash_at(b, y) { differ = differ + 1 }
+  }
+  if differ * 20 <= h { return (true, empty_alignment(), empty_alignment()) }
+  let most = h / 3
+  let mut top = 0
+  let mut bottom = 0
+  while top < most && hash_at(a, top) == hash_at(b, top) { top = top + 1 }
+  while bottom < most && hash_at(a, h - 1 - bottom) == hash_at(b, h - 1 - bottom) {
+    bottom = bottom + 1
+  }
+  (false, shift_of(a, b, ptr_offset(now.flat, base), h, top, bottom),
+    shift_of(b, a, ptr_offset(ref.flat, base), h, top, bottom))
+}
+
+fn agreed(matches : FixedArray[Alignment], moving : Int, height : Int) -> Alignment {
+  let mut best = empty_alignment()
+  let mut second = 0
+  for s in 0..<matches.length() {
+    let distance = matches[s].distance
+    if distance == 0 { continue }
+    let mut seen = false
+    for t in 0..<s {
+      if matches[t].distance == distance { seen = true; break }
+    }
+    if seen { continue }
+    let mut votes = 0
+    let mut score = 0.0
+    let mut top = height
+    let mut bottom = height
+    for t in s..<matches.length() {
+      let candidate = matches[t]
+      if candidate.distance == distance {
+        votes = votes + 1
+        score = score + candidate.score
+        top = top.min(candidate.top)
+        bottom = bottom.min(candidate.bottom)
+      }
+    }
+    if votes > best.votes {
+      second = best.votes
+      best = Alignment::{ distance, top, bottom, votes, score }
+    } else if votes == best.votes {
+      second = votes
+      if score > best.score { best = Alignment::{ distance, top, bottom, votes, score } }
+    } else {
+      second = second.max(votes)
+    }
+  }
+  if best.votes < moving.min(2) || best.votes <= second || best.votes * 3 < moving {
+    empty_alignment()
+  } else {
+    best
+  }
+}
+
+fn find_exact(ref : Frame, now : Frame, height : Int, strips : Int) -> (Int, Bool, Alignment) {
+  let downs = FixedArray::make(strips, empty_alignment())
+  let ups = FixedArray::make(strips, empty_alignment())
+  let mut moving = 0
+  for s in 0..<strips {
+    let (still, down, up) = strip_matches(ref, now, height, s)
+    if !still { moving = moving + 1 }
+    downs[s] = down
+    ups[s] = up
+  }
+  let down = agreed(downs, moving, height)
+  let up = agreed(ups, moving, height)
+  if up.distance == 0 || (down.distance != 0 &&
+    (down.votes > up.votes || (down.votes == up.votes && down.score >= up.score))) {
+    (moving, false, down)
+  } else {
+    (moving, true, up)
+  }
+}
+
+fn rgb_at(frame : Frame, width : Int, x : Int, y : Int) -> Int {
+  ptr_read_i32(frame.pixels, (y.to_int64() * width.to_int64() + x.to_int64()) * 4L) & 0xffffff
+}
+
+fn near(a : Int, b : Int, limit : Int) -> Bool {
+  ((a & 255) - (b & 255)).abs() <= limit &&
+  (((a >> 8) & 255) - ((b >> 8) & 255)).abs() <= limit &&
+  ((a >> 16) - (b >> 16)).abs() <= limit
+}
+
+fn flat_color(frame : Frame, width : Int, used : Int, y : Int) -> Int {
+  let first = rgb_at(frame, width, 0, y)
+  for x in 1..<used {
+    if !near(first, rgb_at(frame, width, x, y), 3) { return -1 }
+  }
+  first
+}
+
+fn shares_background(frame : Frame, width : Int, used : Int, y : Int, color : Int) -> Bool {
+  let mut x = 0
+  let step = (used / 64).max(1)
+  let mut hits = 0
+  let mut total = 0
+  while x < used {
+    if near(rgb_at(frame, width, x, y), color, 6) { hits = hits + 1 }
+    total = total + 1
+    x = x + step
+  }
+  total > 0 && hits * 4 >= total
+}
+
+fn edge_row(from_bottom : Bool, h : Int, depth : Int) -> Int {
+  if from_bottom { h - 1 - depth } else { depth }
+}
+
+fn trim_edge(ref : Frame, now : Frame, w : Int, hw : Int, h : Int,
+  depth : Int, from_bottom : Bool) -> Int {
+  if depth == 0 { return 0 }
+  let edge = edge_row(from_bottom, h, 0)
+  let n0 = flat_color(now, w, hw, edge)
+  let r0 = flat_color(ref, w, hw, edge)
+  let mut all_flat = n0 >= 0 && r0 >= 0
+  if all_flat {
+    for k in 1..<depth {
+      let y = edge_row(from_bottom, h, k)
+      let n = flat_color(now, w, hw, y)
+      let r = flat_color(ref, w, hw, y)
+      if n < 0 || r < 0 || !near(n, r0, 6) || !near(r, r0, 6) {
+        all_flat = false
+        break
+      }
+    }
+  }
+  if all_flat { return 0 }
+  if depth >= h { return depth }
+  let mut remaining = depth
+  let mut background = -1
+  while remaining > 0 {
+    let y = edge_row(from_bottom, h, remaining - 1)
+    let n = flat_color(now, w, hw, y)
+    let r = flat_color(ref, w, hw, y)
+    if n < 0 || r < 0 || !near(n, r, 6) { break }
+    if background < 0 {
+      let adjacent = edge_row(from_bottom, h, remaining)
+      if !shares_background(now, w, hw, adjacent, n) &&
+      !shares_background(ref, w, hw, adjacent, n) { break }
+      background = n
+    } else if !near(n, background, 6) {
+      break
+    }
+    remaining = remaining - 1
+  }
+  remaining
+}
+
+fn profile_value(frame : Frame, y : Int, column : Int) -> Int {
+  ptr_read_u8(frame.profile, (y.to_int64() * 64L) + column.to_int64())
+}
+
+fn still_profile_row(ref : Frame, now : Frame, y : Int) -> Bool {
+  let mut diff = 0
+  for column in 0..<64 {
+    diff = diff + (profile_value(ref, y, column) - profile_value(now, y, column)).abs()
+  }
+  diff <= 192
+}
+
+fn moving_columns(ref : Frame, now : Frame, top : Int, band : Int) -> Array[Int] {
+  let active : Array[Int] = []
+  let rows = ((band + 3) / 4).max(1)
+  for column in 0..<64 {
+    let mut sum = 0
+    let mut y = top
+    while y < top + band {
+      sum = sum + (profile_value(now, y, column) - profile_value(ref, y, column)).abs()
+      y = y + 4
+    }
+    if sum > rows * 2 { active.push(column) }
+  }
+  if active.length() < 8 {
+    active.clear()
+    for column in 0..<64 { active.push(column) }
+  }
+  active
+}
+
+fn profile_band(ref : Frame, now : Frame, distance : Int, top : Int, band : Int,
+  step : Int, up : Bool, cols : Array[Int]) -> Double {
+  let mut sum = 0L
+  let mut n = 0
+  let mut y = top
+  while y < top + band - distance {
+    let yr = if up { y } else { y + distance }
+    let yn = if up { y + distance } else { y }
+    let mut nlo = 255
+    let mut nhi = 0
+    let mut rlo = 255
+    let mut rhi = 0
+    let mut diff = 0
+    for x in cols {
+      let a = profile_value(now, yn, x)
+      let b = profile_value(ref, yr, x)
+      nlo = nlo.min(a)
+      nhi = nhi.max(a)
+      rlo = rlo.min(b)
+      rhi = rhi.max(b)
+      diff = diff + (a - b).abs()
+    }
+    if nhi - nlo >= 8 || rhi - rlo >= 8 || diff > cols.length() * 3 {
+      sum = sum + diff.to_int64()
+      n = n + 1
+    }
+    y = y + step
+  }
+  if n * step >= 24 { sum.to_double() / (n * cols.length()).to_double() } else { 1e9 }
+}
+
+fn loose_direction(ref : Frame, now : Frame, top : Int, band : Int, up : Bool,
+  cols : Array[Int]) -> (Int, Double) {
+  let at0 = profile_band(ref, now, 0, top, band, 4, up, cols)
+  let reach = band - (band / 5).max(48)
+  if reach < 2 { return (0, 1e9) }
+  let mut best = 0
+  let mut best_score = 1e9
+  let mut d = 2
+  while d <= reach {
+    let score = profile_band(ref, now, d, top, band, 4, up, cols)
+    if score < best_score {
+      best_score = score
+      best = d
+    }
+    d = d + 2
+  }
+  if best == 0 { return (0, 1e9) }
+  let mut fine = best
+  let mut fine_score = 1e9
+  for candidate in (best - 3).max(1)..<(best + 4).min(reach + 1) {
+    let score = profile_band(ref, now, candidate, top, band, 2, up, cols)
+    if score < fine_score {
+      fine_score = score
+      fine = candidate
+    }
+  }
+  if fine_score > 6.0 || fine_score * 3.0 > at0 { (0, 1e9) } else { (fine, fine_score) }
+}
+
+fn find_loose(ref : Frame, now : Frame, height : Int) -> (Bool, Alignment) {
+  let most = height / 3
+  let mut top = 0
+  let mut bottom = 0
+  while top < most && still_profile_row(ref, now, top) { top = top + 1 }
+  while bottom < most && still_profile_row(ref, now, height - 1 - bottom) { bottom = bottom + 1 }
+  let band = height - top - bottom
+  if band < 48 { return (false, empty_alignment()) }
+  let cols = moving_columns(ref, now, top, band)
+  let (down, down_score) = loose_direction(ref, now, top, band, false, cols)
+  let (up, up_score) = loose_direction(ref, now, top, band, true, cols)
+  if up == 0 || (down != 0 && down_score <= up_score) {
+    (false, Alignment::{ distance: down, top, bottom, votes: 0, score: down_score })
+  } else {
+    (true, Alignment::{ distance: up, top, bottom, votes: 0, score: up_score })
+  }
+}
