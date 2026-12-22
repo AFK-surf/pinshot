@@ -20,7 +20,7 @@ if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force "$stage\Assets" | Out-Null
 
 Copy-Item -LiteralPath $Exe (Join-Path $stage 'pinshot.exe')
-$git = (git -C $repo rev-parse --short HEAD).Trim()
+$git = (git -C $repo rev-parse --verify HEAD).Trim().Substring(0, 7)
 Set-Content -Path "$stage\build.txt" -Value "$Version $git" -Encoding ascii
 
 Add-Type -AssemblyName System.Drawing
