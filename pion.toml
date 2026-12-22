@@ -4,6 +4,7 @@ version = "1.0.57"
 license = "MIT"
 
 [dependencies]
+gif = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "gif-v0.3.2", subdir = "packages/gif" }
 dmath = { git = "https://github.com/AFK-surf/invar.git", rev = "e8a91cb2819fefc90f02dcd53e259fa3537ec590", subdir = "packages/dmath" }
 host = { git = "https://github.com/AFK-surf/invar.git", rev = "e8a91cb2819fefc90f02dcd53e259fa3537ec590", subdir = "packages/host" }
 hostapi = { git = "https://github.com/AFK-surf/invar.git", rev = "e8a91cb2819fefc90f02dcd53e259fa3537ec590", subdir = "packages/hostapi" }
@@ -23,7 +24,7 @@ ioerr = { std = true }
 c_sources = ["native/longshot_algo.c"]
 
 [link.test]
-c_sources = ["native/longshot_pion_test.c"]
+c_sources = ["native/longshot_pion_test.c", "native/record_shared_test.cpp"]
 
 [link.test.macos]
 cc_flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]

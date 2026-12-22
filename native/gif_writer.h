@@ -38,8 +38,6 @@ typedef struct {
   size_t pendIdxLen, pendIdxCap;
   bool failed;
 
-  int32_t htKey[8192];
-  uint16_t htVal[8192];
   uint8_t *crop, *mask;
   size_t cropCap, maskCap;
 } PSGifWriter;
@@ -240,123 +238,28 @@ static void gifFree(PSGifWriter *g) {
   g->prevRgb = g->prevIdx = g->pendIdx = g->crop = g->mask = NULL;
 }
 
-static void gifWriteU16(FILE *fp, uint16_t v) {
-  uint8_t b[2] = {(uint8_t)(v & 0xFF), (uint8_t)((v >> 8) & 0xFF)};
-  fwrite(b, 1, 2, fp);
+#ifdef __cplusplus
+extern "C" {
+#endif
+int ps_gif_write_frame(FILE *fp, int width, int height, const uint8_t *global, int header,
+                       int x, int y, int w, int h, int delay, const uint8_t *local,
+                       const uint8_t *indices);
+int ps_gif_write_trailer(FILE *fp);
+#ifdef __cplusplus
 }
-
-static void gifWriteHeader(PSGifWriter *g) {
-  fwrite("GIF89a", 1, 6, g->fp);
-  gifWriteU16(g->fp, (uint16_t)g->w);
-  gifWriteU16(g->fp, (uint16_t)g->h);
-  fputc(0xF7, g->fp);
-  fputc(0, g->fp);
-  fputc(0, g->fp);
-  fwrite(g->globalPal, 1, 256 * 3, g->fp);
-  static const uint8_t netscape[] = {0x21, 0xFF, 0x0B, 'N', 'E', 'T', 'S', 'C', 'A', 'P', 'E', '2', '.', '0',
-                                     0x03, 0x01, 0x00, 0x00, 0x00};
-  fwrite(netscape, 1, sizeof netscape, g->fp);
-  g->headerWritten = true;
-}
-
-typedef struct {
-  FILE *fp;
-  uint8_t sub[256];
-  int subLen;
-  uint32_t bitBuf;
-  int bitCnt;
-} PSGifBits;
-
-static inline void gifFlushSub(PSGifBits *b) {
-  if (b->subLen > 0) {
-    fputc(b->subLen, b->fp);
-    fwrite(b->sub, 1, (size_t)b->subLen, b->fp);
-    b->subLen = 0;
-  }
-}
-
-static inline void gifEmitCode(PSGifBits *b, int code, int bits) {
-  b->bitBuf |= ((uint32_t)code << b->bitCnt);
-  b->bitCnt += bits;
-  while (b->bitCnt >= 8) {
-    b->sub[b->subLen++] = (uint8_t)(b->bitBuf & 0xFF);
-    b->bitBuf >>= 8;
-    b->bitCnt -= 8;
-    if (b->subLen == 255)
-      gifFlushSub(b);
-  }
-}
-
-static void gifWriteLzw(PSGifWriter *g, const uint8_t *indices, size_t count) {
-  const int minCodeSize = 8, clearCode = 256, eoiCode = 257;
-  fputc(minCodeSize, g->fp);
-  for (int i = 0; i < 8192; i++)
-    g->htKey[i] = -1;
-  PSGifBits bits = {g->fp, {0}, 0, 0, 0};
-  int nextCode = eoiCode + 1, codeBits = minCodeSize + 1;
-  gifEmitCode(&bits, clearCode, codeBits);
-  if (count > 0) {
-    int prefix = indices[0];
-    for (size_t i = 1; i < count; i++) {
-      int ch = indices[i];
-      int32_t key = (prefix << 8) | ch;
-      int slot = (int)(((uint32_t)key * 2654435761u) >> 19) & 8191;
-      int found = -1;
-      while (g->htKey[slot] != -1) {
-        if (g->htKey[slot] == key) {
-          found = g->htVal[slot];
-          break;
-        }
-        slot = (slot + 1) & 8191;
-      }
-      if (found >= 0) {
-        prefix = found;
-      } else {
-        gifEmitCode(&bits, prefix, codeBits);
-        if (nextCode < 4096) {
-          g->htKey[slot] = key;
-          g->htVal[slot] = (uint16_t)nextCode++;
-          if (nextCode > (1 << codeBits) && codeBits < 12)
-            codeBits++;
-        } else {
-          gifEmitCode(&bits, clearCode, codeBits);
-          for (int j = 0; j < 8192; j++)
-            g->htKey[j] = -1;
-          nextCode = eoiCode + 1;
-          codeBits = minCodeSize + 1;
-        }
-        prefix = ch;
-      }
-    }
-    gifEmitCode(&bits, prefix, codeBits);
-  }
-  gifEmitCode(&bits, eoiCode, codeBits);
-  if (bits.bitCnt > 0) {
-    bits.sub[bits.subLen++] = (uint8_t)(bits.bitBuf & 0xFF);
-    if (bits.subLen == 255)
-      gifFlushSub(&bits);
-  }
-  gifFlushSub(&bits);
-  fputc(0, g->fp);
-}
+#endif
 
 static void gifFlushPending(PSGifWriter *g) {
   if (!g->hasPending || !g->fp)
     return;
-  if (!g->headerWritten)
-    gifWriteHeader(g);
-  uint16_t delay = (uint16_t)(g->pendDelayCs < 2 ? 2 : (g->pendDelayCs > 65535 ? 65535 : g->pendDelayCs));
-  uint8_t gce[8] = {0x21, 0xF9, 0x04, 0x05, (uint8_t)(delay & 0xFF), (uint8_t)((delay >> 8) & 0xFF), 255, 0x00};
-  fwrite(gce, 1, sizeof gce, g->fp);
-  fputc(0x2C, g->fp);
-  gifWriteU16(g->fp, (uint16_t)g->pendX);
-  gifWriteU16(g->fp, (uint16_t)g->pendY);
-  gifWriteU16(g->fp, (uint16_t)g->pendW);
-  gifWriteU16(g->fp, (uint16_t)g->pendH);
-  fputc(g->pendLocalPal ? 0x87 : 0x00, g->fp);
-  if (g->pendLocalPal)
-    fwrite(g->pendPal, 1, 256 * 3, g->fp);
-  gifWriteLzw(g, g->pendIdx, g->pendIdxLen);
+  int delay = g->pendDelayCs < 2 ? 2 : (g->pendDelayCs > 65535 ? 65535 : g->pendDelayCs);
+  if (!ps_gif_write_frame(g->fp, g->w, g->h, g->globalPal, !g->headerWritten,
+                          g->pendX, g->pendY, g->pendW, g->pendH, delay,
+                          g->pendLocalPal ? g->pendPal : NULL, g->pendIdx)) {
+    g->failed = true;
+    return;
+  }
+  g->headerWritten = true;
   g->hasPending = false;
 }
 
@@ -546,8 +449,8 @@ static uint64_t gifFinish(PSGifWriter *g) {
   if (!g->fp)
     return 0;
   if (!g->failed) gifFlushPending(g);
-  if (!g->failed && g->headerWritten)
-    fputc(0x3B, g->fp);
+  if (!g->failed && g->headerWritten && !ps_gif_write_trailer(g->fp))
+    g->failed = true;
   bool ok = !g->failed && !ferror(g->fp) && fflush(g->fp) == 0;
 #ifdef _WIN32
   int64_t sz = ok ? _ftelli64(g->fp) : 0;

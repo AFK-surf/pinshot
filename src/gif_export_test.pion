@@ -1,0 +1,5 @@
+extern "C" fn test_record_shared() -> Int = "ps_record_shared_test"
+
+test "record: shared GIF writer supports concurrent foreign threads" {
+  assert_eq(test_record_shared(), 0)
+}

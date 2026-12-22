@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "gif_writer.h"
+#include <pion_rt.h>
 #include "rec_math.h"
 #include "av1_obu.h"
 #include "test_mode.h"
@@ -3388,6 +3389,8 @@ int32_t ps_rec_export(const uint8_t *dest_path, int64_t dest_path_len, int32_t f
   job->end_ms = end_ms;
   job->gen = InterlockedIncrement(&R.exp_gen);
   InterlockedExchange(&R.exporting, 1);
+  // The export worker enters Pion while the main thread can continue running UI code.
+  if (fmt == 2) pion_enter_mt();
   R.exp_thread = CreateThread(NULL, 0, export_worker, job, 0, NULL);
   if (!R.exp_thread) {
     delete job;

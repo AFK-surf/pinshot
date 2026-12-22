@@ -1,6 +1,16 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <future>
+#include <pion_rt.h>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 #include "av1_obu.h"
 #include "gif_writer.h"
 #include "rec_math.h"
@@ -47,11 +57,23 @@ static void obus() {
   assert(!av1_obu(data, 0, 0, type, p, n));
 }
 
-static void gif(const char *path) {
+static FILE *duplicate_reader(FILE *fp) {
+#ifdef _WIN32
+  return _fdopen(_dup(_fileno(fp)), "rb");
+#else
+  return fdopen(dup(fileno(fp)), "rb");
+#endif
+}
+
+static void gif() {
   PSGifWriter g;
   uint8_t rgb[32 * 32 * 3] = {};
   assert(!gifOpen(&g, nullptr, 32, 32));
-  assert(gifOpen(&g, fopen(path, "wbx"), 32, 32));
+  FILE *output = tmpfile();
+  assert(output);
+  FILE *fp = duplicate_reader(output);
+  assert(fp);
+  assert(gifOpen(&g, output, 32, 32));
   gifAddFrame(&g, rgb, 7);
   gifAddFrame(&g, rgb, 5);
   gifExtendPendingDelay(&g, 3);
@@ -60,7 +82,7 @@ static void gif(const char *path) {
   assert(g.pendLocalPal);
   uint64_t n = gifFinish(&g);
   gifFree(&g);
-  FILE *fp = fopen(path, "rb");
+  rewind(fp);
   uint8_t buf[4096];
   assert(fp && n > 1600 && n < sizeof buf && fread(buf, 1, sizeof buf, fp) == n);
   assert(!memcmp(buf, "GIF89a\x20\0\x20\0", 10) && buf[n - 1] == 0x3b);
@@ -70,13 +92,23 @@ static void gif(const char *path) {
   gifAddFrame(&g, rgb, 3);
   assert(gifFinish(&g) == 0 && !g.fp);
   gifFree(&g);
-  assert(remove(path) == 0);
 }
 
-int main(int argc, char **argv) {
-  if (argc != 2) return 2;
+extern "C" int ps_record_shared_test() {
   dimensions();
   obus();
-  gif(argv[1]);
-  puts("record shared tests passed");
+  pion_enter_mt();
+  std::promise<void> start;
+  auto ready = start.get_future().share();
+  auto export_frames = [ready] {
+    ready.wait();
+    for (int i = 0; i < 16; ++i) gif();
+  };
+  auto first = std::async(std::launch::async, export_frames);
+  auto second = std::async(std::launch::async, export_frames);
+  start.set_value();
+  gif();
+  first.get();
+  second.get();
+  return 0;
 }
