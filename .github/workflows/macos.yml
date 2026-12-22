@@ -47,12 +47,12 @@ permissions:
   contents: read
 # (the compiler; Invar comes in as pion.toml's git dependencies, pinned in pion.lock, and std/* with the compiler)
 env:
-  PION_SHA: b5d396c9ee5c7d22164f9b9f5d44228e4461189e
+  PION_SHA: ad7ef8e33706a26537716b6cec6e76bf8cbf8cf0
   # (the prebuilt toolchains AFK-surf/pion's main CI published for PION_SHA, by the digests checked when it was pinned:
   # `python3 .github/actions/setup-pion/setup-pion-ci.py status --rev <PION_SHA>` in AFK-surf/pion; bumped with it)
   PION_TOOLCHAIN_SHA256: |
-    darwin-arm64 2d058a1e947a9fcfe74621c461d91e9939860a6dc82a4fd0a99f281c22234c88
-    windows-x86_64 fd09ff4b89beb82589c2a78b3bbba1d3a5bc31997c40b7fa983ef2db7ce7003c
+    darwin-arm64 eb67f69b423751c3db56966affe2aa64805a061ac835bac8ef7203b27f08436c
+    windows-x86_64 a3ba0550d8c889ab3e75bbc843c5a52ddf67e6aa9eaafed24517156e37d98f2c
 # (one run per ref: a newer push to a pull request cancels the older run; master and tags always finish, so master keeps
 # saving warm caches and a release is never cut off. The group is named after this file, not github.workflow, which is
 # the caller's name when release.yml calls it, so the Windows and macOS builds of one tag never share a group.)
@@ -94,7 +94,7 @@ jobs:
       - name: Fetch the prebuilt Pion toolchain
         id: pion
         timeout-minutes: 2
-        uses: AFK-surf/pion/.github/actions/setup-pion@b5d396c9ee5c7d22164f9b9f5d44228e4461189e
+        uses: AFK-surf/pion/.github/actions/setup-pion@ad7ef8e33706a26537716b6cec6e76bf8cbf8cf0
         with:
           mode: fetch
           pion-rev: ${{ env.PION_SHA }}

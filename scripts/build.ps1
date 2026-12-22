@@ -112,6 +112,10 @@ if (-not (& $wv2Whole $wv2Dir)) {
 
 # Thin MSVC-target wrapper so clang compiles Windows SDK/WinRT/WRL headers and links with MSVC link.exe
 # when lld-link is not bundled (e.g. llvm-mingw).
+$hasLldLink = Test-Path (Join-Path $clangDir "lld-link.exe")
+# Only link.exe needs the fallback. Keep pionc's ICF choice consistent with the actual linker.
+$icfLine = if ($hasLldLink) { "" } else { '@set "PION_NO_ICF=1"' }
+$skipLld = if ($hasLldLink) { "" } else { '    if (strcmp(argv[i], "-fuse-ld=lld") == 0) continue;' }
 $ccWrap = Join-Path $shimDir "clang_msvc.exe"
 $cxxWrap = Join-Path $shimDir "clangxx_msvc.exe"
 $wrapSrc = Join-Path $shimDir "clang_msvc.c"
@@ -133,7 +137,7 @@ int main(int argc, char **argv) {
   args[k++] = "clang";
   args[k++] = "--target=x86_64-pc-windows-msvc";
   for (int i = 1; i < argc; i++) {
-    if (strcmp(argv[i], "-fuse-ld=lld") == 0) continue;
+$skipLld
     args[k++] = argv[i];
   }
   args[k] = NULL;
@@ -174,6 +178,7 @@ $testLine = if ($Test) {
 @set "CC=$ccWrap"
 @set "CXX=$cxxWrap"
 @set "PION_WIN_ABI=msvc"
+$icfLine
 $qbeLine
 @cd /d "$root"
 @"$Pionc" build $relFlag . -o "$exeOut" > "$buildLog" 2>&1
