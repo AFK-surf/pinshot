@@ -201,6 +201,18 @@ jobs:
           bash pinshot/scripts/build-mac.sh
           python3 pinshot/scripts/check-release.py pinshot/out/build/PinShot.app/Contents/Info.plist
 
+      - name: Verify the mounted installer
+        timeout-minutes: 1
+        working-directory: pinshot/out/build
+        run: |
+          hdiutil verify PinShot-mac.dmg
+          mount=$(mktemp -d "$RUNNER_TEMP/installer.XXXXXX")
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" PinShot-mac.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          test "$(readlink "$mount/Applications")" = /Applications
+          codesign --verify --deep --strict -vv "$mount/PinShot.app"
+          diff -qr PinShot.app "$mount/PinShot.app"
+
       - name: Test
         timeout-minutes: 3
         working-directory: pinshot
