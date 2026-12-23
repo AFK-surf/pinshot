@@ -236,3 +236,43 @@ test "settings: load and preserve existing recording keys" {
   assert_eq(output.gif_fps.get(), 20)
   rec_settings_from(json_of(before))
 }
+
+test "translate: invalidating config bumps generation and clears pending test state" {
+  let g0 = tr_test_gen.v
+  tr_testing.set(true)
+  tr_tested.set(("openai", true, "ok"))
+  tr_test_invalidate()
+  assert_true(tr_test_gen.v > g0)
+  assert_eq(tr_testing.untracked(), false)
+  assert_eq(tr_tested.untracked(), ("", false, ""))
+}
+
+test "settings: hotkey clear button is vertically centered and about sponsor card stays idle at rest" {
+  let saved_tab = settings_tab.untracked()
+  let saved_s = settings.untracked()
+  settings_tab.set(1)
+  settings.set(default_settings())
+  let t = ui::Tester::tree(fn(root) {
+    settings_window(root)
+  }, w=680.0, h=450.0, unnamed_press_held=false, fanout_limit=0)
+  t.frame()
+  let mut hk_y = -1.0
+  let mut clr_y = -1.0
+  for b in t.boxes_held() {
+    if hk_y < 0.0 && (b.w - 180.0).abs() <= 0.5 && (b.h - ps_control_h).abs() <= 0.5 {
+      hk_y = b.y
+    }
+    if clr_y < 0.0 && (b.w - 20.0).abs() <= 0.5 && (b.h - 20.0).abs() <= 0.5 && (b.radius - 10.0).abs() <= 0.5 {
+      clr_y = b.y
+    }
+  }
+  assert_true(hk_y >= 0.0 && clr_y >= 0.0)
+  assert_true(((clr_y + 10.0) - (hk_y + ps_control_h * 0.5)).abs() <= 0.5)
+  settings_tab.set(4)
+  t.frame()
+  t.frame(ms=600.0)
+  assert_eq(desktop_audit::host_frames_over(t, 2000.0), 0)
+  settings_tab.set(saved_tab)
+  settings.set(saved_s)
+  t.dispose()
+}

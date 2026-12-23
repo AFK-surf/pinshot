@@ -328,16 +328,11 @@ fn aspect_badge_controls(
         .ground(view::Live::By(fn() { if btn.pressed() { 0xFFFFFF2EL } else { mix_rgba(0L, 0xFFFFFF1EL, hov()) } }))
         let _ = btn.box(fn(t) {
           let _ = t
-          .words(view::Live::By(fn() { aspect_label(aspect_idx.get()) }), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false })
-          .ink(view::Live::By(fn() { if aspect_idx.get() > 0 { ps_highlight } else { mix_rgba(0xC8CDD8FFL, 0xFFFFFFFFL, hov()) } }))
+          .words(view::Live::By(fn() { aspect_label(aspect_idx.get()) }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
+          .words_trim(view::Live::Is(true))
+          .ink(view::Live::By(fn() { if aspect_idx.get() > 0 { 0xFFFFFFFFL } else { mix_rgba(0xC8CDD8FFL, 0xFFFFFFFFL, hov()) } }))
         })
-        let _ = btn.box(fn(c) {
-          let _ = c
-          .width(view::Live::Is(Some(9.0)))
-          .height(view::Live::Is(Some(9.0)))
-          .picture(view::Live::Is(Some(glyph("chevron-down"))))
-          .tint(view::Live::By(fn() { if aspect_idx.get() > 0 { ps_highlight } else { mix_rgba(0x9FA7B5FFL, 0xFFFFFFFFL, hov()) } }))
-        })
+        ps_glyph(btn, "chevron-down", 10.0, fn() { if aspect_idx.get() > 0 { 0xFFFFFFFFL } else { mix_rgba(0x9FA7B5FFL, 0xFFFFFFFFL, hov()) } })
       })
       let _ = slot.box(fn(row) {
         let _ = row

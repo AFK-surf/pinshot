@@ -107,7 +107,7 @@ fn cap_copy_text(p : Pin) -> Unit {
   log("capture text copied: \{str_chars(text).length()} chars")
   close_capture()
   if test_to == "" {
-    toast(tr("已复制"))
+    toast(tr("已复制"), kind=ToastKind::Success)
   }
 }
 
@@ -258,6 +258,7 @@ fn cap_text_layer(stage : view::View) -> Unit {
 
 fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
   let _ = slot.box(fn(bar) {
+    ps_provide_suite(bar)
     bar_panel(bar, bar_corner, bare=true)
     let _ = bar
     .row(view::Live::Is(true))
@@ -364,12 +365,10 @@ fn bar_swap(col : view::View, main : (view::View) -> Unit) -> Unit {
     .height(view::Live::Is(Some(bar_height)))
     .shrink(view::Live::Is(0.0))
     .radius(view::Live::Is(bar_corner))
-    .ground(view::Live::Is(ps_panel_bg))
-    .edge(view::Live::Is((1.0, ps_panel_edge)))
-    .shadow(view::Live::Is(ps_panel_shadow))
     .clips(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::End)))
     .lies_along(view::Live::Is(view::Lies::Middle))
+    ps_acrylic(swap, shares=true)
     let _ = swap.box(fn(m) {
       let _ = m
       .shrink(view::Live::Is(0.0))

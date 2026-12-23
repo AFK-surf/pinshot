@@ -92,37 +92,22 @@ test "motion: a sliding thumb whose item was hidden comes back on the next one a
   t.dispose()
 }
 
-fn choice_segs(root : view::View) -> Array[(view::View, Array[view::View])] {
-  let out : Array[(view::View, Array[view::View])] = []
-  let stack = [root]
-  while stack.length() > 0 {
-    let v = match stack.pop() {
-      Some(v) => v
-      None => break
+fn has_choice_pill(t : ui::Tester, root : view::View, rect : (Double, Double, Double, Double)) -> Bool {
+  let (rx, ry, rw, rh) = rect
+  for d in t.drawn() {
+    if d.ground == 0L || d.alpha <= 0.99 {
+      continue
     }
-    let ks = v.kids()
-    if ks.length() >= 3 {
-      let (_, _, tw, th) = ks[0].laid_window_now()
-      let mut ok = tw == 0.0 && th == 0.0
-      for i in 1..<ks.length() {
-        let (_, _, w, h) = ks[i].laid_window_now()
-        if w <= 0.5 || h != 28.0 {
-          ok = false
-        }
-      }
-      if ok {
-        let items : Array[view::View] = []
-        for i in 1..<ks.length() {
-          items.push(ks[i])
-        }
-        out.push((ks[0], items))
-      }
-    }
-    for k in ks {
-      stack.push(k)
+    let g = root.tree.ground_drawn_of(d.id)
+    let gx = d.x + g.dx
+    let gy = d.y + g.dy
+    let gw = d.w + g.dw
+    let gh = d.h + g.dh
+    if gw > 1.0 && gh > 1.0 && (gx - rx).abs() <= 2.5 && (gy - ry).abs() <= 4.5 && (gw - rw).abs() <= 4.5 && gh >= 18.0 && gh <= rh + 2.0 {
+      return true
     }
   }
-  out
+  false
 }
 
 test "motion: a settings page's choice pills show as its tab is opened" {
@@ -148,12 +133,27 @@ test "motion: a settings page's choice pills show as its tab is opened" {
     settings_tab.set(r.int(0, settings_tabs.length() - 1))
     t.frame(ms=16.0)
     t.frame(ms=400.0)
-    for seg in choice_segs(root) {
-      let (th, items) = seg
-      let (lit, at) = thumb_fit(th, items)
-      seen += 1
-      if !lit || at < 0 {
-        panic("tab \{settings_tab.untracked()}: a choice's pill is missing (lit \{lit}, on \{at})")
+    for grp in t.all(view::Role::RadioGroup) {
+      if grp.hidden || grp.rect.2 <= 0.5 || grp.rect.3 <= 0.5 {
+        continue
+      }
+      let (gx, gy, gw, gh) = grp.rect
+      let mut found_selected = false
+      for rd in t.all(view::Role::Radio) {
+        if rd.hidden || (rd.check != Some(view::Check::On) && rd.selected != Some(true)) {
+          continue
+        }
+        let (rx, ry, rw, rh) = rd.rect
+        if rx >= gx - 1.0 && ry >= gy - 1.0 && rx + rw <= gx + gw + 1.0 && ry + rh <= gy + gh + 1.0 {
+          found_selected = true
+          seen += 1
+          if !has_choice_pill(t, root, rd.rect) {
+            panic("tab \{settings_tab.untracked()}: choice pill missing under selected radio '\{rd.label}'")
+          }
+        }
+      }
+      if !found_selected {
+        panic("tab \{settings_tab.untracked()}: segmented group has no selected radio")
       }
     }
   }

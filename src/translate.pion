@@ -1,3 +1,5 @@
+import "desktop_tokens"
+import "desktop_ui"
 import "hostapi"
 import "json"
 import "pixels"
@@ -1297,14 +1299,27 @@ let tr_tested : signals::Signal[(String, Bool, String)] = signals::signal_by((""
 
 let tr_testing : signals::Signal[Bool] = signals::signal(false)
 
+let tr_test_gen : signals::Ref[Int] = signals::ref_new(0)
+
+fn tr_test_invalidate() -> Unit {
+  tr_test_gen.v += 1
+  tr_testing.set(false)
+  tr_tested.set(("", false, ""))
+}
+
 fn tr_test() -> Unit {
   if tr_testing.untracked() {
     return
   }
+  let gen = tr_test_gen.v + 1
+  tr_test_gen.v = gen
   let p = settings.untracked().tr_provider
   tr_testing.set(true)
   let t0 = ps_now_ms()
   tr_http("Hello, world", tr_target_chosen("Hello, world"), fn(ans) {
+    if tr_test_gen.v != gen {
+      return
+    }
     tr_testing.set(false)
     let ms = ps_now_ms() - t0
     match ans {
@@ -1341,7 +1356,7 @@ fn translate_page(p : view::View) -> Unit {
   // (typed in without being written at each key: kept, then written once the typing stops)
   let quietly = fn(f : (Settings) -> Settings) {
     settings.set(f(settings.untracked()))
-    tr_tested.set(("", false, ""))
+    tr_test_invalidate()
     tr_save_dirty.v = true
     tr_save_gen.v += 1
     let g = tr_save_gen.v
@@ -1356,27 +1371,24 @@ fn translate_page(p : view::View) -> Unit {
       let _ = wrap
       .width(view::Live::Is(Some(300.0)))
       .shrink(view::Live::Is(0.0))
-      .height(view::Live::Is(Some(ps_control_h)))
-      .lies_along(view::Live::Is(view::Lies::Middle))
-      .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
-      .radius(view::Live::Is(ps_control_r))
-      .ground(view::Live::Is(0x141518FFL))
-      .edge(view::Live::By(fn() { (1.0, if f.focused() { ps_focus } else { 0xFFFFFF24L }) }))
-      let node = ui::field(
-        wrap,
-        f,
-        placeholder_by=hint,
-        font_size=12.5,
-        line=17.0,
-        max_lines=1,
-        color=set_ink,
-        placeholder_color=0x7E8594FFL,
-        caret_color=ps_focus,
-        secret~,
-        trim=true,
-        edited=fn(t) { set(t.trim()) },
-      )
-      ignore(node)
+      if secret {
+        let _ = desktop_ui::PasswordField(
+          wrap,
+          field=f,
+          placeholder=hint,
+          size=desktop_tokens::FieldSize::M,
+          on_change=fn(t) { set(t.trim()) },
+        )
+      } else {
+        let _ = desktop_ui::Input(
+          wrap,
+          field=f,
+          placeholder=hint,
+          size=desktop_tokens::FieldSize::M,
+          clear=true,
+          on_change=fn(t) { set(t.trim()) },
+        )
+      }
     })
   }
   let has_key = fn() { tr_key_for(settings.get(), llm()) != "" }
@@ -1409,20 +1421,14 @@ fn translate_page(p : view::View) -> Unit {
           .words(view::Live::By(fn() { tr_lang_name(settings.get().tr_target) }), look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 500, line: 17.0, wrap: false })
           .ink(view::Live::Is(set_ink))
         })
-        let _ = dd.box(fn(c) {
-          let _ = c
-          .width(view::Live::Is(Some(10.0)))
-          .height(view::Live::Is(Some(10.0)))
-          .picture(view::Live::Is(Some(glyph("chevron-down"))))
-          .tint(view::Live::Is(set_muted))
-        })
+        ps_glyph(dd, "chevron-down", 12.0, fn() { set_muted })
       })
     })
   })
   set_group(p, "翻译服务", fn(g) {
     let service = fn(name : String, note : () -> String, on : () -> Bool, status : () -> (String, Int64), pick : () -> Unit) {
       if set_card_rows.v > 0 {
-        let _ = g.box(fn(sep) { let _ = sep.height(view::Live::Is(Some(1.0))).ground(view::Live::Is(0xFFFFFF14L)) })
+        let _ = desktop_ui::Separator(g, tone=desktop_ui::SeparatorTone::Cut)
       }
       set_card_rows.v += 1
       let _ = g.box(fn(row) {
@@ -1446,7 +1452,7 @@ fn translate_page(p : view::View) -> Unit {
           .shrink(view::Live::Is(0.0))
           .picture(view::Live::By(fn() {
             let layers : Array[pixels::VectorPath] = if on() {
-              [fill_layer(circle_path(9.0, 9.0, 9.0), ps_focus), fill_layer(circle_path(9.0, 9.0, 3.6), 0xFFFFFFFFL)]
+              [fill_layer(circle_path(9.0, 9.0, 9.0), 0xF2F3F5FFL), fill_layer(circle_path(9.0, 9.0, 3.6), 0x141518FFL)]
             } else {
               [stroke_layer(circle_path(9.0, 9.0, 8.0), mix_rgba(0x6A6F7AFFL, 0x9AA0ABFFL, hov()), 1.8)]
             }
@@ -1458,27 +1464,29 @@ fn translate_page(p : view::View) -> Unit {
           set_words(l, fn() { tr(name) }, 13.5, set_ink, weight=600)
           let _ = l.box(fn(n) {
             let _ = n
-            .words(view::Live::By(note), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 16.0, wrap: true })
+            .words(view::Live::By(note), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 16.0, wrap: true })
             .ink(view::Live::Is(set_muted))
           })
         })
         let _ = row.box(fn(st) {
-          let _ = st.row(view::Live::Is(true)).gap(view::Live::Is(5.0)).shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = st.row(view::Live::Is(true)).gap(view::Live::Is(6.0)).shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
           st.show(fn() { status().1 == ps_success }, fn(dot) {
             let _ = dot.width(view::Live::Is(Some(6.0))).height(view::Live::Is(Some(6.0))).radius(view::Live::Is(3.0)).ground(view::Live::Is(ps_success))
           })
           let _ = st.box(fn(t) {
             let _ = t
             .words(view::Live::By(fn() { status().0 }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
+            .words_trim(view::Live::Is(true))
             .ink(view::Live::By(fn() { status().1 }))
           })
         })
       })
     }
-    service("Google 翻译", fn() { tr("免费、不用 Key；偶尔会被限流") }, fn() { provider() == "google" }, fn() {
+    service("Google 翻译", fn() { tr("免费，偶尔会被限流") }, fn() { provider() == "google" }, fn() {
       (tr("不用 Key"), set_muted)
     }, fn() {
       if provider() != "google" {
+        tr_test_invalidate()
         change_settings(fn(s) { Settings::{ ..s, tr_provider: "google" } })
       }
     })
@@ -1493,6 +1501,7 @@ fn translate_page(p : view::View) -> Unit {
       }
     }, fn() {
       if provider() == "google" {
+        tr_test_invalidate()
         change_settings(fn(s) { Settings::{ ..s, tr_provider: s.tr_llm } })
       }
     })
@@ -1509,7 +1518,7 @@ fn translate_page(p : view::View) -> Unit {
             _ => 0
           }
         }, fn(i) {
-          tr_tested.set(("", false, ""))
+          tr_test_invalidate()
           change_settings(fn(s) { Settings::{ ..s, tr_provider: tr_llms[i], tr_llm: tr_llms[i] } })
         })
       })
@@ -1551,7 +1560,7 @@ fn translate_page(p : view::View) -> Unit {
               }
               0
             }, fn(i) {
-              tr_tested.set(("", false, ""))
+              tr_test_invalidate()
               if i < ms.length() {
                 other_model.set(false)
                 change_settings(fn(s) { tr_with_model(s, s.tr_llm, ms[i].0) })
@@ -1571,7 +1580,7 @@ fn translate_page(p : view::View) -> Unit {
         })
       })
       set_row(more, "", fn(r) {
-        small_button(r, fn() { if tr_testing.get() { tr("测试中…") } else { tr("测试一下") } }, tr_test)
+        small_button(r, fn() { if tr_testing.get() { tr("测试中…") } else { tr("测试一下") } }, tr_test, disabled=fn() { tr_testing.get() })
       }, note=fn() {
         let (who, _, said) = tr_tested.get()
         if who == llm() { said } else { tr("用一句话试试 Key 和模型能不能用") }

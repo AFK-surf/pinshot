@@ -851,7 +851,7 @@ test "record: export options open from the summary chip, pick without closing, a
   }
   let mut options = false
   for b in t.boxes_held() {
-    if b.bg == 0x1D1F25FCL && b.border_c == 0xFFFFFF1FL { options = true }
+    if (b.bg == 0L || b.bg == 0x1D1F25FFL) && b.border_c == 0xFFFFFF22L && b.radius == ps_panel_r { options = true }
   }
   assert_true(options)
   match t.find("原画") {

@@ -2274,6 +2274,7 @@ void ps_center(int32_t wid, int32_t w, int32_t h) {
 
 extern void mb_app_reveal_after_frame(int wid);
 extern void mb_app_cancel_reveal(int wid);
+extern void mb_host_window_show(void);
 
 void ps_hide(int32_t wid) {
   if (wid == 0) mb_app_cancel_reveal(0);
@@ -2285,6 +2286,8 @@ void ps_cloak(int32_t wid, int32_t on) {
   HWND h = own_window(wid);
   if (!h) return;
   if (wid == 0 && !on) {
+    // Release Invar's startup window_hold() so uncloaking clears WS_EX_TRANSPARENT on the capture overlay.
+    mb_host_window_show();
     mb_app_reveal_after_frame(0);
     return;
   }

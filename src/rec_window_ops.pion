@@ -338,7 +338,7 @@ fn rec_out() -> Unit {
   let from_bar = toolbar_main_rect()
   if ps_rec_prepare(rx, ry, r.w, r.h) == 0 {
     close_capture()
-    toast(tr("选区太小，不能录屏"))
+    toast(tr("选区太小，不能录屏"), kind=ToastKind::Error)
     return
   }
   let (arw, arh) = aspect_dims(aspect_idx.untracked())
@@ -956,6 +956,7 @@ fn rec_handoff(root : view::View, shell : view::View) -> Unit {
 fn rec_window(root : view::View) -> Unit {
   rec_ui.root = Some(root)
   root.tree.hand_over_presses(false)
+  ps_provide_suite(root)
   root.reacts(fn() {
     let (key, pw, ph) = rec.trim_frame_pending.get()
     if key != "" && root.image_ready(key, (if pw > ph { pw } else { ph }).to_double()) {

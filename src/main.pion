@@ -165,7 +165,7 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
       if capturing.untracked() {
         windows_on.set(parse_windows(ps_windows()))
       }
-    "capture-failed" => toast(tr("截图失败，请重试。"))
+    "capture-failed" => toast(tr("截图失败，请重试。"), kind=ToastKind::Error)
     "pin-clipboard" => pin_clipboard()
     "pin-restore" => restore_pin()
     "capture-translate" => capture_to_translate()

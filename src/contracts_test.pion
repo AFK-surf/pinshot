@@ -1,3 +1,6 @@
+import "desktop_audit"
+import "desktop_tokens"
+
 test "both translation APIs receive the app and bounded window title" {
   let source = "Editor\tNotes.docx"
   assert_true(llm_prompt("en", 1, source~).contains("the program Editor titled \"Notes.docx\""))
@@ -222,4 +225,52 @@ test "pinned OCR reserves space for the controls, error and shadows" {
     }
   }
   english.set(was)
+}
+
+test "invar components: suite preset, PasswordField eye toggle, IconTurn morphs, and idle quietness" {
+  let saved = settings.untracked()
+  let tab = settings_tab.untracked()
+  settings.set(Settings::{ ..default_settings(), tr_provider: "openai", tr_llm: "openai" })
+  settings_tab.set(3)
+  let seen_style : signals::Ref[Option[desktop_tokens::IconStyle]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root) {
+    settings_window(root)
+    seen_style.v = Some(desktop_tokens::icon_style(root))
+  }, w=680.0, h=520.0, unnamed_press_held=false, fanout_limit=0)
+  t.motion_unjudged(true)
+  t.frame(ms=3000.0)
+  assert_true(seen_style.v == Some(desktop_tokens::IconStyle::Invar))
+  let mut eye_rect : Option[(Double, Double, Double, Double)] = None
+  for b in t.all(view::Role::Button) {
+    if !b.hidden && (b.label.contains("密码") || b.label.contains("password") || b.label.contains("Show")) {
+      eye_rect = Some(b.rect)
+      break
+    }
+  }
+  assert_true(eye_rect is Some(_))
+  match eye_rect {
+    Some(r) => {
+      t.tap(r.0 + r.2 * 0.5, r.1 + r.3 * 0.5)
+      t.frame(ms=500.0)
+      assert_eq(desktop_audit::host_frames_over(t, 400.0), 0)
+    }
+    None => ()
+  }
+  t.dispose()
+
+  let p = new_pin(tiny_png(), 400, 200)
+  p.ocr_on.set(true)
+  p.ocr.set(PinOcr::Ready([ow(0, 0, false, 0.1, 0.1, 0.2, 0.1, "hello")], "hello"))
+  let t2 = ui::Tester::tree(fn(root) { ocr_floating_bar(root, p, pad=ocr_bar_pad) }, w=520.0, h=140.0)
+  t2.motion_unjudged(true)
+  t2.frame(ms=100.0)
+  let copy_b = t2.get(view::Role::Button, label=tr("复制全部"))
+  t2.tap(copy_b.rect.0 + copy_b.rect.2 * 0.5, copy_b.rect.1 + copy_b.rect.3 * 0.5)
+  t2.frame(ms=400.0)
+  t2.frame(ms=1400.0)
+  assert_eq(desktop_audit::host_frames_over(t2, 400.0), 0)
+  t2.dispose()
+
+  settings_tab.set(tab)
+  settings.set(saved)
 }

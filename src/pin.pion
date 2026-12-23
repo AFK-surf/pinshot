@@ -893,6 +893,7 @@ fn pin_window(wid : Int, what : String) -> (view::View) -> Unit {
     p.wid.v = wid
     pin_roots[wid] = root
     root.tree.hand_over_presses(false)
+    ps_provide_suite(root)
     let _ = root
     .ground(view::Live::Is(0x000000FFL))
     .keymap(view::Live::Is(pin_keys()))
