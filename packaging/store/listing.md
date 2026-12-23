@@ -60,7 +60,7 @@ phrase. The Microsoft Store handles updates. This build has no self-updater.
 
 **Keywords:** screenshot, screen capture, snipping, pin, annotate, screen recording, OCR, scrolling screenshot
 
-**What's new in this version:** Preview and trim a recording before copying or saving it.
+**What's new in this version:** Upgraded the UI to unified Invar components with frosted acrylic panels, animated Invar icons, crisp dark neutral switches and segmented controls, faster Pion scrolling capture and GIF encoding, and fixed a Windows capture overlay click-through freeze.
 
 ## 中文商店介绍
 
