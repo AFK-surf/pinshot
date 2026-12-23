@@ -149,10 +149,19 @@ fn sliding_thumb(
     }))
   })
 
-  let _ = container.owns(fn() { (pending_cancel.v)() })
+  let laid_tick = signals::signal(0)
+  let stop_layout = container.on_layout(fn(_x : Double, _y : Double, w : Double, h : Double) {
+    if !placed.v && w > 0.5 && h > 0.5 {
+      laid_tick.set(laid_tick.untracked() + 1)
+    }
+  })
+  let _ = container.owns(fn() {
+    (pending_cancel.v)()
+    stop_layout()
+  })
 
-  container.reacts(fn() { (active_key(), extra_watch(), snap_watch()) }, fn(st) {
-    let (key, _, snap) = st
+  container.reacts(fn() { (active_key(), extra_watch(), snap_watch(), laid_tick.get()) }, fn(st) {
+    let (key, _, snap, _) = st
     let at = container.cause_at()
     let snapped = snap != last_snap.v
     last_snap.v = snap
