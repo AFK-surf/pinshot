@@ -93,8 +93,9 @@ fn welcome_window(root : view::View) -> Unit {
     close_welcome()
     true
   })
+  let acrylic_win = ps_enable_acrylic_window()
   let _ = root.box(fn(w) {
-    let _ = w.over(view::Live::Is(true)).ground(view::Live::Is(set_ground)).padding(view::Live::Is((24.0, 22.0, 24.0, 20.0))).gap(view::Live::Is(16.0))
+    let _ = w.over(view::Live::Is(true)).ground(view::Live::By(fn() { if acrylic_win && !w.glass_solid() { 0x121418B8L } else { set_ground } })).padding(view::Live::Is((24.0, 22.0, 24.0, 20.0))).gap(view::Live::Is(16.0))
     let _ = w.box(fn(hdr) {
       let _ = hdr.row(view::Live::Is(true)).gap(view::Live::Is(14.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
       let _ = hdr.box(fn(badge) {
@@ -103,8 +104,8 @@ fn welcome_window(root : view::View) -> Unit {
         .height(view::Live::Is(Some(42.0)))
         .shrink(view::Live::Is(0.0))
         .radius(view::Live::Is(11.0))
-        .ground(view::Live::Is(0x4CC38A1CL))
-        .edge(view::Live::Is((1.0, 0x4CC38A4AL)))
+        .ground(view::Live::Is(0x4CC38A14L))
+        .edge(view::Live::Is((1.0, 0x4CC38A30L)))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
         ps_glyph(badge, "check", 20.0, fn() { ps_success })

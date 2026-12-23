@@ -414,10 +414,7 @@ fn toolbar(stage : view::View) -> Unit {
 /// shadow.
 fn bar_panel(b : view::View, rad : Double, bare~ : Bool = false) -> Unit {
   if !bare {
-    let _ = b
-    .ground(view::Live::Is(ps_panel_bg))
-    .edge(view::Live::Is((1.0, ps_panel_edge)))
-    .shadow(view::Live::Is(ps_panel_shadow))
+    ps_acrylic(b, shares=true)
   }
   let _ = b
   .pad(view::Live::Is(bar_pad))
@@ -526,6 +523,7 @@ fn tool_group_button(
         }
       },
       done=fn() { done.get() },
+      filled=on,
       optical=desktop_tokens::Optical::Auto,
     )
   })
@@ -779,11 +777,9 @@ fn style_row(row : view::View) -> Unit {
     .width(view::Live::By(fn() { Some(pill_w.shown(shell)) }))
     .height(view::Live::Is(Some(style_height)))
     .radius(view::Live::Is(style_corner))
-    .ground(view::Live::Is(ps_panel_bg))
-    .edge(view::Live::Is((1.0, ps_panel_edge)))
-    .shadow(view::Live::Is(ps_panel_shadow))
     .presses(view::Live::Is(true))
     .cursor(view::Live::Is(Some(view::Cursor::Arrow)))
+    ps_acrylic(shell, shares=true)
 
     let _ = shell.box(fn(clip) {
       let _ = clip

@@ -1,5 +1,7 @@
 import "desktop_tokens"
 import "desktop_ui"
+import "hostapi"
+import "paint"
 import "signals"
 import "view"
 
@@ -42,8 +44,8 @@ fn ps_suite_preset() -> desktop_tokens::SuitePreset {
     ..desktop_tokens::SuitePreset::default(),
     style: desktop_tokens::DesktopStyle::Sera,
     base: desktop_tokens::BaseColor::Zinc,
-    accent: desktop_tokens::AccentColor::Blue,
-    cta: desktop_tokens::CtaSource::Accent,
+    accent: desktop_tokens::AccentColor::Neutral,
+    cta: desktop_tokens::CtaSource::Ink,
     icons: desktop_tokens::IconStyle::Invar,
     dark: true,
     feel: if reduce_motion() {
@@ -52,6 +54,40 @@ fn ps_suite_preset() -> desktop_tokens::SuitePreset {
       desktop_tokens::MotionFeel::Restrained
     },
   }
+}
+
+fn ps_acrylic(
+  v : view::View,
+  solid~ : Int64 = ps_panel_bg,
+  edge~ : Int64 = ps_panel_edge,
+  shadow~ : (Double, Double, Int64) = ps_panel_shadow,
+  tint_alpha~ : Double = 0.68,
+  blur~ : Double = desktop_tokens::frost_blur,
+  shares~ : Bool = false,
+) -> Unit {
+  let _ = v
+  .glass(view::Live::By(fn() {
+    if v.glass_solid() {
+      None
+    } else {
+      Some(paint::Glass::frosted(
+        blur~,
+        tint=desktop_tokens::with_alpha(solid | 0xFFL, tint_alpha),
+        solid=solid | 0xFFL,
+        saturation=desktop_tokens::frost_saturation,
+        rim_edge=1.0,
+        rim_lit=0.14,
+        shares_capture=shares,
+      ))
+    }
+  }))
+  .ground(view::Live::By(fn() { if v.glass_solid() { solid } else { 0L } }))
+  .edge(view::Live::Is((1.0, edge)))
+  .shadow(view::Live::Is(shadow))
+}
+
+fn ps_enable_acrylic_window() -> Bool {
+  hostapi::window_backdrop_supported() && hostapi::set_window_backdrop(hostapi::WindowBackdrop::Acrylic)
 }
 
 let ps_suite_provided : view::Lent[Bool] = view::Lent::new()
@@ -125,24 +161,51 @@ fn ps_glyph(
   done? : () -> Int,
   active? : () -> Bool,
   act? : () -> Bool,
+  filled? : () -> Bool,
   brisk~ : Bool = true,
   place~ : Bool = false,
   optical~ : desktop_tokens::Optical = desktop_tokens::Optical::Off,
 ) -> Unit {
   match ps_invar_icon(name) {
     Some(invar_name) => {
-      let _ = desktop_ui::AnimatedGlyph(
-        parent,
-        name=invar_name,
-        size~,
-        ink_by~,
-        done?=done,
-        active?=active,
-        act?=act,
-        brisk~,
-        place~,
-        optical~,
-      )
+      let draw = fn(holder : view::View) {
+        let _ = desktop_ui::AnimatedGlyph(
+          holder,
+          name=invar_name,
+          size~,
+          ink_by~,
+          done?=done,
+          active?=active,
+          act?=act,
+          brisk~,
+          place~,
+          optical~,
+        )
+      }
+      match filled {
+        Some(is_filled) => {
+          let _ = parent.box(fn(slot) {
+            let _ = slot
+            .width(view::Live::Is(Some(size)))
+            .height(view::Live::Is(Some(size)))
+            .shrink(view::Live::Is(0.0))
+            .points(view::Live::Is(false))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .lies_along(view::Live::Is(view::Lies::Middle))
+            desktop_tokens::provide_look(slot, fn(p) {
+              desktop_tokens::SuitePreset::{
+                ..p,
+                icon_variant: desktop_tokens::IconVariant::{
+                  ..p.icon_variant,
+                  fill: if is_filled() { desktop_tokens::IconFill::Filled } else { desktop_tokens::IconFill::Outlined },
+                },
+              }
+            })
+            draw(slot)
+          })
+        }
+        None => draw(parent)
+      }
     }
     None => {
       let _ = parent.box(fn(g) {
@@ -164,6 +227,7 @@ fn ps_glyph_by(
   size : Double,
   ink_by : () -> Int64,
   done? : () -> Int,
+  filled? : () -> Bool,
   optical~ : desktop_tokens::Optical = desktop_tokens::Optical::Off,
 ) -> Unit {
   let _ = parent.box(fn(slot) {
@@ -174,6 +238,19 @@ fn ps_glyph_by(
     .points(view::Live::Is(false))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
+    match filled {
+      Some(is_filled) =>
+        desktop_tokens::provide_look(slot, fn(p) {
+          desktop_tokens::SuitePreset::{
+            ..p,
+            icon_variant: desktop_tokens::IconVariant::{
+              ..p.icon_variant,
+              fill: if is_filled() { desktop_tokens::IconFill::Filled } else { desktop_tokens::IconFill::Outlined },
+            },
+          }
+        })
+      None => ()
+    }
     slot.pick(name_fn, fn(b, n) {
       let _ = b.lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
       if n != "" {

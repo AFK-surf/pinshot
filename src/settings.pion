@@ -713,8 +713,9 @@ fn settings_window(root : view::View) -> Unit {
       true
     })
   }
+  let acrylic_win = ps_enable_acrylic_window()
   let _ = root.box(fn(w) {
-    let _ = w.over(view::Live::Is(true)).ground(view::Live::Is(set_ground)).row(view::Live::Is(true))
+    let _ = w.over(view::Live::Is(true)).ground(view::Live::By(fn() { if acrylic_win && !w.glass_solid() { 0x101115A8L } else { set_ground } })).row(view::Live::Is(true))
     let _ = w.box(fn(side) {
       let _ = side.width(view::Live::Is(Some(168.0))).shrink(view::Live::Is(0.0)).padding(view::Live::Is((12.0, 16.0, 12.0, 16.0))).gap(view::Live::Is(2.0))
       let tab_views : Map[Int, view::View] = Map::new()
@@ -737,8 +738,8 @@ fn settings_window(root : view::View) -> Unit {
           let _ = t
           .row(view::Live::Is(true))
           .gap(view::Live::Is(8.0))
-          .height(view::Live::Is(Some(34.0)))
-          .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+          .height(view::Live::Is(Some(32.0)))
+          .padding(view::Live::Is((8.0, 0.0, 12.0, 0.0)))
           .radius(view::Live::Is(ps_control_r))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .presses(view::Live::Is(true))
@@ -760,12 +761,14 @@ fn settings_window(root : view::View) -> Unit {
             15.0,
             fn() { mix_rgba(set_muted, set_ink, dmax(act.shown(t), hov() * 0.45)) },
             act=is_on,
+            filled=is_on,
             brisk=true,
             place=true,
           )
           let _ = t.box(fn(x) {
             let _ = x
             .words(view::Live::By(fn() { tr(name) }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 18.0, wrap: false })
+            .words_trim(view::Live::Is(true))
             .ink(view::Live::By(fn() { mix_rgba(set_muted, set_ink, dmax(act.shown(x), hov() * 0.45)) }))
           })
         })
@@ -782,8 +785,8 @@ fn settings_window(root : view::View) -> Unit {
         let _ = q
         .row(view::Live::Is(true))
         .gap(view::Live::Is(8.0))
-        .height(view::Live::Is(Some(34.0)))
-        .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+        .height(view::Live::Is(Some(32.0)))
+        .padding(view::Live::Is((8.0, 0.0, 12.0, 0.0)))
         .radius(view::Live::Is(ps_control_r))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .presses(view::Live::Is(true))
@@ -799,13 +802,14 @@ fn settings_window(root : view::View) -> Unit {
         let _ = q.box(fn(x) {
           let _ = x
           .words(view::Live::By(fn() { tr("退出 PinShot") }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 18.0, wrap: false })
+          .words_trim(view::Live::Is(true))
           .ink(view::Live::By(fn() { mix_rgba(set_muted, ps_danger, hov()) }))
         })
       })
     })
-    let _ = w.box(fn(line) { let _ = line.width(view::Live::Is(Some(1.0))).shrink(view::Live::Is(0.0)).ground(view::Live::Is(0xFFFFFF1FL)) })
+    let _ = w.box(fn(line) { let _ = line.width(view::Live::Is(Some(1.0))).shrink(view::Live::Is(0.0)).ground(view::Live::Is(0xFFFFFF18L)) })
     let _ = w.box(fn(main) {
-      let _ = main.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(0.0)))
+      let _ = main.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(0.0))).ground(view::Live::By(fn() { if acrylic_win && !main.glass_solid() { 0x16181DC8L } else { 0L } }))
       let _ = main.box(fn(viewport) {
         let _ = viewport.over(view::Live::Is(true)).scrolls(view::Scroll::new(), fn(page) {
           let _ = page.padding(view::Live::Is((22.0, 18.0, 22.0, 20.0)))

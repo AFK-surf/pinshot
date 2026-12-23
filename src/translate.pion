@@ -1439,7 +1439,7 @@ fn translate_page(p : view::View) -> Unit {
           .shrink(view::Live::Is(0.0))
           .picture(view::Live::By(fn() {
             let layers : Array[pixels::VectorPath] = if on() {
-              [fill_layer(circle_path(9.0, 9.0, 9.0), ps_focus), fill_layer(circle_path(9.0, 9.0, 3.6), 0xFFFFFFFFL)]
+              [fill_layer(circle_path(9.0, 9.0, 9.0), 0xF2F3F5FFL), fill_layer(circle_path(9.0, 9.0, 3.6), 0x141518FFL)]
             } else {
               [stroke_layer(circle_path(9.0, 9.0, 8.0), mix_rgba(0x6A6F7AFFL, 0x9AA0ABFFL, hov()), 1.8)]
             }

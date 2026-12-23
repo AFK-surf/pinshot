@@ -679,9 +679,6 @@ fn size_label(stage : view::View) -> Unit {
       .height(view::Live::Is(Some(24.0)))
       .padding(view::Live::By(fn() { if sel.get().is_some() && !cap_text_on() && !capture_recording.get() { (8.0, 0.0, 5.0, 0.0) } else { (9.0, 0.0, 9.0, 0.0) } }))
       .radius(view::Live::Is(ps_control_r))
-      .ground(view::Live::Is(ps_badge_bg))
-      .edge(view::Live::Is((1.0, ps_badge_edge)))
-      .shadow(view::Live::Is(ps_badge_shadow))
       .alpha(view::Live::By(fn() { badge_in.shown(l) }))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .laid_nowhere(view::Live::By(fn() { clear_part().is_none() }))
@@ -706,6 +703,7 @@ fn size_label(stage : view::View) -> Unit {
           None => (0.0, 0.0)
         }
       }))
+      ps_acrylic(l, solid=ps_badge_bg, edge=ps_badge_edge, shadow=ps_badge_shadow, tint_alpha=0.68, blur=20.0, shares=true)
       let _ = l.box(fn(t) {
         let _ = t
         .words(view::Live::By(fn() {
@@ -1516,14 +1514,12 @@ fn capture_hint(stage : view::View) -> Unit {
       enter_reveal(pill)
       let _ = pill
       .height(view::Live::Is(Some(34.0)))
-      .padding(view::Live::Is((14.0, 0.0, 14.0, 0.0)))
+      .padding(view::Live::Is((12.0, 0.0, 14.0, 0.0)))
       .gap(view::Live::Is(8.0))
       .row(view::Live::Is(true))
       .radius(view::Live::Is(ps_panel_r))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
-      .ground(view::Live::Is(ps_badge_bg))
-      .edge(view::Live::Is((1.0, ps_badge_edge)))
-      .shadow(view::Live::Is(ps_badge_shadow))
+      ps_acrylic(pill, solid=ps_badge_bg, edge=ps_badge_edge, shadow=ps_badge_shadow, tint_alpha=0.68, blur=20.0)
       ps_glyph_by(
         pill,
         fn() { if capture_recording.get() { "record" } else { "translate" } },

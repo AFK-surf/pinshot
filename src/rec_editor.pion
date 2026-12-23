@@ -385,8 +385,6 @@ fn rec_video(ed : view::View, idle_alpha : (view::View) -> Double) -> Unit {
         .width(view::Live::Is(Some(44.0)))
         .height(view::Live::Is(Some(44.0)))
         .radius(view::Live::Is(22.0))
-        .ground(view::Live::Is(0x10121AB8L))
-        .edge(view::Live::Is((1.0, 0xFFFFFF38L)))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
         .presses(view::Live::Is(false))
@@ -396,6 +394,7 @@ fn rec_video(ed : view::View, idle_alpha : (view::View) -> Double) -> Unit {
         .scale(view::Live::By(fn() {
           if timeline.playing.get() { 0.85 } else { 0.96 + 0.04 * hov() }
         }))
+        ps_acrylic(play_ov, solid=0x10121AFFL, edge=0xFFFFFF38L, shadow=(0.0, 0.0, 0L), tint_alpha=0.58, blur=18.0)
         ps_glyph(play_ov, "play", 18.0, fn() { 0xFFFFFFFFL }, optical=desktop_tokens::Optical::Auto)
       })
 
@@ -413,9 +412,9 @@ fn rec_video(ed : view::View, idle_alpha : (view::View) -> Double) -> Unit {
           .padding(view::Live::Is((7.0, 0.0, 7.0, 0.0)))
           .shrink(view::Live::Is(0.0))
           .radius(view::Live::Is(6.0))
-          .ground(view::Live::Is(0x0B0C10B8L))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .presses(view::Live::Is(false))
+          ps_acrylic(cur_pill, solid=0x0B0C10FFL, edge=0xFFFFFF1EL, shadow=(0.0, 0.0, 0L), tint_alpha=0.60, blur=16.0, shares=true)
           let _ = cur_pill.box(fn(tx) {
             let _ = tx
             .shrink(view::Live::Is(0.0))
@@ -895,11 +894,10 @@ fn rec_timeline(ed : view::View, stage_w : () -> Double, idle_alpha : (view::Vie
         .height(view::Live::Is(Some(20.0)))
         .padding(view::Live::Is((6.0, 0.0, 6.0, 0.0)))
         .radius(view::Live::Is(6.0))
-        .ground(view::Live::Is(0x26282FF7L))
-        .edge(view::Live::Is((1.0, 0xFFFFFF22L)))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
         .presses(view::Live::Is(false))
+        ps_acrylic(bub, solid=0x26282FFFL, edge=0xFFFFFF24L, shadow=(0.0, 0.0, 0L), tint_alpha=0.72, blur=16.0)
         let _ = bub.box(fn(tx) {
           let _ = tx
           .shrink(view::Live::Is(0.0))
@@ -1174,12 +1172,10 @@ fn rec_options(ed : view::View) -> Unit {
     .gap(view::Live::Is(6.0))
     .padding(view::Live::Is((10.0, 10.0, 10.0, 10.0)))
     .radius(view::Live::Is(ps_panel_r))
-    .ground(view::Live::Is(0x1D1F25FCL))
-    .edge(view::Live::Is((1.0, 0xFFFFFF1FL)))
-    .shadow(view::Live::Is((14.0, 6.0, 0x00000080L)))
     .lines_up(view::Live::Is(Some(view::Along::Start)))
     .presses(view::Live::Is(true))
     .on_press(fn() {})
+    ps_acrylic(pop, solid=0x1D1F25FFL, edge=0xFFFFFF22L, shadow=(14.0, 6.0, 0x00000080L), tint_alpha=0.72)
     pop.show(fn() { output.fmt.get() != 2 }, fn(mp4) {
       let _ = mp4.gap(view::Live::Is(6.0)).lines_up(view::Live::Is(Some(view::Along::Start)))
       rec_opt_row(mp4, "画质", fn() { output.qual.get() }, fn(opts, views) {
