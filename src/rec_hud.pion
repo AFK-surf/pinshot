@@ -26,8 +26,9 @@ fn rec_icon_btn(
   rad~ : Double = bar_btn_corner,
   dim~ : () -> Bool = fn() { false },
   danger~ : () -> Bool = fn() { false },
-  tint_lit~ : Int64 = ps_highlight,
-  bg_lit~ : Int64 = 0x2F9BFF29L,
+  tint_lit~ : Int64 = 0xFFFFFFFFL,
+  bg_lit~ : Int64 = 0xFFFFFF2EL,
+  bg_lit_hover~ : Int64 = 0xFFFFFF3DL,
   turn? : desktop_ui::IconTurn,
 ) -> Unit {
   let _ = row.box(fn(b) {
@@ -44,7 +45,7 @@ fn rec_icon_btn(
       } else if b.pressed() {
         0xFFFFFF2EL
       } else if lit() {
-        mix_rgba(bg_lit, 0x2F9BFF3DL, hov())
+        mix_rgba(bg_lit, bg_lit_hover, hov())
       } else {
         mix_rgba(0L, 0xFFFFFF20L, hov())
       }
@@ -65,7 +66,7 @@ fn rec_icon_btn(
       Some(t) => {
         let _ = desktop_ui::IconTurnGlyph(b, turn=t, size=15.0, ink_by=ink, optical=desktop_tokens::Optical::Auto)
       }
-      None => ps_glyph_by(b, glyph_fn, 15.0, ink, done=fn() { done.get() }, optical=desktop_tokens::Optical::Auto)
+      None => ps_glyph_by(b, glyph_fn, 15.0, ink, done=fn() { done.get() }, filled=lit, optical=desktop_tokens::Optical::Auto)
     }
   })
 }
@@ -169,7 +170,7 @@ fn rec_reveal_button(sh : view::View, size : Double, icon : Double) -> Unit {
     }
   })
   .ground(view::Live::By(fn() { if sh.pressed() { 0xFFFFFF2CL } else { mix_rgba(0xFFFFFF16L, 0xFFFFFF26L, hov()) } }))
-  ps_glyph(sh, "folder", icon, fn() { mix_rgba(0xE2E6F0FFL, 0xFFFFFFFFL, hov()) }, done=fn() { done.get() })
+  ps_glyph(sh, "folder", icon, fn() { mix_rgba(0xE2E6F0FFL, 0xFFFFFFFFL, hov()) }, done=fn() { done.get() }, optical=desktop_tokens::Optical::Auto)
 }
 
 fn rec_discard_warning(content : view::View) -> Unit {
@@ -198,7 +199,8 @@ fn rec_discard_warning(content : view::View) -> Unit {
       .presses(view::Live::Is(false))
       let _ = tp.box(fn(t) {
         let _ = t
-        .words(view::Live::By(fn() { tr("再按一次丢弃") }), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false })
+        .words(view::Live::By(fn() { tr("再按一次丢弃") }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
+        .words_trim(view::Live::Is(true))
         .ink(view::Live::Is(ps_danger))
       })
     })
@@ -306,11 +308,11 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
         rec_tip_follow(fps_b, fn() { "点击切换帧率" }, live=fn() { rec.phase.get() == RecPhase::Ready && !rec_ui.fps_open.get() })
         let _ = fps_b
         .row(view::Live::Is(true))
-        .gap(view::Live::Is(3.5))
+        .gap(view::Live::Is(4.0))
         .min_width(view::Live::Is(Some(56.0)))
         .height(view::Live::Is(Some(26.0)))
         .shrink(view::Live::Is(0.0))
-        .padding(view::Live::Is((8.0, 0.0, 7.0, 0.0)))
+        .padding(view::Live::Is((8.0, 0.0, 6.0, 0.0)))
         .radius(view::Live::Is(style_btn_corner))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
@@ -344,8 +346,9 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
                 "\{rec.fps.get()}fps"
               }
             }),
-            look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false },
+            look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false },
           )
+          .words_trim(view::Live::Is(true))
           .ink(view::Live::By(fn() {
             if rec.phase.get() == RecPhase::Paused {
               ps_warning
@@ -419,6 +422,7 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
           keys=fn() { "Space" },
           tint_lit=ps_warning,
           bg_lit=0xF5A52426L,
+          bg_lit_hover=0xF5A5243DL,
           turn=desktop_ui::IconTurn::PlayPause(fn() { rec.phase.get() == RecPhase::Recording }),
         )
       }, at_once=true)
@@ -707,7 +711,7 @@ fn rec_fps_menu_view(dd_wrap : view::View) -> Unit {
           .ink(view::Live::By(fn() { if on() { 0xFFFFFFFFL } else { mix_rgba(0xC4CAD8FFL, set_ink, hov()) } }))
         })
         item.show(on, fn(ck) {
-          ps_glyph(ck, "check", 12.0, fn() { ps_highlight })
+          ps_glyph(ck, "check", 12.0, fn() { 0xFFFFFFFFL })
         }, at_once=true)
       })
     }

@@ -675,9 +675,9 @@ fn size_label(stage : view::View) -> Unit {
       })
       let _ = l
       .row(view::Live::Is(true))
-      .gap(view::Live::Is(5.0))
+      .gap(view::Live::Is(4.0))
       .height(view::Live::Is(Some(24.0)))
-      .padding(view::Live::By(fn() { if sel.get().is_some() && !cap_text_on() && !capture_recording.get() { (8.0, 0.0, 5.0, 0.0) } else { (9.0, 0.0, 9.0, 0.0) } }))
+      .padding(view::Live::By(fn() { if sel.get().is_some() && !cap_text_on() && !capture_recording.get() { (8.0, 0.0, 6.0, 0.0) } else { (8.0, 0.0, 8.0, 0.0) } }))
       .radius(view::Live::Is(ps_control_r))
       .alpha(view::Live::By(fn() { badge_in.shown(l) }))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -703,7 +703,7 @@ fn size_label(stage : view::View) -> Unit {
           None => (0.0, 0.0)
         }
       }))
-      ps_acrylic(l, solid=ps_badge_bg, edge=ps_badge_edge, shadow=ps_badge_shadow, tint_alpha=0.68, blur=20.0, shares=true)
+      ps_acrylic(l, solid=ps_badge_bg, edge=ps_badge_edge, shadow=ps_badge_shadow, tint_alpha=0.80, blur=desktop_tokens::frost_blur, shares=true)
       let _ = l.box(fn(t) {
         let _ = t
         .words(view::Live::By(fn() {
@@ -713,6 +713,7 @@ fn size_label(stage : view::View) -> Unit {
             _ => ""
           }
         }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
+        .words_trim(view::Live::Is(true))
         .ink(view::Live::Is(set_ink))
       })
       aspect_badge_controls(l)
@@ -735,9 +736,9 @@ fn size_label(stage : view::View) -> Unit {
       let _ = dc
       .presses(view::Live::Is(false))
       .row(view::Live::Is(true))
-      .gap(view::Live::Is(7.0))
+      .gap(view::Live::Is(6.0))
       .height(view::Live::Is(Some(pill_h)))
-      .padding(view::Live::Is((11.0, 0.0, 14.0, 0.0)))
+      .padding(view::Live::Is((12.0, 0.0, 12.0, 0.0)))
       .radius(view::Live::Is(10.0))
       .ground(view::Live::Is(0x991B1BF5L))
       .edge(view::Live::Is((1.0, 0xFECACA8CL)))
@@ -1518,17 +1519,20 @@ fn capture_hint(stage : view::View) -> Unit {
       .gap(view::Live::Is(8.0))
       .row(view::Live::Is(true))
       .radius(view::Live::Is(ps_panel_r))
+      .ground(view::Live::Is(ps_badge_bg | 0xFFL))
+      .edge(view::Live::Is((1.0, ps_badge_edge)))
+      .shadow(view::Live::Is(ps_badge_shadow))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
-      ps_acrylic(pill, solid=ps_badge_bg, edge=ps_badge_edge, shadow=ps_badge_shadow, tint_alpha=0.68, blur=20.0)
       ps_glyph_by(
         pill,
         fn() { if capture_recording.get() { "record" } else { "translate" } },
         16.0,
-        fn() { if capture_recording.get() { ps_danger } else { ps_highlight } },
+        fn() { if capture_recording.get() { ps_danger } else { set_ink } },
       )
       let _ = pill.box(fn(t) {
         let _ = t
         .words(view::Live::By(fn() { tr(if capture_recording.get() { "选择要录屏的区域" } else { "选择要翻译的区域" }) }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 17.0, wrap: false })
+        .words_trim(view::Live::Is(true))
         .ink(view::Live::Is(0xEDEEF0FFL))
       })
     })

@@ -1075,10 +1075,10 @@ fn key_box(parent : view::View, which : Int) -> Unit {
       .cursor(view::Live::Is(Some(view::Cursor::Hand)))
       .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=words())) }))
       .on_press(fn() { record_key(which) })
-      .edge(view::Live::By(fn() { (1.0, if capturing_hotkey.get() == which { ps_focus } else { 0xFFFFFF24L }) }))
+      .edge(view::Live::By(fn() { if capturing_hotkey.get() == which { (1.5, ps_focus) } else { (1.0, 0xFFFFFF24L) } }))
       .ground(view::Live::By(fn() {
         if capturing_hotkey.get() == which {
-          0x17324FFFL
+          0x2B2E36FFL
         } else if b.pointed() {
           0x2B2E36FFL
         } else {
@@ -1088,7 +1088,8 @@ fn key_box(parent : view::View, which : Int) -> Unit {
       let _ = b.box(fn(t) {
         let _ = t
         .words(view::Live::By(words), look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 500, line: 16.0, wrap: false })
-        .ink(view::Live::By(fn() { if capturing_hotkey.get() == which { ps_highlight } else { set_ink } }))
+        .words_trim(view::Live::Is(true))
+        .ink(view::Live::By(fn() { set_ink }))
       })
     })
     let _ = wrap.box(fn(clr) {
@@ -1100,7 +1101,7 @@ fn key_box(parent : view::View, which : Int) -> Unit {
       .laid_nowhere(view::Live::By(fn() { !has() }))
       .width(view::Live::Is(Some(20.0)))
       .height(view::Live::Is(Some(20.0)))
-      .offset(view::Live::Is((box_w - 24.0, 4.0)))
+      .offset(view::Live::Is((box_w - 26.0, 6.0)))
       .radius(view::Live::Is(10.0))
       .shrink(view::Live::Is(0.0))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -1116,7 +1117,7 @@ fn key_box(parent : view::View, which : Int) -> Unit {
           mix_rgba(0L, 0xFFFFFF1EL, hov())
         }
       }))
-      ps_glyph(clr, "close", 10.0, fn() { mix_rgba(0x7E8594FFL, 0xFFFFFFFFL, hov()) })
+      ps_glyph(clr, "close", 10.0, fn() { mix_rgba(0x7E8594FFL, 0xFFFFFFFFL, hov()) }, optical=desktop_tokens::Optical::Auto)
     })
   })
 }
@@ -1192,42 +1193,17 @@ fn about_page(p : view::View) -> Unit {
 fn sponsor_card(parent : view::View) -> Unit {
   let amber = 0xE5A545FFL
   let amber_hi = 0xF5C36BFFL
-  let steam = motion::NodeWay::new(0.0)
-  let glow = motion::NodeWay::new(1.0)
-  let sheen = motion::NodeWay::new(1.0)
+  let steam = motion::NodeWay::new(1.0)
   let heart = motion::NodeWay::new(1.0)
   let open_url = fn() {
     ps_open_url(site_url + "/support?lang=" + (if english.get() { "en" } else { "zh" }))
   }
   let _ = parent.box(fn(card) {
     let hov = smooth_hover(card, ms=180.0)
-    if !reduce_motion() {
-      signals::untracked(fn() {
-        steam.go_from(card, 0.0, 1.0, motion_tween(2600.0, ease=ui::Ease::Linear))
-        glow.go_from(card, 0.0, 1.0, motion_tween(900.0, ease=ui::Ease::Out))
-        sheen.go_from(card, 0.0, 1.0, motion_tween(820.0, ease=ui::Ease::Out), at=card.cause_at() + 240.0)
-      })
-    }
-    let rise_again : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
-    let keep_rising_fn : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
-    keep_rising_fn.v = fn() {
-      steam.go_from(card, 0.0, 1.0, motion_tween(2200.0, ease=ui::Ease::Linear))
-      rise_again.v = card.at_moment(card.cause_at() + 2200.0, fn() {
-        if card.pointed() && !reduce_motion() {
-          (keep_rising_fn.v)()
-        }
-      }, later=true)
-    }
-    let keep_rising = fn() { (keep_rising_fn.v)() }
-    let _ = card.owns(fn() { (rise_again.v)() })
     let _ = card.reacts(fn() { card.pointed() }, at_start=false, fn(on) {
       if on && !reduce_motion() {
         heart.go_from(card, 0.0, 1.0, motion_tween(1100.0, ease=ui::Ease::Out))
-        sheen.go_from(card, 0.0, 1.0, motion_tween(820.0, ease=ui::Ease::Out))
-        keep_rising()
-      } else {
-        (rise_again.v)()
-        rise_again.v = fn() {  }
+        steam.go_from(card, 0.0, 1.0, motion_tween(1200.0, ease=ui::Ease::Out))
       }
     })
     let _ = card
@@ -1248,10 +1224,7 @@ fn sponsor_card(parent : view::View) -> Unit {
       }
     }))
     .edge(view::Live::By(fn() {
-      let g = glow.shown(card)
-      let lit = if g < 0.4 { g / 0.4 } else { (1.0 - g) / 0.6 }
-      let rest = mix_rgba(0xE5A54538L, 0xF5C36B75L, hov())
-      (1.0 + lit, mix_rgba(rest, 0xE5A54580L, lit))
+      (1.0, mix_rgba(0xE5A54538L, 0xF5C36B75L, hov()))
     }))
     let _ = card.box(fn(b) {
       let _ = b
@@ -1263,7 +1236,7 @@ fn sponsor_card(parent : view::View) -> Unit {
       .lies_along(view::Live::Is(view::Lies::Middle))
       .ground(view::Live::By(fn() { mix_rgba(0xE5A54521L, 0xE5A54533L, hov()) }))
       .edge(view::Live::Is((1.0, 0xE5A54538L)))
-      .scale(view::Live::By(fn() { 1.0 + 0.06 * hov() }))
+      .scale(view::Live::By(fn() { 1.0 + 0.04 * hov() }))
       .drawn_off(view::Live::By(fn() { (0.0, -1.0 * hov()) }))
       let _ = b.box(fn(cup) {
         let _ = cup
@@ -1281,14 +1254,13 @@ fn sponsor_card(parent : view::View) -> Unit {
             let (op, dy) = if still {
               (0.55, 0.0)
             } else {
-              let ms = t * 2600.0 - i.to_double() * 400.0
-              let ph = if ms < 0.0 { 0.0 } else { ms / 2200.0 - (ms / 2200.0).floor() }
+              let ph = clamp(t - i.to_double() * 0.12, 0.0, 1.0)
               if ph < 0.45 {
                 let u = ph / 0.45
-                (0.15 + 0.8 * u, 1.2 - 2.0 * u)
+                (0.25 + 0.7 * u, 0.8 - 1.4 * u)
               } else {
                 let u = (ph - 0.45) / 0.55
-                (0.95 - 0.85 * u, -0.8 - 1.6 * u)
+                (0.95 - 0.4 * u, -0.6 - 0.8 * u)
               }
             }
             let a = (op * 255.0).round().to_int64()
@@ -1327,7 +1299,7 @@ fn sponsor_card(parent : view::View) -> Unit {
       set_words(c, fn() { tr("赞助作者") }, 13.0, set_ink, weight=600)
       let _ = c.box(fn(d) {
         let _ = d
-        .words(view::Live::By(fn() { tr("PinShot 免费使用，觉得好用可以请我喝杯咖啡") }), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 15.5, wrap: true })
+        .words(view::Live::By(fn() { tr("PinShot 免费使用，觉得好用可以请我喝杯咖啡") }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 16.0, wrap: true })
         .ink(view::Live::Is(set_muted))
       })
     })
@@ -1335,32 +1307,18 @@ fn sponsor_card(parent : view::View) -> Unit {
       let _ = btn
       .row(view::Live::Is(true))
       .height(view::Live::Is(Some(28.0)))
-      .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+      .padding(view::Live::Is((12.0, 0.0, 10.0, 0.0)))
       .gap(view::Live::Is(4.0))
-      .radius(view::Live::Is(7.0))
+      .radius(view::Live::Is(8.0))
       .shrink(view::Live::Is(0.0))
       .clips(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .ground(view::Live::By(fn() { mix_rgba(amber, amber_hi, hov()) }))
       .drawn_off(view::Live::By(fn() { (hov(), 0.0) }))
       let _ = btn.box(fn(t) {
-        let _ = t.words(view::Live::By(fn() { tr("请喝咖啡") }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 16.0, wrap: false }).ink(view::Live::Is(0x16120BFFL))
+        let _ = t.words(view::Live::By(fn() { tr("请喝咖啡") }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 16.0, wrap: false }).words_trim(view::Live::Is(true)).ink(view::Live::Is(0x16120BFFL))
       })
-      let _ = btn.box(fn(a) {
-        let _ = a.width(view::Live::Is(Some(12.0))).height(view::Live::Is(Some(12.0))).picture(view::Live::Is(Some(pixels::Vector::{ w: 16.0, h: 16.0, layers: [stroke_layer("M5 11L11 5M6 5h5v5", 0x16120BFFL, 1.8)] })))
-      })
-      let _ = btn.box(fn(s) {
-        let _ = s
-        .over(view::Live::Is(true))
-        .points(view::Live::Is(false))
-        .width(view::Live::Is(Some(36.0)))
-        .alpha(view::Live::By(fn() {
-          let t = sheen.shown(s)
-          if t <= 0.0 || t >= 1.0 { 0.0 } else { 1.0 }
-        }))
-        .drawn_off(view::Live::By(fn() { (-40.0 + 150.0 * sheen.shown(s), 0.0) }))
-        .picture(view::Live::Is(Some(pixels::Vector::{ w: 36.0, h: 28.0, layers: [fill_layer("M14 0h10l-12 28h-10z", 0xFFFFFF6BL)] })))
-      })
+      ps_glyph(btn, "arrow", 12.0, fn() { 0x16120BFFL })
     })
   })
 }
@@ -1447,6 +1405,7 @@ fn small_button(
   label : () -> String,
   press : () -> Unit,
   shown~ : () -> Bool  = fn() { true },
+  disabled~ : () -> Bool  = fn() { false },
   min_width~ : () -> Option[Double]  = fn() { None },
 ) -> Unit {
   let _ = parent.box(fn(slot) {
@@ -1458,6 +1417,7 @@ fn small_button(
       slot,
       label~,
       on_press=press,
+      disabled~,
       kind=desktop_ui::ButtonKind::Secondary,
       size=desktop_ui::ButtonSize::S,
       fill=true,

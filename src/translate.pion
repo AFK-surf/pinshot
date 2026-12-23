@@ -1299,14 +1299,27 @@ let tr_tested : signals::Signal[(String, Bool, String)] = signals::signal_by((""
 
 let tr_testing : signals::Signal[Bool] = signals::signal(false)
 
+let tr_test_gen : signals::Ref[Int] = signals::ref_new(0)
+
+fn tr_test_invalidate() -> Unit {
+  tr_test_gen.v += 1
+  tr_testing.set(false)
+  tr_tested.set(("", false, ""))
+}
+
 fn tr_test() -> Unit {
   if tr_testing.untracked() {
     return
   }
+  let gen = tr_test_gen.v + 1
+  tr_test_gen.v = gen
   let p = settings.untracked().tr_provider
   tr_testing.set(true)
   let t0 = ps_now_ms()
   tr_http("Hello, world", tr_target_chosen("Hello, world"), fn(ans) {
+    if tr_test_gen.v != gen {
+      return
+    }
     tr_testing.set(false)
     let ms = ps_now_ms() - t0
     match ans {
@@ -1343,7 +1356,7 @@ fn translate_page(p : view::View) -> Unit {
   // (typed in without being written at each key: kept, then written once the typing stops)
   let quietly = fn(f : (Settings) -> Settings) {
     settings.set(f(settings.untracked()))
-    tr_tested.set(("", false, ""))
+    tr_test_invalidate()
     tr_save_dirty.v = true
     tr_save_gen.v += 1
     let g = tr_save_gen.v
@@ -1451,27 +1464,29 @@ fn translate_page(p : view::View) -> Unit {
           set_words(l, fn() { tr(name) }, 13.5, set_ink, weight=600)
           let _ = l.box(fn(n) {
             let _ = n
-            .words(view::Live::By(note), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 400, line: 16.0, wrap: true })
+            .words(view::Live::By(note), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 16.0, wrap: true })
             .ink(view::Live::Is(set_muted))
           })
         })
         let _ = row.box(fn(st) {
-          let _ = st.row(view::Live::Is(true)).gap(view::Live::Is(5.0)).shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = st.row(view::Live::Is(true)).gap(view::Live::Is(6.0)).shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
           st.show(fn() { status().1 == ps_success }, fn(dot) {
             let _ = dot.width(view::Live::Is(Some(6.0))).height(view::Live::Is(Some(6.0))).radius(view::Live::Is(3.0)).ground(view::Live::Is(ps_success))
           })
           let _ = st.box(fn(t) {
             let _ = t
             .words(view::Live::By(fn() { status().0 }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
+            .words_trim(view::Live::Is(true))
             .ink(view::Live::By(fn() { status().1 }))
           })
         })
       })
     }
-    service("Google 翻译", fn() { tr("免费、不用 Key；偶尔会被限流") }, fn() { provider() == "google" }, fn() {
+    service("Google 翻译", fn() { tr("免费，偶尔会被限流") }, fn() { provider() == "google" }, fn() {
       (tr("不用 Key"), set_muted)
     }, fn() {
       if provider() != "google" {
+        tr_test_invalidate()
         change_settings(fn(s) { Settings::{ ..s, tr_provider: "google" } })
       }
     })
@@ -1486,6 +1501,7 @@ fn translate_page(p : view::View) -> Unit {
       }
     }, fn() {
       if provider() == "google" {
+        tr_test_invalidate()
         change_settings(fn(s) { Settings::{ ..s, tr_provider: s.tr_llm } })
       }
     })
@@ -1502,7 +1518,7 @@ fn translate_page(p : view::View) -> Unit {
             _ => 0
           }
         }, fn(i) {
-          tr_tested.set(("", false, ""))
+          tr_test_invalidate()
           change_settings(fn(s) { Settings::{ ..s, tr_provider: tr_llms[i], tr_llm: tr_llms[i] } })
         })
       })
@@ -1544,7 +1560,7 @@ fn translate_page(p : view::View) -> Unit {
               }
               0
             }, fn(i) {
-              tr_tested.set(("", false, ""))
+              tr_test_invalidate()
               if i < ms.length() {
                 other_model.set(false)
                 change_settings(fn(s) { tr_with_model(s, s.tr_llm, ms[i].0) })
@@ -1564,7 +1580,7 @@ fn translate_page(p : view::View) -> Unit {
         })
       })
       set_row(more, "", fn(r) {
-        small_button(r, fn() { if tr_testing.get() { tr("测试中…") } else { tr("测试一下") } }, tr_test)
+        small_button(r, fn() { if tr_testing.get() { tr("测试中…") } else { tr("测试一下") } }, tr_test, disabled=fn() { tr_testing.get() })
       }, note=fn() {
         let (who, _, said) = tr_tested.get()
         if who == llm() { said } else { tr("用一句话试试 Key 和模型能不能用") }

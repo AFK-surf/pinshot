@@ -486,7 +486,7 @@ fn tool_group_button(
     .lies_along(view::Live::Is(view::Lies::Middle))
     .presses(view::Live::Is(true))
     .cursor(view::Live::By(fn() { if dim() { None } else { Some(view::Cursor::Hand) } }))
-    .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr(label_fn()))) }))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr(label_fn()), selected=on())) }))
     .on_press(fn() {
       if tip {
         tips.dismiss()
@@ -497,7 +497,9 @@ fn tool_group_button(
       }
     })
     .ground(view::Live::By(fn() {
-      if b.pressed() && !dim() {
+      if strong && !dim() {
+        ps_action_bg(b, hov())
+      } else if b.pressed() && !dim() {
         0xFFFFFF2CL
       } else if has_slider && on() {
         0L
@@ -517,7 +519,7 @@ fn tool_group_button(
         if dim() {
           0xFFFFFF66L
         } else if strong {
-          ps_success
+          ps_action_ink
         } else {
           mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, dmax(act.shown(b), hov() * 0.6))
         }
@@ -614,7 +616,7 @@ fn sub_tool_strip(left_slot : view::View, shown_grp : signals::Signal[Int]) -> U
         .cursor(view::Live::By(fn() { if has() { Some(view::Cursor::Hand) } else { None } }))
         .says(view::Live::By(fn() {
           match sub_tool_of(shown_grp.get(), i) {
-            Some(w) => Some(view::said(view::Role::Button, label=tr(tool_label(w))))
+            Some(w) => Some(view::said(view::Role::Button, label=tr(tool_label(w)), selected=is_on()))
             None => None
           }
         }))
@@ -661,6 +663,7 @@ fn sub_tool_strip(left_slot : view::View, shown_grp : signals::Signal[Int]) -> U
             }
           },
           done=fn() { done.get() },
+          filled=is_on,
           optical=desktop_tokens::Optical::Auto,
         )
       })

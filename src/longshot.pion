@@ -157,13 +157,13 @@ fn long_out() -> Unit {
   let k = mon_scale.untracked()
   let part : Rect = Rect::{ x: m.x + r.x, y: m.y + r.y, w: r.w, h: r.h }
   if part.w < 16 || part.h < 72 {
-    toast(tr("选区太小，不能长截图"))
+    toast(tr("选区太小，不能长截图"), kind=ToastKind::Error)
     return
   }
   close_capture()
   let begun = ps_long_begin(part.x, part.y, part.w, part.h)
   if begun <= 0 {
-    toast(if begun == -1 { tr("没有录屏权限，无法长截图") } else { tr("选区太小，不能长截图") })
+    toast(if begun == -1 { tr("没有录屏权限，无法长截图") } else { tr("选区太小，不能长截图") }, kind=ToastKind::Error)
     return
   }
   ps_capture_open(1)
@@ -1079,14 +1079,14 @@ fn long_preview_viewport(page : view::View) -> Unit {
         .on_press(long_jump_live)
         .ground(view::Live::By(fn() {
           if jump.pressed() {
-            0x233852F5L
+            0x2E3138F5L
           } else if jump.pointed() {
-            0x2A476AF5L
+            0x272A30F5L
           } else {
-            0x1D2D42EEL
+            0x1E2025EEL
           }
         }))
-        .edge(view::Live::Is((1.0, 0x2F9BFF88L)))
+        .edge(view::Live::Is((1.0, 0xFFFFFF33L)))
         .shadow(view::Live::Is((4.0, 1.5, 0x00000055L)))
         long_direction(jump, fn() { true })
         let _ = jump.box(fn(t) {
@@ -1095,8 +1095,9 @@ fn long_preview_viewport(page : view::View) -> Unit {
             let pct = long_scroll_pct()
             let go = if long_dir.get() < 0 { tr("回到顶部") } else { tr("回到底部") }
             "\{pct}% · " + go
-          }), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 600, line: 16.0, wrap: false })
-          .ink(view::Live::Is(ps_highlight))
+          }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 16.0, wrap: false })
+          .words_trim(view::Live::Is(true))
+          .ink(view::Live::Is(set_ink))
         })
       })
     })
@@ -1121,15 +1122,15 @@ fn long_pill_button(
     tactile_press(b, live=live)
     let _ = b
     .row(view::Live::Is(true))
-    .gap(view::Live::Is(5.0))
+    .gap(view::Live::Is(6.0))
     .height(view::Live::Is(Some(28.0)))
-    .padding(view::Live::Is((9.0, 0.0, 11.0, 0.0)))
+    .padding(view::Live::Is((10.0, 0.0, 12.0, 0.0)))
     .radius(view::Live::Is(ps_control_r))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
     .presses(view::Live::Is(true))
     .cursor(view::Live::By(fn() { if dim() { None } else { Some(view::Cursor::Hand) } }))
-    .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=a11y())) }))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=a11y(), selected=lit())) }))
     .on_press(fn() {
       if !dim() {
         done.set(done.untracked() + 1)
@@ -1142,7 +1143,7 @@ fn long_pill_button(
       } else if danger() {
         mix_rgba(0xD4333938L, 0xD4333952L, hov())
       } else if lit() {
-        mix_rgba(0x2F9BFF29L, 0x2F9BFF3DL, hov())
+        mix_rgba(0xFFFFFF2EL, 0xFFFFFF3DL, hov())
       } else if b.pressed() {
         0xFFFFFF2CL
       } else {
@@ -1153,7 +1154,7 @@ fn long_pill_button(
       if danger() && !dim() {
         (1.0, 0xF8717199L)
       } else if lit() && !dim() {
-        (1.0, 0x2F9BFF7AL)
+        (1.0, 0xFFFFFF44L)
       } else {
         (1.0, 0xFFFFFF22L)
       }
@@ -1164,7 +1165,7 @@ fn long_pill_button(
       } else if danger() {
         ps_danger
       } else if lit() {
-        ps_highlight
+        0xFFFFFFFFL
       } else {
         0xDCDEE4FFL
       }
@@ -1173,18 +1174,19 @@ fn long_pill_button(
       Some(t) => {
         let _ = desktop_ui::IconTurnGlyph(b, turn=t, size=14.0, ink_by=ink, optical=desktop_tokens::Optical::Auto)
       }
-      None => ps_glyph_by(b, icon, 14.0, ink, done=fn() { done.get() }, optical=desktop_tokens::Optical::Auto)
+      None => ps_glyph_by(b, icon, 14.0, ink, done=fn() { done.get() }, filled=lit, optical=desktop_tokens::Optical::Auto)
     }
     let _ = b.box(fn(t) {
       let _ = t
       .words(view::Live::By(label), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
+      .words_trim(view::Live::Is(true))
       .ink(view::Live::By(fn() {
         if dim() {
           0xFFFFFF44L
         } else if danger() {
           ps_danger
         } else if lit() {
-          ps_highlight
+          0xFFFFFFFFL
         } else {
           set_ink
         }
@@ -1217,16 +1219,17 @@ fn long_copy_button(bar : view::View) -> Unit {
     })
     .ground(view::Live::By(fn() {
       if !live() {
-        0x1472E055L
+        0xFFFFFF22L
       } else {
         ps_action_bg(b, hov())
       }
     }))
-    ps_glyph(b, "check", 16.0, fn() { 0xFFFFFFFFL }, done=fn() { done.get() })
+    ps_glyph(b, "check", 16.0, fn() { if live() { ps_action_ink } else { 0xFFFFFF66L } }, done=fn() { done.get() })
     let _ = b.box(fn(t) {
       let _ = t
       .words(view::Live::By(fn() { tr("复制") }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 600, line: 18.0, wrap: false })
-      .ink(view::Live::Is(0xFFFFFFFFL))
+      .words_trim(view::Live::Is(true))
+      .ink(view::Live::By(fn() { if live() { ps_action_ink } else { 0xFFFFFF66L } }))
     })
   })
 }

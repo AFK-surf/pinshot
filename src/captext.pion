@@ -107,7 +107,7 @@ fn cap_copy_text(p : Pin) -> Unit {
   log("capture text copied: \{str_chars(text).length()} chars")
   close_capture()
   if test_to == "" {
-    toast(tr("已复制"))
+    toast(tr("已复制"), kind=ToastKind::Success)
   }
 }
 

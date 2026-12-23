@@ -35,9 +35,10 @@ let ps_warning : Int64 = 0xF5A524FFL
 let ps_danger : Int64 = 0xFF7B80FFL
 let ps_danger_fill : Int64 = 0xD43339FFL
 let ps_danger_hover : Int64 = 0xE5484DFFL
-let ps_primary : Int64 = 0x1472E0FFL
-let ps_primary_hover : Int64 = 0x1E80F0FFL
-let ps_primary_press : Int64 = 0x0E5EC0FFL
+let ps_primary : Int64 = 0xF2F3F6FFL
+let ps_primary_hover : Int64 = 0xFFFFFFFFL
+let ps_primary_press : Int64 = 0xDCE0E8FFL
+let ps_action_ink : Int64 = 0x121317FFL
 
 fn ps_suite_preset() -> desktop_tokens::SuitePreset {
   desktop_tokens::SuitePreset::{
@@ -61,10 +62,11 @@ fn ps_acrylic(
   solid~ : Int64 = ps_panel_bg,
   edge~ : Int64 = ps_panel_edge,
   shadow~ : (Double, Double, Int64) = ps_panel_shadow,
-  tint_alpha~ : Double = 0.68,
+  tint_alpha~ : Double = 0.80,
   blur~ : Double = desktop_tokens::frost_blur,
   shares~ : Bool = false,
 ) -> Unit {
+  let opaque_solid = solid | 0xFFL
   let _ = v
   .glass(view::Live::By(fn() {
     if v.glass_solid() {
@@ -72,16 +74,16 @@ fn ps_acrylic(
     } else {
       Some(paint::Glass::frosted(
         blur~,
-        tint=desktop_tokens::with_alpha(solid | 0xFFL, tint_alpha),
-        solid=solid | 0xFFL,
-        saturation=desktop_tokens::frost_saturation,
-        rim_edge=1.0,
-        rim_lit=0.14,
+        tint=desktop_tokens::with_alpha(opaque_solid, tint_alpha),
+        solid=opaque_solid,
+        saturation=1.10,
+        rim_edge=0.0,
+        rim_lit=0.12,
         shares_capture=shares,
       ))
     }
   }))
-  .ground(view::Live::By(fn() { if v.glass_solid() { solid } else { 0L } }))
+  .ground(view::Live::By(fn() { if v.glass_solid() { opaque_solid } else { 0L } }))
   .edge(view::Live::Is((1.0, edge)))
   .shadow(view::Live::Is(shadow))
 }
