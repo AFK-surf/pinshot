@@ -1,3 +1,5 @@
+import "desktop_tokens"
+import "desktop_ui"
 import "hostapi"
 import "json"
 import "pixels"
@@ -1356,27 +1358,24 @@ fn translate_page(p : view::View) -> Unit {
       let _ = wrap
       .width(view::Live::Is(Some(300.0)))
       .shrink(view::Live::Is(0.0))
-      .height(view::Live::Is(Some(ps_control_h)))
-      .lies_along(view::Live::Is(view::Lies::Middle))
-      .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
-      .radius(view::Live::Is(ps_control_r))
-      .ground(view::Live::Is(0x141518FFL))
-      .edge(view::Live::By(fn() { (1.0, if f.focused() { ps_focus } else { 0xFFFFFF24L }) }))
-      let node = ui::field(
-        wrap,
-        f,
-        placeholder_by=hint,
-        font_size=12.5,
-        line=17.0,
-        max_lines=1,
-        color=set_ink,
-        placeholder_color=0x7E8594FFL,
-        caret_color=ps_focus,
-        secret~,
-        trim=true,
-        edited=fn(t) { set(t.trim()) },
-      )
-      ignore(node)
+      if secret {
+        let _ = desktop_ui::PasswordField(
+          wrap,
+          field=f,
+          placeholder=hint,
+          size=desktop_tokens::FieldSize::M,
+          on_change=fn(t) { set(t.trim()) },
+        )
+      } else {
+        let _ = desktop_ui::Input(
+          wrap,
+          field=f,
+          placeholder=hint,
+          size=desktop_tokens::FieldSize::M,
+          clear=true,
+          on_change=fn(t) { set(t.trim()) },
+        )
+      }
     })
   }
   let has_key = fn() { tr_key_for(settings.get(), llm()) != "" }
@@ -1409,20 +1408,14 @@ fn translate_page(p : view::View) -> Unit {
           .words(view::Live::By(fn() { tr_lang_name(settings.get().tr_target) }), look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 500, line: 17.0, wrap: false })
           .ink(view::Live::Is(set_ink))
         })
-        let _ = dd.box(fn(c) {
-          let _ = c
-          .width(view::Live::Is(Some(10.0)))
-          .height(view::Live::Is(Some(10.0)))
-          .picture(view::Live::Is(Some(glyph("chevron-down"))))
-          .tint(view::Live::Is(set_muted))
-        })
+        ps_glyph(dd, "chevron-down", 12.0, fn() { set_muted })
       })
     })
   })
   set_group(p, "翻译服务", fn(g) {
     let service = fn(name : String, note : () -> String, on : () -> Bool, status : () -> (String, Int64), pick : () -> Unit) {
       if set_card_rows.v > 0 {
-        let _ = g.box(fn(sep) { let _ = sep.height(view::Live::Is(Some(1.0))).ground(view::Live::Is(0xFFFFFF14L)) })
+        let _ = desktop_ui::Separator(g, tone=desktop_ui::SeparatorTone::Cut)
       }
       set_card_rows.v += 1
       let _ = g.box(fn(row) {

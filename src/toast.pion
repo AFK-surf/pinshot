@@ -40,6 +40,7 @@ fn toast(text : String) -> Unit {
 }
 
 fn toast_window(root : view::View) -> Unit {
+  ps_provide_suite(root)
   root.reacts(fn() { toast_generation.get() }, fn(generation) {
     let _ = root.at_moment(root.cause_at() + 1600.0, fn() {
       if toast_wid.v != 0 && generation == toast_generation.untracked() {
@@ -58,17 +59,31 @@ fn toast_window(root : view::View) -> Unit {
     .lies_along(view::Live::Is(view::Lies::Start))
     let _ = g.box(fn(pill) {
       let _ = pill
+      .row(view::Live::Is(true))
+      .gap(view::Live::Is(8.0))
       .min_height(view::Live::Is(Some(34.0)))
       .max_width(view::Live::Is(Some(toast_w - 2.0 * toast_pad_x)))
-      .padding(view::Live::Is((16.0, 8.0, 16.0, 8.0)))
+      .padding(view::Live::Is((14.0, 8.0, 16.0, 8.0)))
       .radius(view::Live::Is(ps_panel_r))
       .ground(view::Live::Is(ps_panel_bg))
       .edge(view::Live::Is((1.0, ps_panel_edge)))
       .shadow(view::Live::Is(ps_panel_shadow))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Middle))
+      let is_ok = fn() {
+        let s = toast_text.get()
+        s == tr("已复制") || s.starts_with("Copied")
+      }
+      ps_glyph_by(
+        pill,
+        fn() { if is_ok() { "check" } else { "info" } },
+        15.0,
+        fn() { if is_ok() { ps_success } else { ps_highlight } },
+        done=fn() { toast_generation.get() },
+      )
       let _ = pill.box(fn(t) {
         let _ = t
+        .shrink(view::Live::Is(1.0))
         .words(view::Live::By(fn() { toast_text.get() }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 18.0, wrap: true })
         .ink(view::Live::Is(0xF3F5F8FFL))
       })

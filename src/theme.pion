@@ -1,3 +1,8 @@
+import "desktop_tokens"
+import "desktop_ui"
+import "signals"
+import "view"
+
 let set_ink : Int64 = 0xF5F6F8FFL
 
 let set_muted : Int64 = 0xB2B7C2FFL
@@ -31,6 +36,152 @@ let ps_danger_hover : Int64 = 0xE5484DFFL
 let ps_primary : Int64 = 0x1472E0FFL
 let ps_primary_hover : Int64 = 0x1E80F0FFL
 let ps_primary_press : Int64 = 0x0E5EC0FFL
+
+fn ps_suite_preset() -> desktop_tokens::SuitePreset {
+  desktop_tokens::SuitePreset::{
+    ..desktop_tokens::SuitePreset::default(),
+    style: desktop_tokens::DesktopStyle::Sera,
+    base: desktop_tokens::BaseColor::Zinc,
+    accent: desktop_tokens::AccentColor::Blue,
+    cta: desktop_tokens::CtaSource::Accent,
+    icons: desktop_tokens::IconStyle::Invar,
+    dark: true,
+    feel: if reduce_motion() {
+      desktop_tokens::MotionFeel::Instant
+    } else {
+      desktop_tokens::MotionFeel::Restrained
+    },
+  }
+}
+
+let ps_suite_provided : view::Lent[Bool] = view::Lent::new()
+
+fn ps_provide_suite(root : view::View) -> Unit {
+  if root.lent(ps_suite_provided) == Some(true) {
+    return
+  }
+  let _ = root.lends(ps_suite_provided, true)
+  desktop_tokens::provide_suite(root, ps_suite_preset)
+  desktop_ui::provide_words(root, fn() {
+    if english.get() { desktop_ui::Words::en() } else { desktop_ui::Words::zh() }
+  })
+}
+
+fn ps_invar_icon(name : String) -> Option[String] {
+  match name {
+    "select" => Some("mouse-pointer")
+    "box" => Some("square")
+    "oval" => Some("circle")
+    "arrow" => Some("arrow-up-right")
+    "line" => Some("minus")
+    "pen" => Some("pen")
+    "highlighter" => Some("highlighter")
+    "eraser" => Some("eraser")
+    "blur" => Some("droplet")
+    "number" => Some("hash")
+    "words" => Some("doc-type")
+    "beautify" => Some("sparkles")
+    "ocr" => Some("scan")
+    "undo" => Some("undo")
+    "redo" => Some("redo")
+    "pin" => Some("pin")
+    "save" => Some("download")
+    "folder" => Some("folder")
+    "close" => Some("close")
+    "back" => Some("chevron-left")
+    "check" => Some("check")
+    "up" => Some("arrow-up")
+    "down" => Some("arrow-down")
+    "chevron-down" => Some("chevron-down")
+    "copy" => Some("copy")
+    "top" => Some("arrow-up")
+    "pause" => Some("pause-filled")
+    "play" => Some("play-filled")
+    "trim" => Some("scissors")
+    "record" => Some("circle-dot")
+    "stop" => Some("stop")
+    "speaker" => Some("volume-high")
+    "speaker-off" => Some("volume-mute")
+    "keycap" => Some("keyboard")
+    "reset" => Some("rotate-ccw")
+    "translate" => Some("languages")
+    "settings" => Some("settings")
+    "capture" => Some("crop")
+    "globe" => Some("globe")
+    "info" => Some("info")
+    "quit" => Some("log-out")
+    "warn" => Some("alert-circle-filled")
+    "warn-tri" => Some("alert-triangle")
+    "grip" => Some("grip-vertical")
+    _ => None
+  }
+}
+
+fn ps_glyph(
+  parent : view::View,
+  name : String,
+  size : Double,
+  ink_by : () -> Int64,
+  done? : () -> Int,
+  active? : () -> Bool,
+  act? : () -> Bool,
+  brisk~ : Bool = true,
+  place~ : Bool = false,
+  optical~ : desktop_tokens::Optical = desktop_tokens::Optical::Off,
+) -> Unit {
+  match ps_invar_icon(name) {
+    Some(invar_name) => {
+      let _ = desktop_ui::AnimatedGlyph(
+        parent,
+        name=invar_name,
+        size~,
+        ink_by~,
+        done?=done,
+        active?=active,
+        act?=act,
+        brisk~,
+        place~,
+        optical~,
+      )
+    }
+    None => {
+      let _ = parent.box(fn(g) {
+        let _ = g
+        .width(view::Live::Is(Some(size)))
+        .height(view::Live::Is(Some(size)))
+        .shrink(view::Live::Is(0.0))
+        .points(view::Live::Is(false))
+        .picture(view::Live::Is(Some(glyph(name))))
+        .tint(view::Live::By(ink_by))
+      })
+    }
+  }
+}
+
+fn ps_glyph_by(
+  parent : view::View,
+  name_fn : () -> String,
+  size : Double,
+  ink_by : () -> Int64,
+  done? : () -> Int,
+  optical~ : desktop_tokens::Optical = desktop_tokens::Optical::Off,
+) -> Unit {
+  let _ = parent.box(fn(slot) {
+    let _ = slot
+    .width(view::Live::Is(Some(size)))
+    .height(view::Live::Is(Some(size)))
+    .shrink(view::Live::Is(0.0))
+    .points(view::Live::Is(false))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .lies_along(view::Live::Is(view::Lies::Middle))
+    slot.pick(name_fn, fn(b, n) {
+      let _ = b.lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
+      if n != "" {
+        ps_glyph(b, n, size, ink_by, done?=done, optical~)
+      }
+    }, at_once=true)
+  })
+}
 
 fn ps_feedback(b : view::View) -> () -> Double {
   hig_focus(b)
@@ -69,38 +220,17 @@ fn ps_segments(
 }
 
 fn choice(parent : view::View, names : Array[String], at : () -> Int, pick : (Int) -> Unit) -> Unit {
-  ps_segments(parent, at, fn(seg, views) {
-    for i, name in names {
-      let _ = seg.box(fn(b) {
-        views[i] = b
-        let hov = smooth_hover(b)
-        let act = motion::eased_on(b, fn() { at() == i }, motion_tween(130.0))
-        hig_focus(b)
-        let _ = b
-        .height(view::Live::Is(Some(ps_control_h - 4.0)))
-        .padding(view::Live::Is((9.0, 0.0, 9.0, 0.0)))
-        .radius(view::Live::Is(6.0))
-        .lines_up(view::Live::Is(Some(view::Along::Middle)))
-        .lies_along(view::Live::Is(view::Lies::Middle))
-        .presses(view::Live::Is(true))
-        .cursor(view::Live::Is(Some(view::Cursor::Hand)))
-        .says(view::Live::By(fn() { Some(view::said(view::Role::Radio, label=tr(name), selected=at() == i)) }))
-        .on_press(fn() { pick(i) })
-        .ground(view::Live::By(fn() {
-          if at() == i {
-            0L
-          } else if b.pressed() {
-            0xFFFFFF18L
-          } else {
-            mix_rgba(0L, 0xFFFFFF0FL, hov())
-          }
-        }))
-        let _ = b.box(fn(t) {
-          let _ = t
-          .words(view::Live::By(fn() { tr(name) }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
-          .ink(view::Live::By(fn() { mix_rgba(set_muted, set_ink, dmax(act.shown(t), hov() * 0.45)) }))
-        })
-      })
-    }
-  }, snap=fn() { settings_tab.get() })
+  let _ = desktop_ui::Segmented(
+    parent,
+    labels=fn() {
+      let out : Array[String] = []
+      for name in names {
+        out.push(tr(name))
+      }
+      out
+    },
+    selected=at,
+    on_select=pick,
+    size=desktop_ui::SegmentedSize::Compact,
+  )
 }

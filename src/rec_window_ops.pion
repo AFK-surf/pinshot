@@ -956,6 +956,7 @@ fn rec_handoff(root : view::View, shell : view::View) -> Unit {
 fn rec_window(root : view::View) -> Unit {
   rec_ui.root = Some(root)
   root.tree.hand_over_presses(false)
+  ps_provide_suite(root)
   root.reacts(fn() {
     let (key, pw, ph) = rec.trim_frame_pending.get()
     if key != "" && root.image_ready(key, (if pw > ph { pw } else { ph }).to_double()) {

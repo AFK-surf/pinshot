@@ -1,3 +1,5 @@
+import "desktop_tokens"
+import "desktop_ui"
 import "kit"
 import "signals"
 import "ui"
@@ -674,18 +676,15 @@ fn long_meta_label() -> String {
 
 fn long_direction(row : view::View, show : () -> Bool) -> Unit {
   let _ = row.box(fn(ic) {
-    let _ = ic
-    .laid_nowhere(view::Live::By(fn() { !show() || long_dir.get() == 0 }))
-    .width(view::Live::Is(Some(14.0)))
-    .height(view::Live::Is(Some(14.0)))
-    .picture(view::Live::By(fn() { Some(glyph(if long_dir.get() < 0 { "up" } else { "down" })) }))
-    .tint(view::Live::Is(set_ink))
+    let _ = ic.laid_nowhere(view::Live::By(fn() { !show() || long_dir.get() == 0 })).shrink(view::Live::Is(0.0))
+    ps_glyph_by(ic, fn() { if long_dir.get() < 0 { "up" } else { "down" } }, 14.0, fn() { set_ink })
   })
 }
 
 fn long_window(root : view::View) -> Unit {
   long_root.v = Some(root)
   root.tree.hand_over_presses(false)
+  ps_provide_suite(root)
   root.reacts(fn() {
     let (key, pw, ph) = long_pending.get()
     if key != "" && root.image_ready(key, (if pw > ph { pw } else { ph }).to_double()) {
@@ -799,6 +798,7 @@ fn long_window(root : view::View) -> Unit {
         fn() { long_paused.get() },
         fn() { long_stopped.get() || long_full.get() || long_exporting.get() },
         long_toggle_pause,
+        turn=desktop_ui::IconTurn::PlayPause(fn() { !long_paused.get() }),
       )
       long_pill_button(
         ctrl,
@@ -1112,10 +1112,12 @@ fn long_pill_button(
   dim : () -> Bool,
   press : () -> Unit,
   danger~ : () -> Bool  = fn() { false },
+  turn? : desktop_ui::IconTurn,
 ) -> Unit {
   let _ = row.box(fn(b) {
     let live = fn() { !dim() }
     let hov = smooth_hover(b, live=live)
+    let done = signals::signal(0)
     tactile_press(b, live=live)
     let _ = b
     .row(view::Live::Is(true))
@@ -1128,7 +1130,12 @@ fn long_pill_button(
     .presses(view::Live::Is(true))
     .cursor(view::Live::By(fn() { if dim() { None } else { Some(view::Cursor::Hand) } }))
     .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=a11y())) }))
-    .on_press(fn() { if !dim() { press() } })
+    .on_press(fn() {
+      if !dim() {
+        done.set(done.untracked() + 1)
+        press()
+      }
+    })
     .ground(view::Live::By(fn() {
       if dim() {
         0xFFFFFF06L
@@ -1151,23 +1158,23 @@ fn long_pill_button(
         (1.0, 0xFFFFFF22L)
       }
     }))
-    let _ = b.box(fn(g) {
-      let _ = g
-      .width(view::Live::Is(Some(14.0)))
-      .height(view::Live::Is(Some(14.0)))
-      .picture(view::Live::By(fn() { Some(glyph(icon())) }))
-      .tint(view::Live::By(fn() {
-        if dim() {
-          0xFFFFFF44L
-        } else if danger() {
-          ps_danger
-        } else if lit() {
-          ps_highlight
-        } else {
-          0xDCDEE4FFL
-        }
-      }))
-    })
+    let ink = fn() {
+      if dim() {
+        0xFFFFFF44L
+      } else if danger() {
+        ps_danger
+      } else if lit() {
+        ps_highlight
+      } else {
+        0xDCDEE4FFL
+      }
+    }
+    match turn {
+      Some(t) => {
+        let _ = desktop_ui::IconTurnGlyph(b, turn=t, size=14.0, ink_by=ink, optical=desktop_tokens::Optical::Auto)
+      }
+      None => ps_glyph_by(b, icon, 14.0, ink, done=fn() { done.get() }, optical=desktop_tokens::Optical::Auto)
+    }
     let _ = b.box(fn(t) {
       let _ = t
       .words(view::Live::By(label), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
@@ -1190,6 +1197,7 @@ fn long_copy_button(bar : view::View) -> Unit {
   let _ = bar.box(fn(b) {
     let live = fn() { long_h.get() > 0 && !long_exporting.get() }
     let hov = smooth_hover(b, live=live)
+    let done = signals::signal(0)
     tactile_press(b, live=live)
     let _ = b
     .row(view::Live::Is(true))
@@ -1201,7 +1209,12 @@ fn long_copy_button(bar : view::View) -> Unit {
     .presses(view::Live::Is(true))
     .cursor(view::Live::By(fn() { if !live() { None } else { Some(view::Cursor::Hand) } }))
     .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("复制") + " " + ps_tip_shortcut("Enter"))) }))
-    .on_press(fn() { if long_h.untracked() > 0 && !long_exporting.untracked() { long_copy() } })
+    .on_press(fn() {
+      if long_h.untracked() > 0 && !long_exporting.untracked() {
+        done.set(done.untracked() + 1)
+        long_copy()
+      }
+    })
     .ground(view::Live::By(fn() {
       if !live() {
         0x1472E055L
@@ -1209,9 +1222,7 @@ fn long_copy_button(bar : view::View) -> Unit {
         ps_action_bg(b, hov())
       }
     }))
-    let _ = b.box(fn(g) {
-      let _ = g.width(view::Live::Is(Some(16.0))).height(view::Live::Is(Some(16.0))).picture(view::Live::Is(Some(glyph("check")))).tint(view::Live::Is(0xFFFFFFFFL))
-    })
+    ps_glyph(b, "check", 16.0, fn() { 0xFFFFFFFFL }, done=fn() { done.get() })
     let _ = b.box(fn(t) {
       let _ = t
       .words(view::Live::By(fn() { tr("复制") }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 600, line: 18.0, wrap: false })

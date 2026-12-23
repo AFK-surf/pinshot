@@ -396,13 +396,7 @@ fn rec_video(ed : view::View, idle_alpha : (view::View) -> Double) -> Unit {
         .scale(view::Live::By(fn() {
           if timeline.playing.get() { 0.85 } else { 0.96 + 0.04 * hov() }
         }))
-        let _ = play_ov.box(fn(ic) {
-          let _ = ic
-          .width(view::Live::Is(Some(18.0)))
-          .height(view::Live::Is(Some(18.0)))
-          .picture(view::Live::Is(Some(glyph("play"))))
-          .tint(view::Live::Is(0xFFFFFFFFL))
-        })
+        ps_glyph(play_ov, "play", 18.0, fn() { 0xFFFFFFFFL }, optical=desktop_tokens::Optical::Auto)
       })
 
       let _ = frame.box(fn(pills) {
@@ -436,12 +430,7 @@ fn rec_video(ed : view::View, idle_alpha : (view::View) -> Double) -> Unit {
             .ink(view::Live::Is(0xF2F4F8FFL))
           })
           cur_pill.show(fn() { rec.master_audio.get() }, fn(sp_ic) {
-            let _ = sp_ic
-            .width(view::Live::Is(Some(11.0)))
-            .height(view::Live::Is(Some(11.0)))
-            .shrink(view::Live::Is(0.0))
-            .picture(view::Live::Is(Some(glyph("speaker"))))
-            .tint(view::Live::Is(0xC9CED9FFL))
+            ps_glyph(sp_ic, "speaker", 11.0, fn() { 0xC9CED9FFL })
           }, at_once=true)
         })
         pills.show(rec_is_trimmed, fn(rst) {
@@ -477,14 +466,7 @@ fn rec_video(ed : view::View, idle_alpha : (view::View) -> Double) -> Unit {
             .words(view::Live::By(fn() { rec_fmt_secs_tenth(rec_trim_dur_ms()) }), look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 600, line: 14.0, wrap: false })
             .ink(view::Live::Is(0xFDE68AFFL))
           })
-          let _ = rst.box(fn(ic) {
-            let _ = ic
-            .width(view::Live::Is(Some(10.0)))
-            .height(view::Live::Is(Some(10.0)))
-            .shrink(view::Live::Is(0.0))
-            .picture(view::Live::Is(Some(glyph("undo"))))
-            .tint(view::Live::By(fn() { mix_rgba(0xFDE68AB0L, 0xFDE68AFFL, hov()) }))
-          })
+          ps_glyph(rst, "undo", 11.0, fn() { mix_rgba(0xFDE68AB0L, 0xFDE68AFFL, hov()) })
         }, at_once=true)
       })
 
@@ -542,14 +524,7 @@ fn rec_video(ed : view::View, idle_alpha : (view::View) -> Double) -> Unit {
           }
         }))
         .edge(view::Live::By(fn() { if rec_ui.confirm_discard.get() { (1.0, 0xFCA5A588L) } else { (1.0, 0xFFFFFF1AL) } }))
-        let _ = cb.box(fn(g) {
-          let _ = g
-          .width(view::Live::Is(Some(12.0)))
-          .height(view::Live::Is(Some(12.0)))
-          .shrink(view::Live::Is(0.0))
-          .picture(view::Live::Is(Some(glyph("close"))))
-          .tint(view::Live::By(fn() { if rec_ui.confirm_discard.get() { 0xFFFFFFFFL } else { mix_rgba(0xC9CED9FFL, 0xFFFFFFFFL, hov()) } }))
-        })
+        ps_glyph(cb, "close", 12.0, fn() { if rec_ui.confirm_discard.get() { 0xFFFFFFFFL } else { mix_rgba(0xC9CED9FFL, 0xFFFFFFFFL, hov()) } })
         cb.show(fn() { rec_ui.confirm_discard.get() }, fn(lbl) {
           let _ = lbl
           .shrink(view::Live::Is(0.0))
@@ -607,13 +582,13 @@ fn rec_timeline(ed : view::View, stage_w : () -> Double, idle_alpha : (view::Vie
           mix_rgba(0xFFFFFF12L, 0xFFFFFF22L, hov())
         }
       }))
-      let _ = pb.box(fn(ic) {
-        let _ = ic
-        .width(view::Live::Is(Some(14.0)))
-        .height(view::Live::Is(Some(14.0)))
-        .picture(view::Live::By(fn() { Some(glyph(if timeline.playing.get() { "pause" } else { "play" })) }))
-        .tint(view::Live::Is(0xFFFFFFFFL))
-      })
+      let _ = desktop_ui::IconTurnGlyph(
+        pb,
+        turn=desktop_ui::IconTurn::PlayPause(fn() { timeline.playing.get() }),
+        size=15.0,
+        ink_by=fn() { 0xFFFFFFFFL },
+        optical=desktop_tokens::Optical::Auto,
+      )
     })
 
     let _ = tl_row.box(fn(track) {
@@ -1008,14 +983,7 @@ fn rec_export_bar(ed : view::View, stage_w : () -> Double, idle_alpha : (view::V
           .words(view::Live::By(rec_opts_summary), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false })
           .ink(view::Live::By(fn() { mix_rgba(0xC9CED9FFL, 0xFFFFFFFFL, if rec_ui.opts_open.get() { 1.0 } else { hov() }) }))
         })
-        let _ = chip.box(fn(ic) {
-          let _ = ic
-          .width(view::Live::Is(Some(10.0)))
-          .height(view::Live::Is(Some(10.0)))
-          .shrink(view::Live::Is(0.0))
-          .picture(view::Live::Is(Some(glyph("chevron-down"))))
-          .tint(view::Live::Is(0x8E96A6FFL))
-        })
+        ps_glyph(chip, "chevron-down", 11.0, fn() { 0x8E96A6FFL })
       })
     })
 
@@ -1053,14 +1021,7 @@ fn rec_export_bar(ed : view::View, stage_w : () -> Double, idle_alpha : (view::V
         let _ = done_v.gap(view::Live::Is(1.0)).lines_up(view::Live::Is(Some(view::Along::End)))
         let _ = done_v.box(fn(l1) {
           let _ = l1.row(view::Live::Is(true)).gap(view::Live::Is(4.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).shrink(view::Live::Is(0.0))
-          let _ = l1.box(fn(ck) {
-            let _ = ck
-            .width(view::Live::Is(Some(10.0)))
-            .height(view::Live::Is(Some(10.0)))
-            .shrink(view::Live::Is(0.0))
-            .picture(view::Live::Is(Some(glyph("check"))))
-            .tint(view::Live::Is(ps_success))
-          })
+          ps_glyph(l1, "check", 11.0, fn() { ps_success })
           let _ = l1.box(fn(t) {
             let _ = t
             .shrink(view::Live::Is(0.0))
@@ -1130,6 +1091,7 @@ fn rec_export_bar(ed : view::View, stage_w : () -> Double, idle_alpha : (view::V
           _ => tr("导出")
         }
       }
+      let pri_done = signals::signal(0)
       let _ = pri
       .row(view::Live::Is(true))
       .gap(view::Live::Is(5.0))
@@ -1144,6 +1106,7 @@ fn rec_export_bar(ed : view::View, stage_w : () -> Double, idle_alpha : (view::V
       .cursor(view::Live::Is(Some(view::Cursor::Hand)))
       .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=if rec_exporting.get() { tr("取消编码") } else { label() })) }))
       .on_press(fn() {
+        pri_done.set(pri_done.untracked() + 1)
         match rec.phase.untracked() {
           Exporting => ps_rec_export_cancel()
           Saved => rec_copy_current_file(close_after=true)
@@ -1171,18 +1134,27 @@ fn rec_export_bar(ed : view::View, stage_w : () -> Double, idle_alpha : (view::V
         }))
       }, at_once=true)
       pri.show(fn() { !rec_exporting.get() }, fn(ic) {
-        let _ = ic
-        .width(view::Live::Is(Some(13.0)))
-        .height(view::Live::Is(Some(13.0)))
-        .shrink(view::Live::Is(0.0))
-        .picture(view::Live::By(fn() {
-          Some(glyph(match rec.phase.get() {
-            Saved => if output.copied_note.get() { "check" } else { "copy" }
-            ExportFailed => "reset"
-            _ => "save"
-          }))
-        }))
-        .tint(view::Live::By(fn() { mix_rgba(0xFFFFFFFFL, 0x121317FFL, ok_p.shown(ic)) }))
+        let ink = fn() { mix_rgba(0xFFFFFFFFL, 0x121317FFL, ok_p.shown(ic)) }
+        ic.pick(fn() { rec.phase.get() == RecPhase::Saved }, fn(slot, saved) {
+          if saved {
+            let _ = desktop_ui::IconTurnGlyph(
+              slot,
+              turn=desktop_ui::IconTurn::CopyCheck(fn() { output.copied_note.get() }),
+              size=13.0,
+              ink_by=ink,
+              optical=desktop_tokens::Optical::Auto,
+            )
+          } else {
+            ps_glyph_by(
+              slot,
+              fn() { if rec.phase.get() == RecPhase::ExportFailed { "reset" } else { "save" } },
+              13.0,
+              ink,
+              done=fn() { pri_done.get() },
+              optical=desktop_tokens::Optical::Auto,
+            )
+          }
+        }, at_once=true, contents=true)
       }, at_once=true)
       let _ = pri.box(fn(t) {
         let _ = t

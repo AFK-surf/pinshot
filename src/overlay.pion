@@ -402,6 +402,7 @@ fn overlay_arm_discard(why : String, at~ : Option[(Double, Double)] = None) -> U
 fn overlay_window(root : view::View) -> Unit {
   overlay_root.v = Some(root)
   root.tree.hand_over_presses(false)
+  ps_provide_suite(root)
   let _ = root.ground(view::Live::Is(0x000000FFL)).keymap(view::Live::By(fn() { overlay_keys(settings.get().confirm_key) }))
   overlay_actions(root)
   // (seen once its first frame with the picture is on the screen: on Windows ps_cloak(0, 0) uncloaks inside
@@ -788,20 +789,7 @@ fn size_label(stage : view::View) -> Unit {
           }
         }
       }))
-      let _ = dc.box(fn(ic) {
-        let _ = ic
-        .width(view::Live::Is(Some(16.0)))
-        .height(view::Live::Is(Some(16.0)))
-        .picture(view::Live::Is(Some(pixels::Vector::{
-          w: 16.0,
-          h: 16.0,
-          layers: [
-            stroke_layer("M8 2.2 14.2 13H1.8L8 2.2Z", ps_danger, 1.5),
-            stroke_layer("M8 6.1v3.2", 0xFFF5F5FFL, 1.6),
-            fill_layer(circle_path(8.0, 11.2, 0.9), 0xFFF5F5FFL),
-          ],
-        })))
-      })
+      ps_glyph(dc, "warn-tri", 16.0, fn() { ps_danger })
       let _ = dc.box(fn(t) {
         let _ = t
         .words(view::Live::By(fn() {
@@ -1536,13 +1524,12 @@ fn capture_hint(stage : view::View) -> Unit {
       .ground(view::Live::Is(ps_badge_bg))
       .edge(view::Live::Is((1.0, ps_badge_edge)))
       .shadow(view::Live::Is(ps_badge_shadow))
-      let _ = pill.box(fn(g) {
-        let _ = g
-        .width(view::Live::Is(Some(18.0)))
-        .height(view::Live::Is(Some(18.0)))
-        .picture(view::Live::By(fn() { Some(if capture_recording.get() { glyph("record") } else { tr_glyph() }) }))
-        .tint(view::Live::By(fn() { if capture_recording.get() { ps_danger } else { ps_highlight } }))
-      })
+      ps_glyph_by(
+        pill,
+        fn() { if capture_recording.get() { "record" } else { "translate" } },
+        16.0,
+        fn() { if capture_recording.get() { ps_danger } else { ps_highlight } },
+      )
       let _ = pill.box(fn(t) {
         let _ = t
         .words(view::Live::By(fn() { tr(if capture_recording.get() { "选择要录屏的区域" } else { "选择要翻译的区域" }) }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 17.0, wrap: false })

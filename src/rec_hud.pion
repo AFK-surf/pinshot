@@ -28,9 +28,14 @@ fn rec_icon_btn(
   danger~ : () -> Bool = fn() { false },
   tint_lit~ : Int64 = ps_highlight,
   bg_lit~ : Int64 = 0x2F9BFF29L,
+  turn? : desktop_ui::IconTurn,
 ) -> Unit {
   let _ = row.box(fn(b) {
-    let hov = rec_button(b, size, rad, label_fn, keys, dim, press)
+    let done = signals::signal(0)
+    let hov = rec_button(b, size, rad, label_fn, keys, dim, fn() {
+      done.set(done.untracked() + 1)
+      press()
+    })
     let _ = b.ground(view::Live::By(fn() {
       if dim() {
         0L
@@ -45,23 +50,23 @@ fn rec_icon_btn(
       }
     }))
     .edge(view::Live::By(fn() { if !dim() && danger() { (1.0, 0xFCA5A588L) } else { (0.0, 0L) } }))
-    let _ = b.box(fn(g) {
-      let _ = g
-      .width(view::Live::Is(Some(16.0)))
-      .height(view::Live::Is(Some(16.0)))
-      .picture(view::Live::By(fn() { Some(glyph(glyph_fn())) }))
-      .tint(view::Live::By(fn() {
-        if dim() {
-          0xFFFFFF66L
-        } else if danger() {
-          0xFFFFFFFFL
-        } else if lit() {
-          tint_lit
-        } else {
-          mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, hov())
-        }
-      }))
-    })
+    let ink = fn() {
+      if dim() {
+        0xFFFFFF66L
+      } else if danger() {
+        0xFFFFFFFFL
+      } else if lit() {
+        tint_lit
+      } else {
+        mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, hov())
+      }
+    }
+    match turn {
+      Some(t) => {
+        let _ = desktop_ui::IconTurnGlyph(b, turn=t, size=15.0, ink_by=ink, optical=desktop_tokens::Optical::Auto)
+      }
+      None => ps_glyph_by(b, glyph_fn, 15.0, ink, done=fn() { done.get() }, optical=desktop_tokens::Optical::Auto)
+    }
   })
 }
 
@@ -80,7 +85,11 @@ fn rec_action_btn(
   dim~ : () -> Bool = fn() { false },
 ) -> Unit {
   let _ = row.box(fn(b) {
-    let hov = rec_button(b, size, rad, label_fn, keys, dim, press)
+    let done = signals::signal(0)
+    let hov = rec_button(b, size, rad, label_fn, keys, dim, fn() {
+      done.set(done.untracked() + 1)
+      press()
+    })
     let _ = b.ground(view::Live::By(fn() {
       if dim() {
         0xFFFFFF14L
@@ -99,11 +108,7 @@ fn rec_action_btn(
       None => ()
     }
     match glyph_name {
-      Some(gn) => {
-        let _ = b.box(fn(g) {
-          let _ = g.width(view::Live::Is(Some(15.0))).height(view::Live::Is(Some(15.0))).shrink(view::Live::Is(0.0)).picture(view::Live::Is(Some(glyph(gn)))).tint(view::Live::Is(0xFFFFFFFFL))
-        })
-      }
+      Some(gn) => ps_glyph(b, gn, 15.0, fn() { 0xFFFFFFFFL }, done=fn() { done.get() }, optical=desktop_tokens::Optical::Auto)
       None => ()
     }
   })
@@ -137,6 +142,7 @@ fn rec_button(
 }
 
 fn rec_reveal_button(sh : view::View, size : Double, icon : Double) -> Unit {
+  let done = signals::signal(0)
   let hov = smooth_hover(sh)
   tactile_press(sh, sink_px=0.9)
   hig_focus(sh)
@@ -156,20 +162,14 @@ fn rec_reveal_button(sh : view::View, size : Double, icon : Double) -> Unit {
   .cursor(view::Live::Is(Some(view::Cursor::Hand)))
   .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("显示"))) }))
   .on_press(fn() {
+    done.set(done.untracked() + 1)
     let p = output.path.untracked()
     if p != "" {
       ps_reveal(p)
     }
   })
   .ground(view::Live::By(fn() { if sh.pressed() { 0xFFFFFF2CL } else { mix_rgba(0xFFFFFF16L, 0xFFFFFF26L, hov()) } }))
-  let _ = sh.box(fn(ic) {
-    let _ = ic
-    .width(view::Live::Is(Some(icon)))
-    .height(view::Live::Is(Some(icon)))
-    .shrink(view::Live::Is(0.0))
-    .picture(view::Live::Is(Some(glyph("folder"))))
-    .tint(view::Live::By(fn() { mix_rgba(0xE2E6F0FFL, 0xFFFFFFFFL, hov()) }))
-  })
+  ps_glyph(sh, "folder", icon, fn() { mix_rgba(0xE2E6F0FFL, 0xFFFFFFFFL, hov()) }, done=fn() { done.get() })
 }
 
 fn rec_discard_warning(content : view::View) -> Unit {
@@ -357,12 +357,7 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
           }))
         })
         fps_b.show(fn() { rec.phase.get() == RecPhase::Ready }, fn(ch) {
-          let _ = ch
-          .width(view::Live::Is(Some(10.0)))
-          .height(view::Live::Is(Some(10.0)))
-          .shrink(view::Live::Is(0.0))
-          .picture(view::Live::Is(Some(glyph("chevron-down"))))
-          .tint(view::Live::By(fn() { if rec_ui.fps_open.get() { 0xFFFFFFFFL } else { mix_rgba(0xA6ADBCFFL, 0xE2E6F0FFL, hov()) } }))
+          ps_glyph(ch, "chevron-down", 10.0, fn() { if rec_ui.fps_open.get() { 0xFFFFFFFFL } else { mix_rgba(0xA6ADBCFFL, 0xE2E6F0FFL, hov()) } })
         }, at_once=true)
       })
 
@@ -424,6 +419,7 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
           keys=fn() { "Space" },
           tint_lit=ps_warning,
           bg_lit=0xF5A52426L,
+          turn=desktop_ui::IconTurn::PlayPause(fn() { rec.phase.get() == RecPhase::Recording }),
         )
       }, at_once=true)
       let _ = r.box(fn(acts) {
@@ -523,6 +519,7 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
 
 fn rec_fps_window(root : view::View) -> Unit {
   root.tree.hand_over_presses(false)
+  ps_provide_suite(root)
   let _ = root.keymap(view::Live::Is(view::Keymap::new([rec_binding(ui::key_escape, "cancel", 0)])))
   let _ = root.on_action("cancel", fn(_) {
     rec_ui.fps_open.set(false)
@@ -543,6 +540,7 @@ fn rec_fps_window(root : view::View) -> Unit {
 
 fn rec_size_window(root : view::View) -> Unit {
   root.tree.hand_over_presses(false)
+  ps_provide_suite(root)
   let _ = root.keymap(view::Live::Is(rec_keys(editor=false)))
   let _ = root.on_action("cancel", fn(_) {
     if rec_ui.aspect_open.untracked() {
@@ -583,18 +581,6 @@ fn rec_size_window(root : view::View) -> Unit {
       let drag_px : signals::Ref[Double] = signals::ref_new(0.0)
       let drag_py : signals::Ref[Double] = signals::ref_new(0.0)
       let drag_rect : signals::Ref[Rect] = signals::ref_new(Rect::{ x: 0, y: 0, w: 0, h: 0 })
-      let grip : pixels::Vector = {
-        w: 6.0,
-        h: 10.0,
-        layers: [
-          fill_layer(circle_path(1.5, 2.0, 0.9), 0xFFFFFFFFL),
-          fill_layer(circle_path(4.5, 2.0, 0.9), 0xFFFFFFFFL),
-          fill_layer(circle_path(1.5, 5.0, 0.9), 0xFFFFFFFFL),
-          fill_layer(circle_path(4.5, 5.0, 0.9), 0xFFFFFFFFL),
-          fill_layer(circle_path(1.5, 8.0, 0.9), 0xFFFFFFFFL),
-          fill_layer(circle_path(4.5, 8.0, 0.9), 0xFFFFFFFFL),
-        ],
-      }
       let _ = l.box(fn(mv) {
         let hov = smooth_hover(mv, ms=100.0)
         let _ = mv
@@ -650,14 +636,7 @@ fn rec_size_window(root : view::View) -> Unit {
             view::DragIs::Up | view::DragIs::Off => dragging.set(false)
           }
         }, whole=true)
-        let _ = mv.box(fn(g) {
-          let _ = g
-          .width(view::Live::Is(Some(6.0)))
-          .height(view::Live::Is(Some(10.0)))
-          .shrink(view::Live::Is(0.0))
-          .picture(view::Live::Is(Some(grip)))
-          .tint(view::Live::By(fn() { if dragging.get() { 0xFFFFFFFFL } else { mix_rgba(0xFFFFFF55L, 0xFFFFFFAAL, hov()) } }))
-        })
+        ps_glyph(mv, "grip", 11.0, fn() { if dragging.get() { 0xFFFFFFFFL } else { mix_rgba(0xFFFFFF55L, 0xFFFFFFAAL, hov()) } })
         let _ = mv.box(fn(t) {
           let _ = t
           .words(view::Live::By(fn() {
@@ -728,12 +707,7 @@ fn rec_fps_menu_view(dd_wrap : view::View) -> Unit {
           .ink(view::Live::By(fn() { if on() { 0xFFFFFFFFL } else { mix_rgba(0xC4CAD8FFL, set_ink, hov()) } }))
         })
         item.show(on, fn(ck) {
-          let _ = ck
-          .width(view::Live::Is(Some(12.0)))
-          .height(view::Live::Is(Some(12.0)))
-          .shrink(view::Live::Is(0.0))
-          .picture(view::Live::Is(Some(glyph("check"))))
-          .tint(view::Live::Is(ps_highlight))
+          ps_glyph(ck, "check", 12.0, fn() { ps_highlight })
         }, at_once=true)
       })
     }

@@ -1,3 +1,5 @@
+import "desktop_tokens"
+import "desktop_ui"
 import "hostapi"
 import "json"
 import "pixels"
@@ -818,11 +820,10 @@ fn ocr_bar_width(p : Pin) -> Double {
   }
   if ready {
     let mut widest = 0.0
-    for s in ["复制全部", "复制选中", "复制译文"] {
+    for s in ["复制全部", "复制选中", "复制译文", "已复制"] {
       widest = dmax(widest, m(s, 12.0))
     }
-    widest = dmax(widest, m("已复制", 12.0) + 18.0)
-    parts.push(widest + 20.0)
+    parts.push(widest + 18.0 + 20.0)
   }
   if words {
     parts.push(m("全选", 12.0) + 18.0)
@@ -890,6 +891,7 @@ fn ocr_bar_window(what : String) -> (view::View) -> Unit {
 }
 
 fn ocr_floating_bar(root : view::View, p : Pin, pad~ : Double = 6.0) -> Unit {
+  ps_provide_suite(root)
   let tips = kit::TipLayer::new()
   let _ = root.box(fn(o) {
     let _ = o
@@ -974,14 +976,13 @@ fn ocr_floating_bar(root : view::View, p : Pin, pad~ : Double = 6.0) -> Unit {
         .ground(view::Live::By(fn() {
           if copied() { ps_success_fill } else { ps_action_bg(cb, hov()) }
         }))
-        let _ = cb.box(fn(ic) {
-          let _ = ic
-          .laid_nowhere(view::Live::By(fn() { !copied() }))
-          .width(view::Live::Is(Some(14.0)))
-          .height(view::Live::Is(Some(14.0)))
-          .picture(view::Live::Is(Some(glyph("check"))))
-          .tint(view::Live::Is(0xFFFFFFFFL))
-        })
+        let _ = desktop_ui::IconTurnGlyph(
+          cb,
+          turn=desktop_ui::IconTurn::CopyCheck(copied),
+          size=14.0,
+          ink_by=fn() { 0xFFFFFFFFL },
+          optical=desktop_tokens::Optical::Auto,
+        )
         let _ = cb.box(fn(t) {
           let _ = t
           .words(view::Live::By(fn() {
@@ -1053,13 +1054,7 @@ fn ocr_floating_bar(root : view::View, p : Pin, pad~ : Double = 6.0) -> Unit {
             mix_rgba(0L, 0xFFFFFF16L, hov())
           }
         }))
-        let _ = xb.box(fn(ic) {
-          let _ = ic
-          .width(view::Live::Is(Some(12.5)))
-          .height(view::Live::Is(Some(12.5)))
-          .picture(view::Live::Is(Some(glyph("close"))))
-          .tint(view::Live::By(fn() { mix_rgba(0x9FA7B5FFL, 0xFFFFFFFFL, hov()) }))
-        })
+        ps_glyph(xb, "close", 13.0, fn() { mix_rgba(0x9FA7B5FFL, 0xFFFFFFFFL, hov()) })
       })
     })
   })
@@ -1067,15 +1062,6 @@ fn ocr_floating_bar(root : view::View, p : Pin, pad~ : Double = 6.0) -> Unit {
 }
 
 fn ocr_error_box(parent : view::View, p : Pin, wide : () -> Double, to_settings : () -> Unit) -> Unit {
-  let warn : pixels::Vector = {
-    w: 16.0,
-    h: 16.0,
-    layers: [
-      fill_layer(circle_path(8.0, 8.0, 8.0), ps_danger),
-      stroke_layer("M8 4.3v4.9", 0xFFFFFFFFL, 1.8),
-      fill_layer(circle_path(8.0, 11.7, 1.05), 0xFFFFFFFFL),
-    ],
-  }
   let _ = parent.box(fn(eb) {
     let _ = eb
     .width(view::Live::By(fn() { Some(wide()) }))
@@ -1091,12 +1077,8 @@ fn ocr_error_box(parent : view::View, p : Pin, wide : () -> Double, to_settings 
     let _ = eb.box(fn(top) {
       let _ = top.row(view::Live::Is(true)).gap(view::Live::Is(10.0)).lines_up(view::Live::Is(Some(view::Along::Start)))
       let _ = top.box(fn(ic) {
-        let _ = ic
-        .width(view::Live::Is(Some(16.0)))
-        .height(view::Live::Is(Some(16.0)))
-        .shrink(view::Live::Is(0.0))
-        .offset(view::Live::Is((0.0, 1.0)))
-        .picture(view::Live::Is(Some(warn)))
+        let _ = ic.shrink(view::Live::Is(0.0)).offset(view::Live::Is((0.0, 1.0)))
+        ps_glyph(ic, "warn", 16.0, fn() { ps_danger })
       })
       let _ = top.box(fn(t) {
         let _ = t
@@ -1299,35 +1281,8 @@ fn tr_lang_button(row : view::View, p : Pin, h : Double, wid : () -> Int, tips :
       .words(view::Live::By(name), look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 500, line: 16.0, wrap: false })
       .ink(view::Live::By(fn() { mix_rgba(0xC8CDD8FFL, 0xFFFFFFFFL, hov()) }))
     })
-    let _ = b.box(fn(c) {
-      let _ = c
-      .width(view::Live::Is(Some(10.0)))
-      .height(view::Live::Is(Some(10.0)))
-      .picture(view::Live::Is(Some(glyph("chevron-down"))))
-      .tint(view::Live::By(fn() { mix_rgba(0x9FA7B5FFL, 0xFFFFFFFFL, hov()) }))
-    })
+    ps_glyph(b, "chevron-down", 12.0, fn() { mix_rgba(0x9FA7B5FFL, 0xFFFFFFFFL, hov()) })
   })
-}
-
-fn tr_glyph() -> pixels::Vector {
-  let layers : Array[pixels::VectorPath] = []
-  for d in ["M2.5 4.2h7.2", "M6.1 2.6v1.6", "M4.2 4.2c.6 2.5 2.3 4.4 4.9 5.4", "M8 4.2c-.6 2.5-2.3 4.4-5.1 5.4", "M9.8 15.6l2.9-7.1 2.9 7.1", "M10.8 13.2h3.8"] {
-    layers.push(stroke_layer(d, 0x000000FFL, 1.5))
-  }
-  { w: 18.0, h: 18.0, layers }
-}
-
-fn tr_spinner(t : Double) -> pixels::Vector {
-  let a0 = t / 700.0 * 2.0 * 3.141592653589793
-  let sb = StringBuilder::new()
-  let n = 24
-  for i in 0..=n {
-    let a = a0 + i.to_double() / n.to_double() * 4.4
-    let x = 9.0 + 6.0 * a.cos()
-    let y = 9.0 + 6.0 * a.sin()
-    sb.write_string((if i == 0 { "M" } else { "L" }) + num(x) + " " + num(y))
-  }
-  { w: 18.0, h: 18.0, layers: [stroke_layer(sb.to_string(), 0x000000FFL, 1.8)] }
 }
 
 fn tr_button(row : view::View, p : Pin, h : Double, tips : kit::TipLayer, capture~ : Bool = false) -> Unit {
@@ -1368,12 +1323,27 @@ fn tr_button(row : view::View, p : Pin, h : Double, tips : kit::TipLayer, captur
     } else {
       ps_tip_follow(tips, b, tip, view::Side::Top)
     }
-    let _ = b.box(fn(g) {
-      let _ = g
-      .width(view::Live::Is(Some(18.0)))
-      .height(view::Live::Is(Some(18.0)))
-      .picture(view::Live::By(fn() { if working() { Some(tr_spinner(p.tr_tick.get())) } else { Some(tr_glyph()) } }))
-      .tint(view::Live::By(fn() { if working() { ps_highlight } else { mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, hov()) } }))
+    let _ = b.box(fn(slot) {
+      let _ = slot
+      .width(view::Live::Is(Some(16.0)))
+      .height(view::Live::Is(Some(16.0)))
+      .shrink(view::Live::Is(0.0))
+      .points(view::Live::Is(false))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .lies_along(view::Live::Is(view::Lies::Middle))
+      slot.pick(working, fn(g, busy) {
+        if busy {
+          let _ = desktop_ui::AnimatedGlyph(
+            g,
+            name="progress-ring",
+            size=16.0,
+            active=working,
+            ink_by=fn() { ps_highlight },
+          )
+        } else {
+          ps_glyph(g, "translate", 16.0, fn() { mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, hov()) })
+        }
+      }, at_once=true, contents=true)
     })
   })
 }

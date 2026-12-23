@@ -1,3 +1,4 @@
+import "desktop_tokens"
 import "kit"
 import "motion"
 import "pixels"
@@ -478,6 +479,7 @@ fn tool_group_button(
     let live = fn() { !dim() }
     let hov = smooth_hover(b, live=live, ms=100.0)
     let act = motion::eased_on(b, on, motion_tween(120.0, ease=ui::Ease::Out))
+    let done = signals::signal(0)
     tactile_press(b, live=live, sink_px=1.0)
     let _ = b
     .width(view::Live::Is(Some(bar_button)))
@@ -493,6 +495,7 @@ fn tool_group_button(
         tips.dismiss()
       }
       if !dim() {
+        done.set(done.untracked() + 1)
         press()
       }
     })
@@ -509,21 +512,22 @@ fn tool_group_button(
     if tip {
       bar_tip_follow(tips, b, label_fn, keys=keys)
     }
-    let _ = b.box(fn(g) {
-      let _ = g
-      .width(view::Live::Is(Some(18.0)))
-      .height(view::Live::Is(Some(18.0)))
-      .picture(view::Live::By(fn() { Some(glyph(glyph_fn())) }))
-      .tint(view::Live::By(fn() {
+    ps_glyph_by(
+      b,
+      glyph_fn,
+      16.0,
+      fn() {
         if dim() {
           0xFFFFFF66L
         } else if strong {
           ps_success
         } else {
-          mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, dmax(act.shown(g), hov() * 0.6))
+          mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, dmax(act.shown(b), hov() * 0.6))
         }
-      }))
-    })
+      },
+      done=fn() { done.get() },
+      optical=desktop_tokens::Optical::Auto,
+    )
   })
 }
 
@@ -599,6 +603,7 @@ fn sub_tool_strip(left_slot : view::View, shown_grp : signals::Signal[Int]) -> U
           }
         }
         let hov = smooth_hover(b, live=has, ms=100.0)
+        let done = signals::signal(0)
         tactile_press(b, live=has, sink_px=1.0)
         let _ = b
         .laid_nowhere(view::Live::By(fn() { !has() }))
@@ -620,6 +625,7 @@ fn sub_tool_strip(left_slot : view::View, shown_grp : signals::Signal[Int]) -> U
           match sub_tool_of(g, i) {
             Some(w) => {
               tip_off()
+              done.set(done.untracked() + 1)
               pick_sub_tool(g, w)
             }
             None => ()
@@ -640,24 +646,25 @@ fn sub_tool_strip(left_slot : view::View, shown_grp : signals::Signal[Int]) -> U
             None => ""
           }
         }, sub=true)
-        let _ = b.box(fn(g) {
-          let _ = g
-          .width(view::Live::Is(Some(17.0)))
-          .height(view::Live::Is(Some(17.0)))
-          .picture(view::Live::By(fn() {
+        ps_glyph_by(
+          b,
+          fn() {
             match sub_tool_of(shown_grp.get(), i) {
-              Some(w) => Some(glyph(tool_glyph(w)))
-              None => None
+              Some(w) => tool_glyph(w)
+              None => ""
             }
-          }))
-          .tint(view::Live::By(fn() {
+          },
+          15.0,
+          fn() {
             if is_on() {
               0xFFFFFFFFL
             } else {
               mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, hov() * 0.6)
             }
-          }))
-        })
+          },
+          done=fn() { done.get() },
+          optical=desktop_tokens::Optical::Auto,
+        )
       })
     }
   })

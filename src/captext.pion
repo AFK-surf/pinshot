@@ -258,6 +258,7 @@ fn cap_text_layer(stage : view::View) -> Unit {
 
 fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
   let _ = slot.box(fn(bar) {
+    ps_provide_suite(bar)
     bar_panel(bar, bar_corner, bare=true)
     let _ = bar
     .row(view::Live::Is(true))
