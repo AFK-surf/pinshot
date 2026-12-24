@@ -60,7 +60,7 @@ phrase. The Microsoft Store handles updates. This build has no self-updater.
 
 **Keywords:** screenshot, screen capture, snipping, pin, annotate, screen recording, OCR, scrolling screenshot
 
-**What's new in this version:** Upgraded the UI to unified Invar components with frosted acrylic panels, animated Invar icons, crisp dark neutral switches and segmented controls, faster Pion scrolling capture and GIF encoding, and fixed a Windows capture overlay click-through freeze.
+**What's new in this version:** Fixed Windows 11 Settings and Welcome windows to use seamless full-height dark acrylic chrome with refined dividers and active navigation contrast, and guarded secondary window backdrop assignment.
 
 ## 中文商店介绍
 
@@ -89,4 +89,4 @@ Enter 复制、Ctrl+S 保存、Ctrl+T 贴图——贴图会一直浮在其他窗
 
 **关键词：** 截图、截屏、贴图、标注、长截图、录屏、文字识别
 
-**新版本说明：** 录屏后可先预览和裁剪，再复制或保存。
+**新版本说明：** 升级统一 Invar 组件与动态图标，优化 Windows 11 设置窗与欢迎窗全高深色磨砂外观与分隔线层次，并修复副窗亚克力渲染及截图点击穿透问题。
