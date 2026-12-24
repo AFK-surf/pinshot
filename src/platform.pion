@@ -1,5 +1,6 @@
 import "hostapi"
 import "json"
+import "keyring"
 import "ui"
 
 struct WorldSlot {
@@ -444,6 +445,42 @@ fn ps_open_url(s : String) -> Unit {
 }
 fn ps_tr_render(id : Int, pic : Bytes, spec : String, zh : Int) -> Int {
   c_ps_tr_render(id, bytes_data_ptr(pic), pic.length().to_int64(), str_data_ptr(spec), spec.length().to_int64(), zh)
+}
+
+let ps_secret_service : String = "org.motion-space.pinshot"
+
+fn ps_secret_ring() -> Option[keyring::Keyring] {
+  if ps_test_run() {
+    let off = ui::env("PINSHOT_TEST_NO_SECRET_STORE")
+    if off != "" && off != "0" {
+      return None
+    }
+    return Some(keyring::Keyring::file(file_in(ps_data_dir(), "secrets")))
+  }
+  Some(keyring::Keyring::system())
+}
+
+fn ps_secret_set(slot : String, secret : String) -> Bool {
+  guard ps_secret_ring() is Some(kr) else { return false }
+  if secret == "" {
+    match kr.delete(ps_secret_service, slot) {
+      Ok(_) => true
+      Err(_) => false
+    }
+  } else {
+    match kr.set_string(ps_secret_service, slot, secret) {
+      Ok(_) => ps_secret_get(slot) == secret
+      Err(_) => false
+    }
+  }
+}
+
+fn ps_secret_get(slot : String) -> String {
+  guard ps_secret_ring() is Some(kr) else { return "" }
+  match kr.get_string(ps_secret_service, slot) {
+    Ok(Some(v)) => v
+    _ => ""
+  }
 }
 fn close_window(wid : Int) -> Unit {
   ps_let_close(wid)

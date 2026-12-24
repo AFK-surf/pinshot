@@ -437,27 +437,42 @@ fn tr_key_for(s : Settings, p : String) -> String {
   }
 }
 
-fn tr_request_for(s : Settings, text : String, target : String, source~ : String = "") -> Result[TrRequest, String] {
+struct TrConfig {
+  provider : String
+  base : String
+  model : String
+  key : String
+}
+
+fn tr_config_of(s : Settings) -> TrConfig {
   let p = s.tr_provider
+  let base = if p == "custom" { s.tr_base.trim() } else { tr_default_base(p) }
+  let model = if tr_model_of(s, p).trim() != "" { tr_model_of(s, p).trim() } else { tr_default_model(p) }
+  TrConfig::{ provider: p, base, model, key: tr_key_for(s, p) }
+}
+
+fn tr_request_for_cfg(cfg : TrConfig, text : String, target : String, source~ : String = "") -> Result[TrRequest, String] {
+  let p = cfg.provider
   if p == "google" {
     return Ok(google_request(text, target))
   }
-  let key = tr_api_key(s)
-  if key == "" {
+  if cfg.key == "" {
     return Err(trn("还没填 {} 的 API Key：在设置 › 翻译里填写。", tr_provider_name(p)))
   }
-  let base = if p == "custom" { s.tr_base.trim() } else { tr_default_base(p) }
-  if base == "" {
+  if cfg.base == "" {
     return Err(tr("还没填自定义接口的地址：在设置 › 翻译里填写。"))
   }
-  let model = if tr_model_of(s, p).trim() != "" { tr_model_of(s, p).trim() } else { tr_default_model(p) }
-  if model == "" {
+  if cfg.model == "" {
     return Err(tr("还没填自定义接口用的模型：在设置 › 翻译里填写。"))
   }
-  if p == "openai" && base.contains("api.openai.com") {
-    return Ok(responses_request(base, model, key, text, target, source~))
+  if p == "openai" && cfg.base.contains("api.openai.com") {
+    return Ok(responses_request(cfg.base, cfg.model, cfg.key, text, target, source~))
   }
-  Ok(llm_request(base, model, key, text, target, source~))
+  Ok(llm_request(cfg.base, cfg.model, cfg.key, text, target, source~))
+}
+
+fn tr_request_for(s : Settings, text : String, target : String, source~ : String = "") -> Result[TrRequest, String] {
+  tr_request_for_cfg(tr_config_of(s), text, target, source~)
 }
 
 fn parse_google(body : String) -> TrAnswer {
@@ -552,7 +567,7 @@ fn tr_read_answer(p : String, status : Int, err : String, body : String) -> TrAn
     )
   }
   if status != 200 {
-    log("translate: \{p} answered \{status}: \{str_slice_bytes(body, 0, if body.length() > 200 { 200 } else { body.length() })}")
+    log("translate: \{p} answered \{status} (\{body.length()} bytes)")
   }
   let named = fn(zh : String) { str_replace_all(trn(zh, name), "{n}", status.to_string()) }
   if status == 401 || status == 403 {
@@ -653,21 +668,24 @@ let tr_id : signals::Ref[Int] = signals::ref_new(0)
 
 let tr_waiting : Map[Int, (String, (TrAnswer) -> Unit)] = Map::new()
 
-fn tr_http(text : String, target : String, done : (TrAnswer) -> Unit, source~ : String = "") -> Unit {
-  let s = settings.untracked()
-  match tr_request_for(s, text, target, source~) {
+fn tr_http_cfg(cfg : TrConfig, text : String, target : String, done : (TrAnswer) -> Unit, source~ : String = "") -> Unit {
+  match tr_request_for_cfg(cfg, text, target, source~) {
     Err(why) => done(TrFailed(why))
     Ok(r) => {
       tr_id.v += 1
       let id = tr_id.v
-      tr_waiting[id] = (s.tr_provider, done)
-      log("translate \{id}: \{s.tr_provider}, \{str_chars(text).length()} chars to \{target}")
+      tr_waiting[id] = (cfg.provider, done)
+      log("translate \{id}: \{cfg.provider}, \{str_chars(text).length()} chars to \{target}")
       if ps_http(id, r.verb, r.url, r.headers, r.body, r.timeout) == 0 {
         tr_waiting.remove(id)
         done(TrFailed(tr("接口地址要以 https:// 开头。")))
       }
     }
   }
+}
+
+fn tr_http(text : String, target : String, done : (TrAnswer) -> Unit, source~ : String = "") -> Unit {
+  tr_http_cfg(tr_config_of(settings.untracked()), text, target, done, source~)
 }
 
 fn http_told(id : Int, status : Int, err : String, text : String) -> Unit {
@@ -714,8 +732,9 @@ fn tr_lines_translated(
   done : (Result[Array[String], String]) -> Unit,
   source~ : String = "",
 ) -> Unit {
-  let llm = settings.untracked().tr_provider != "google"
-  tr_pieces_asked(lines, llm, alive, done, fn(text, answered) { tr_http(text, target, source~, answered) })
+  let cfg = tr_config_of(settings.untracked())
+  let llm = cfg.provider != "google"
+  tr_pieces_asked(lines, llm, alive, done, fn(text, answered) { tr_http_cfg(cfg, text, target, source~, answered) })
 }
 
 fn tr_pieces_asked(

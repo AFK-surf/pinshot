@@ -74,9 +74,10 @@ fn dropdown_unfold(
     carries=true,
   )
   let _ = slot
-  .height(view::Live::By(fn() { Some(full_h * p()) }))
+  .height(view::Live::Is(Some(full_h)))
   .shrink(view::Live::Is(0.0))
-  .clips(view::Live::By(fn() { p() < 0.995 }))
+  .clips(view::Live::Is(true), down=true)
+  .clips_past(view::Live::By(fn() { if p() >= 0.995 { 32.0 } else { 0.0 } }))
   .lines_up(view::Live::Is(Some(view::Along::Start)))
   let _ = slot.box(fn(panel) {
     let _ = panel

@@ -1,0 +1,242 @@
+import "desktop_audit"
+import "signals"
+import "ui"
+import "view"
+
+test "fenjue: multi-batch translation snapshots config against mid-flight settings changes" {
+  let saved = settings.untracked()
+  let s0 = Settings::{ ..default_settings(), tr_provider: "openai", tr_key_openai: "sk-snap-1" }
+  settings.set(s0)
+  let cfg = tr_config_of(settings.untracked())
+  assert_eq(cfg.provider, "openai")
+  assert_eq(cfg.key, "sk-snap-1")
+
+  let lines : Array[String] = []
+  let sb_big = StringBuilder::new()
+  for _ in 0..<250 {
+    sb_big.write_string("abcdefghij")
+  }
+  let big = sb_big.to_string()
+  for _ in 0..<3 {
+    lines.push(big)
+  }
+  let seen_providers : Array[String] = []
+  let seen_keys : Array[String] = []
+  let mut got_ok = false
+  tr_pieces_asked(lines, cfg.provider != "google", fn() { true }, fn(res) {
+    match res {
+      Ok(parts) => got_ok = parts.length() == 3
+      Err(_) => ()
+    }
+  }, fn(text, answered) {
+    match tr_request_for_cfg(cfg, text, "zh-CN") {
+      Ok(req) => {
+        seen_providers.push(cfg.provider)
+        seen_keys.push(if req.headers.contains("sk-snap-1") { "snap" } else { "other" })
+      }
+      Err(why) => panic("snapshot config failed: \{why}")
+    }
+    // Mutate global settings mid-flight between batches; subsequent batches must still use `cfg`.
+    settings.set(Settings::{ ..default_settings(), tr_provider: "google", tr_key_openai: "" })
+    let n = text.split("\n").length()
+    let sb = StringBuilder::new()
+    for i in 0..<n {
+      if i > 0 {
+        sb.write_char('\n')
+      }
+      sb.write_string("\{i + 1}. ok")
+    }
+    answered(TrDone(sb.to_string()))
+  })
+  assert_true(got_ok)
+  assert_true(seen_providers.length() >= 2)
+  for p in seen_providers {
+    assert_eq(p, "openai")
+  }
+  for k in seen_keys {
+    assert_eq(k, "snap")
+  }
+  settings.set(saved)
+}
+
+test "fenjue: secret store keeps API keys out of settings.json and migrates legacy plaintext" {
+  let d = default_settings()
+  let s = Settings::{
+    ..d,
+    tr_provider: "deepseek",
+    tr_llm: "deepseek",
+    tr_key_deepseek: "sk-ds-secret",
+    tr_key_openai: "sk-oa-secret",
+    tr_key_openrouter: "",
+    tr_key_custom: "sk-cu-secret",
+  }
+  let disk = settings_disk_copy(s)
+  let raw = settings_text(disk)
+  assert_true(!raw.contains("sk-ds-secret"))
+  assert_true(!raw.contains("sk-oa-secret"))
+  assert_true(!raw.contains("sk-cu-secret"))
+  let (restored, migrated0) = settings_load_secrets(settings_of(json_of(raw), d))
+  assert_eq(migrated0, false)
+  assert_eq(restored.tr_key_deepseek, "sk-ds-secret")
+  assert_eq(restored.tr_key_openai, "sk-oa-secret")
+  assert_eq(restored.tr_key_custom, "sk-cu-secret")
+
+  // Simulate legacy plaintext settings.json -> migrates into secret store.
+  let _ = ps_secret_set("tr_key_openrouter", "")
+  let legacy = Settings::{ ..d, tr_key_openrouter: "sk-or-legacy" }
+  let (after_mig, migrated1) = settings_load_secrets(legacy)
+  assert_eq(migrated1, true)
+  assert_eq(after_mig.tr_key_openrouter, "sk-or-legacy")
+  assert_eq(ps_secret_get("tr_key_openrouter"), "sk-or-legacy")
+
+  // Cleanup test secret slots.
+  for p in tr_llms {
+    assert_eq(ps_secret_set("tr_key_" + p, ""), true)
+    assert_eq(ps_secret_get("tr_key_" + p), "")
+  }
+}
+
+test "fenjue: sync OCR start failure clears tr_wanted and enters TrError" {
+  let p = new_pin("".to_bytes(), 10, 10)
+  p.tr_wanted.set(true)
+  pin_start_ocr(p)
+  assert_eq(p.tr_wanted.untracked(), false)
+  match p.ocr.untracked() {
+    PinOcr::Failed(_) => ()
+    _ => panic("expected PinOcr::Failed on empty OCR input")
+  }
+  match p.tr.untracked() {
+    TrError(why) => assert_true(why != "")
+    _ => panic("expected TrError after sync OCR failure with tr_wanted")
+  }
+  ui::forget_image(p.key_first)
+}
+
+test "fenjue: full pin stack allocates non-clobbering slots for single and batch close" {
+  let one = fn(slot : Int) {
+    Shelved::{ slot, x: slot, y: 0, w: 20, h: 20, zx: 1.0, zy: 1.0, turns: 0, flipped: false, alpha: 255, top: true }
+  }
+  let mut items : Array[Shelved] = []
+  for i in 0..<shelf_most {
+    items = shelf_push(items, one(i))
+  }
+  let (kept, slot) = shelf_room(items)
+  assert_eq(kept.length(), shelf_most - 1)
+  assert_eq(slot, shelf_most)
+  assert_true(!shelf_slot_in(items, slot))
+
+  // Batch closing 3 pins on a full 50-item stack avoids all 50 existing slots until commit.
+  let avoid : Array[Int] = []
+  for s in items {
+    avoid.push(s.slot)
+  }
+  let batch_slots : Array[Int] = []
+  for _ in 0..<3 {
+    let next_slot = shelf_free_slot_avoiding(items, avoid)
+    assert_true(next_slot >= shelf_most)
+    assert_true(!avoid.contains(next_slot))
+    avoid.push(next_slot)
+    batch_slots.push(next_slot)
+    items = shelf_push(items, one(next_slot))
+  }
+  assert_eq(batch_slots, [50, 51, 52])
+  let back = shelf_parse(shelf_text(items))
+  assert_eq(back.length(), shelf_most)
+  assert_eq(back[back.length() - 1].slot, 52)
+}
+
+test "fenjue: custom glyph table only keeps the four icons outside invar-component" {
+  for custom in ["focus", "mosaic", "mosaic-brush", "long"] {
+    assert_true(ps_invar_icon(custom).is_none())
+    assert_true(glyph(custom).layers.length() > 0)
+  }
+  for delegated in ["select", "box", "oval", "arrow", "pen", "undo", "pin", "save", "close", "check"] {
+    assert_true(ps_invar_icon(delegated).is_some())
+    assert_eq(glyph(delegated).layers.length(), 0)
+  }
+}
+
+test "fenjue: paused recording HUD reports status Paused instead of clickable fps button" {
+  let saved_phase = rec.phase.untracked()
+  let saved_fps = rec.fps.untracked()
+  let saved_en = english.untracked()
+  english.set(false)
+  rec.fps.set(60)
+  rec.phase.set(RecPhase::Ready)
+  let t = ui::Tester::tree(fn(root) {
+    ps_provide_suite(root)
+    let _ = root.box(fn(shell) { rec_hud(shell, fn(_) { () }) })
+  }, w=520.0, h=80.0, unnamed_press_held=false, fanout_limit=0)
+  t.frame(ms=200.0)
+  assert_true(t.query(view::Role::Button, label="60fps").is_some())
+  rec.phase.set(RecPhase::Paused)
+  t.frame(ms=200.0)
+  assert_true(t.query(view::Role::Button, label="60fps").is_none())
+  assert_true(t.query(view::Role::Status, label="已暂停").is_some())
+  t.dispose()
+  rec.phase.set(saved_phase)
+  rec.fps.set(saved_fps)
+  english.set(saved_en)
+}
+
+test "fenjue: dropdown_unfold animates with zero per-frame relayouts and settles idle" {
+  let open = signals::signal(false)
+  let holder : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root) {
+    holder.v = Some(root)
+    ps_provide_suite(root)
+    root.show(fn() { open.get() }, leave=motion_duration(115.0, reduce_motion()), fn(slot) {
+      dropdown_unfold(slot, 36.0, fn(panel) {
+        let _ = panel.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(36.0))).ground(view::Live::Is(0x222429FFL))
+      })
+    })
+  }, w=300.0, h=120.0, unnamed_press_held=false, fanout_limit=0)
+  t.frame(ms=30.0)
+  open.set(true)
+  t.frame(ms=16.0)
+  guard holder.v is Some(root) else { panic("missing root") }
+  let laid_before = root.tree.work().laid
+  for _ in 0..<12 {
+    t.frame(ms=16.0)
+  }
+  assert_eq(root.tree.work().laid - laid_before, 0)
+  t.frame(ms=300.0)
+  assert_eq(desktop_audit::host_frames_over(t, 2000.0), 0)
+  open.set(false)
+  t.frame(ms=16.0)
+  let laid_exit = root.tree.work().laid
+  for _ in 0..<6 {
+    t.frame(ms=16.0)
+  }
+  assert_eq(root.tree.work().laid - laid_exit, 0)
+  t.frame(ms=200.0)
+  assert_eq(desktop_audit::host_frames_over(t, 2000.0), 0)
+  t.dispose()
+}
+
+test "fenjue: keys page updates clear-shortcut hint when tray icon is hidden" {
+  let saved = settings.untracked()
+  let saved_tab = settings_tab.untracked()
+  let saved_en = english.untracked()
+  settings.set(Settings::{ ..default_settings(), show_tray: false })
+  settings_tab.set(1)
+  for platform in [0, 3] {
+    for en in [false, true] {
+      english.set(en)
+      let t = ui::Tester::tree(settings_window, w=680.0, h=700.0, platform=platform, begun=init_key_choices, unnamed_press_held=false)
+      t.frame(ms=400.0)
+      assert_eq(t.words_over_faults().length(), 0)
+      let want = if platform == 0 {
+        tr("点 × 清空；当前已隐藏菜单栏图标，清空后可从聚焦搜索或应用程序再次打开 PinShot。")
+      } else {
+        tr("点 × 清空；当前已隐藏托盘图标，清空后可从开始菜单再次打开 PinShot。")
+      }
+      assert_true(t.find(want).is_some())
+      t.dispose()
+    }
+  }
+  init_key_choices()
+  settings.set(saved)
+  settings_tab.set(saved_tab)
+  english.set(saved_en)
+}

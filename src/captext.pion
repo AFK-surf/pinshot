@@ -98,16 +98,26 @@ fn cap_copy_text(p : Pin) -> Unit {
   if text == "" {
     return
   }
+  let generation = frozen_n.v
   let test_to = ui::env("PINSHOT_TEST_COPY")
-  if test_to != "" {
-    let _ = ps_write_file(test_to + ".txt", text.to_bytes())
-  } else {
-    hostapi::clipboard_set(text)
+  let finish = fn(ok : Bool) {
+    if !capturing.untracked() || frozen_n.v != generation {
+      return
+    }
+    if !ok {
+      toast(tr("复制文字失败"), kind=ToastKind::Error)
+      return
+    }
+    log("capture text copied: \{str_chars(text).length()} chars")
+    close_capture()
+    if test_to == "" {
+      toast(tr("已复制"), kind=ToastKind::Success)
+    }
   }
-  log("capture text copied: \{str_chars(text).length()} chars")
-  close_capture()
-  if test_to == "" {
-    toast(tr("已复制"), kind=ToastKind::Success)
+  if test_to != "" {
+    finish(ps_write_file(test_to + ".txt", text.to_bytes()) == 1)
+  } else {
+    hostapi::clipboard_set_then(text, finish)
   }
 }
 
@@ -117,24 +127,46 @@ fn cap_copy_picture(p : Pin) -> Unit {
     copy_out()
     return
   }
-  let png = pin_out_picture(p)
-  shutter()
-  copy_picture(png)
-  log("copy picture \{p.w}x\{p.h}: \{png.length()} bytes")
-  if settings.untracked().keep_copies {
-    write_picture_file(file_in(settings.untracked().save_dir, file_name()), png)
+  if exporting.v != "" {
+    return
   }
-  close_capture()
+  exporting.v = "copy"
+  let generation = frozen_n.v
+  let png = pin_out_picture(p)
+  copy_picture_then(png, fn(ok) {
+    if exporting.v == "copy" {
+      exporting.v = ""
+    }
+    if !capturing.untracked() || frozen_n.v != generation {
+      return
+    }
+    if !ok {
+      toast(tr("复制图片失败"), kind=ToastKind::Error)
+      return
+    }
+    shutter()
+    log("copy picture \{p.w}x\{p.h}: \{png.length()} bytes")
+    if settings.untracked().keep_copies {
+      if !write_picture_file(file_in(settings.untracked().save_dir, file_name()), png) {
+        toast(tr("已复制，但保存到文件夹失败"), kind=ToastKind::Error)
+      }
+    }
+    close_capture()
+  })
 }
 
 fn cap_text_pin(p : Pin) -> Unit {
   guard sel.untracked() is Some(r) else { return }
   let m = mon.v
+  if !show_pin(p, m.x + r.x, m.y + r.y, keep_on_fail=true) {
+    toast(tr("无法打开贴图窗口"), kind=ToastKind::Error)
+    return
+  }
   cap_text.set(None)
-  show_pin(p, m.x + r.x, m.y + r.y)
   if p.wid.v > 0 && (p.tr.untracked() is TrWorking || p.tr_wanted.untracked()) {
     tr_wave_start(p)
   }
+  shutter()
   close_capture()
 }
 
@@ -372,6 +404,7 @@ fn bar_swap(col : view::View, main : (view::View) -> Unit) -> Unit {
     let _ = swap.box(fn(m) {
       let _ = m
       .shrink(view::Live::Is(0.0))
+      .points(view::Live::By(fn() { !cap_text_on() }))
       .alpha(view::Live::By(fn() {
         let t = tw.shown(m)
         dmax(0.0, 1.0 - t * 1.6)
@@ -382,6 +415,7 @@ fn bar_swap(col : view::View, main : (view::View) -> Unit) -> Unit {
     swap.show(cap_text_on, leave=motion_duration(170.0, reduce_motion()), fn(slot) {
       let _ = slot
       .over(view::Live::Is(true))
+      .points(view::Live::By(cap_text_on))
       .lines_up(view::Live::Is(Some(view::Along::End)))
       .lies_along(view::Live::Is(view::Lies::Middle))
       let _ = slot.box(fn(t) {

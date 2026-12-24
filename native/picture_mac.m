@@ -61,7 +61,7 @@ uint8_t *ps_picture_oriented(const uint8_t *pic, int64_t pic_len, int32_t turns,
     }
     CGBitmapInfo info = kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaPremultipliedFirst;
     CGColorSpaceRef own = CGImageGetColorSpace(img);
-    CGColorSpaceRef space = own && CGColorSpaceGetModel(own) == kCGColorSpaceModelRGB
+    CGColorSpaceRef space = (!shown && own && CGColorSpaceGetModel(own) == kCGColorSpaceModelRGB)
                                 ? CGColorSpaceRetain(own)
                                 : CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     uint32_t *src = calloc(w * h, 4);
@@ -87,16 +87,15 @@ uint8_t *ps_picture_oriented(const uint8_t *pic, int64_t pic_len, int32_t turns,
     }
     turns = ((turns % 4) + 4) % 4;
     size_t ow = turns % 2 ? h : w, oh = turns % 2 ? w : h;
-    size_t head = shown && opaque ? 54 : 0;
-    uint8_t *buf = malloc(head + ow * oh * 4);
-    if (!buf) {
+    size_t pix_bytes = ow * oh * 4;
+    uint32_t *pix = malloc(pix_bytes);
+    if (!pix) {
       free(src);
       CGColorSpaceRelease(space);
       return ps_buf_empty();
     }
-    uint32_t *dst = (uint32_t *)(buf + head);
     for (size_t y = 0; y < oh; y++) {
-      uint32_t *row = dst + y * ow;
+      uint32_t *row = pix + y * ow;
       for (size_t x = 0; x < ow; x++) {
         size_t mx, my;
         switch (turns) {
@@ -110,11 +109,18 @@ uint8_t *ps_picture_oriented(const uint8_t *pic, int64_t pic_len, int32_t turns,
     }
     free(src);
     uint8_t *out;
-    if (head) {
-      ps_bmp_header(buf, (int32_t)ow, (int32_t)oh);
-      out = ps_buf_from_bytes(buf, (uint32_t)(54 + ow * oh * 4));
+    if (shown && opaque) {
+      uint8_t *bmp = malloc(54 + pix_bytes);
+      if (bmp) {
+        ps_bmp_header(bmp, (int32_t)ow, (int32_t)oh);
+        memcpy(bmp + 54, pix, pix_bytes);
+        out = ps_buf_from_bytes(bmp, (uint32_t)(54 + pix_bytes));
+        free(bmp);
+      } else {
+        out = ps_buf_empty();
+      }
     } else {
-      CGContextRef oc = CGBitmapContextCreate(dst, ow, oh, 8, ow * 4, space,
+      CGContextRef oc = CGBitmapContextCreate(pix, ow, oh, 8, ow * 4, space,
                                               opaque ? kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst
                                                      : info);
       CGImageRef oimg = oc ? CGBitmapContextCreateImage(oc) : NULL;
@@ -124,7 +130,7 @@ uint8_t *ps_picture_oriented(const uint8_t *pic, int64_t pic_len, int32_t turns,
       if (oc)
         CGContextRelease(oc);
     }
-    free(buf);
+    free(pix);
     CGColorSpaceRelease(space);
     return out;
   }

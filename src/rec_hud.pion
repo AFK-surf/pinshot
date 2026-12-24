@@ -316,9 +316,14 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
         .radius(view::Live::Is(style_btn_corner))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
-        .presses(view::Live::Is(true))
+        .presses(view::Live::By(fn() { rec.phase.get() == RecPhase::Ready }))
         .cursor(view::Live::By(fn() { if rec.phase.get() == RecPhase::Ready { Some(view::Cursor::Hand) } else { None } }))
-        .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label="\{rec.fps.get()}fps")) }))
+        .says(view::Live::By(fn() {
+          let ph = rec.phase.get()
+          let role = if ph == RecPhase::Ready { view::Role::Button } else { view::Role::Status }
+          let lbl = if ph == RecPhase::Paused { tr("已暂停") } else { "\{rec.fps.get()}fps" }
+          Some(view::said(role, label=lbl))
+        }))
         .on_press(fn() {
           if rec.phase.untracked() == RecPhase::Ready {
             let next = !rec_ui.fps_open.untracked()

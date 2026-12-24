@@ -88,7 +88,7 @@ test "pin: the same picture pinned again finds the open pin, any other picture d
     if kept.length() > 0 {
       let before_n = pin_n.v
       let before = pins.length()
-      open_pin(bytes_from_arr(kept[r.int(0, kept.length() - 1)]), 0, 0, 10, 10)
+      let _ = open_pin(bytes_from_arr(kept[r.int(0, kept.length() - 1)]), 0, 0, 10, 10)
       if pin_n.v != before_n || pins.length() != before {
         panic("round \{round}: pinning an open picture again made a new pin (\{before} -> \{pins.length()}, pin_n \{before_n} -> \{pin_n.v})")
       }

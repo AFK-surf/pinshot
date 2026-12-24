@@ -28,12 +28,12 @@ test "prop: the pin stack keeps the newest fifty with unique slots and gives the
     for _ in 0..<r.int(1, 400) {
       if r.percent(70) {
         let (kept, slot) = shelf_room(items)
-        if slot < 0 || slot >= shelf_most {
+        if slot < 0 || slot > shelf_most {
           fail("no free slot with \{kept.length()} kept")
         }
-        for s in kept {
+        for s in items {
           if s.slot == slot {
-            fail("free slot \{slot} is in use")
+            fail("free slot \{slot} clobbers an existing item before commit")
           }
         }
         let s = Shelved::{ ..gen_shelved(r, slot), x: next_id }
@@ -71,18 +71,19 @@ test "prop: the pin stack keeps the newest fifty with unique slots and gives the
   }
 }
 
-test "prop: shelf_free_slot is the lowest unused slot, -1 only when all fifty are used" {
+test "prop: shelf_free_slot is the lowest unused slot, -1 only when all fifty-one are used" {
   let r = rng(42)
+  let cap = shelf_most + 1
   for _ in 0..<3000 {
-    let used : Array[Bool] = Array::make(shelf_most, false)
+    let used : Array[Bool] = Array::make(cap, false)
     let items : Array[Shelved] = []
     for _ in 0..<r.int(0, 70) {
-      let s = r.int(0, shelf_most - 1)
+      let s = r.int(0, cap - 1)
       used[s] = true
       items.push(gen_shelved(r, s))
     }
     let mut lowest = -1
-    for s in 0..<shelf_most {
+    for s in 0..<cap {
       if !used[s] && lowest < 0 {
         lowest = s
       }
@@ -134,9 +135,9 @@ fn mutate_text(r : Rng, s : String) -> String {
 test "prop: any stack.json, however damaged, reads as a stack in range" {
   let r = rng(44)
   let bases = [
-    shelf_text([gen_shelved(r, 0), gen_shelved(r, 7), gen_shelved(r, 49)]),
+    shelf_text([gen_shelved(r, 0), gen_shelved(r, 7), gen_shelved(r, 50)]),
     "{\"items\":[{\"slot\":3,\"x\":1e300,\"y\":-1e300,\"w\":0.5,\"h\":-7,\"zx\":1e999,\"zy\":-1e999,\"turns\":-5,\"alpha\":9e9,\"top\":1,\"flipped\":\"yes\"}]}",
-    "{\"items\":[{\"slot\":-1},{\"slot\":50},{\"slot\":2147483648},{\"slot\":\"1\"},{},[],1,\"x\"]}",
+    "{\"items\":[{\"slot\":-1},{\"slot\":10000},{\"slot\":2147483648},{\"slot\":\"1\"},{},[],1,\"x\"]}",
     "{\"items\":{}}",
     "[]",
     "",
@@ -145,7 +146,7 @@ test "prop: any stack.json, however damaged, reads as a stack in range" {
     let base = bases[i % bases.length()]
     let text = if i < bases.length() { base } else { mutate_text(r, base) }
     for s in shelf_parse(text) {
-      if s.slot < 0 || s.slot >= shelf_most || !(s.zx >= 0.1 && s.zx <= 8.0) || !(s.zy >= 0.1 && s.zy <= 8.0) ||
+      if s.slot < 0 || s.slot >= shelf_slot_cap || !(s.zx >= 0.1 && s.zx <= 8.0) || !(s.zy >= 0.1 && s.zy <= 8.0) ||
       s.turns < 0 || s.turns > 3 || s.alpha < 25 || s.alpha > 255 {
         fail("out of range item from: \{text}")
       }

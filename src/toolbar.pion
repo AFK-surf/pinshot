@@ -952,12 +952,6 @@ fn glyph(name : String) -> pixels::Vector {
     pixels::Vector::{ w: 18.0, h: 18.0, layers }
   }
   match name {
-    "select" =>
-      pixels::Vector::{
-        w: 18.0,
-        h: 18.0,
-        layers: [stroke_layer("M5 2.8v11.4l2.9-2.8 2.1 4.6 2-.9-2.1-4.5h4z", 0x000000FFL, 1.4)],
-      }
     "focus" =>
       pixels::Vector::{
         w: 18.0,
@@ -967,11 +961,6 @@ fn glyph(name : String) -> pixels::Vector {
           stroke_layer("M6 6.5h6v5h-6z", 0x000000FFL, 1.6),
         ],
       }
-    "box" => lines(["M3.5 4.5h11v9h-11z"])
-    "oval" => lines([oval_path(2.5, 4.0, 13.0, 10.0)])
-    "arrow" => lines(["M4 14 14 4", "M7.5 4H14v6.5"])
-    "line" => lines(["M3.5 14.5 14.5 3.5"])
-    "pen" => lines(["M3.5 14.5l1-3.5 8-8 2.5 2.5-8 8z", "M11 4.5l2.5 2.5"])
     "mosaic" =>
       pixels::Vector::{
         w: 18.0,
@@ -990,94 +979,7 @@ fn glyph(name : String) -> pixels::Vector {
           stroke_layer("M7.5 11.8l.9-3.1 5.6-5.6 2.2 2.2-5.6 5.6z", 0x000000FFL, 1.5),
         ],
       }
-    "blur" =>
-      pixels::Vector::{
-        w: 18.0,
-        h: 18.0,
-        layers: [
-          fill_layer(circle_path(9.0, 9.0, 6.2), 0x00000040L),
-          stroke_layer(circle_path(9.0, 9.0, 6.2), 0x000000FFL, 1.5),
-          fill_layer(circle_path(9.0, 9.0, 3.0), 0x0000008CL),
-        ],
-      }
-    "number" =>
-      pixels::Vector::{
-        w: 18.0,
-        h: 18.0,
-        layers: [
-          stroke_layer(circle_path(9.0, 9.0, 6.5), 0x000000FFL, 1.6),
-          fill_layer("M8.3 6.4l1.6-1v7.4h-1.6z", 0x000000FFL),
-        ],
-      }
-    "words" => lines(["M4 5V3.8h10V5", "M9 3.8v10.7", "M7 14.5h4"])
-    "beautify" =>
-      pixels::Vector::{
-        w: 18.0,
-        h: 18.0,
-        layers: [
-          stroke_layer(
-            "M5.6 2.8h6.8c1.8 0 2.8 1 2.8 2.8v6.8c0 1.8-1 2.8-2.8 2.8H5.6c-1.8 0-2.8-1-2.8-2.8V5.6c0-1.8 1-2.8 2.8-2.8z",
-            0x000000FFL,
-            1.6,
-          ),
-          fill_layer("M7 6h4c.6 0 1 .4 1 1v4c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V7c0-.6.4-1 1-1z", 0x000000FFL),
-        ],
-      }
-    "ocr" => lines(["M2.8 6V2.8H6", "M12 2.8h3.2V6", "M15.2 12v3.2H12", "M6 15.2H2.8V12", "M6 6.5h6", "M9 6.5v5.5"])
-    "undo" => lines(["M6.5 4 3 7.5 6.5 11", "M3.5 7.5h7a4 4 0 0 1 0 8H8"])
-    "redo" => lines(["M11.5 4 15 7.5 11.5 11", "M14.5 7.5h-7a4 4 0 0 0 0 8H10"])
-    "pin" => lines(["M7 2.8h4l-.6 4.6 2.6 2.4v1.4H5v-1.4l2.6-2.4z", "M9 11.2v4.3"])
-    "save" => lines(["M9 3v8.5", "M5.5 8 9 11.5 12.5 8", "M3.5 13v1.7h11V13"])
-    "folder" => lines(["M2.6 5.4a1.2 1.2 0 0 1 1.2-1.2h3.3l1.5 1.7h5.6a1.2 1.2 0 0 1 1.2 1.2v5.9a1.2 1.2 0 0 1-1.2 1.2H3.8a1.2 1.2 0 0 1-1.2-1.2z"])
-    "close" => lines(["M4.5 4.5l9 9", "M13.5 4.5l-9 9"])
-    "back" => lines(["M11 4L6 9l5 5"])
-    "check" => pixels::Vector::{ w: 18.0, h: 18.0, layers: [stroke_layer("M3.5 9.5 7.3 13.2 14.5 5", 0x000000FFL, 2.0)] }
-    "up" => lines(["M9 15V3", "M4 8l5-5 5 5"])
-    "down" => lines(["M9 3v12", "M4 10l5 5 5-5"])
-    "chevron-down" => pixels::Vector::{ w: 18.0, h: 18.0, layers: [stroke_layer("M4.5 6.8 9 11.3 13.5 6.8", 0x000000FFL, 2.0)] }
-    "copy" => lines(["M6.5 6.5h8v8h-8z", "M11.5 6.5V3.5h-8v8h3"])
     "long" => lines(["M4 2.5h10v13h-10z", "M9 5.5v7", "M6.5 10 9 12.5 11.5 10"])
-    "top" => lines(["M9 15V5", "M5 9l4-4 4 4", "M4 2.8h10"])
-    "pause" => lines(["M6.5 4.2v9.6", "M11.5 4.2v9.6"])
-    "play" => pixels::Vector::{ w: 18.0, h: 18.0, layers: [fill_layer("M6 4.2 14 9 6 13.8z", 0x000000FFL)] }
-    "trim" =>
-      lines([
-        oval_path(2.8, 3.6, 3.4, 3.4),
-        oval_path(2.8, 11.0, 3.4, 3.4),
-        "M5.8 6.4 14.8 12.2",
-        "M5.8 11.6 14.8 5.8",
-      ])
-    "highlighter" =>
-      pixels::Vector::{
-        w: 18.0,
-        h: 18.0,
-        layers: [
-          stroke_layer("M10.6 2.9 15.1 7.4 9.2 13.3 4.7 8.8z", 0x000000FFL, 1.6),
-          stroke_layer("M4.7 8.8 3.2 12.6 5.4 14.8 9.2 13.3", 0x000000FFL, 1.6),
-          fill_layer("M2 15.4h8.6v2H2z", 0x00000073L),
-        ],
-      }
-    "record" =>
-      pixels::Vector::{
-        w: 18.0,
-        h: 18.0,
-        layers: [
-          stroke_layer(circle_path(9.0, 9.0, 6.2), 0x000000FFL, 1.5),
-          fill_layer(circle_path(9.0, 9.0, 3.2), 0x000000FFL),
-        ],
-      }
-    "stop" =>
-      pixels::Vector::{
-        w: 18.0,
-        h: 18.0,
-        layers: [fill_layer("M5.5 4.5h7c.6 0 1 .4 1 1v7c0 .6-.4 1-1 1h-7c-.6 0-1-.4-1-1v-7c0-.6.4-1 1-1z", 0x000000FFL)],
-      }
-    "speaker" => lines(["M3 7.2h2.8l3.7-3.2v10l-3.7-3.2H3z", "M12.2 6.8a3.2 3.2 0 0 1 0 4.4", "M14.3 4.8a6 6 0 0 1 0 8.4"])
-    "speaker-off" => lines(["M3 7.2h2.8l3.7-3.2v10l-3.7-3.2H3z", "M12.2 7l3.3 4", "M15.5 7l-3.3 4"])
-    "keycap" =>
-      lines(["M2.5 4.5h13c.7 0 1.2.5 1.2 1.2v6.6c0 .7-.5 1.2-1.2 1.2h-13c-.7 0-1.2-.5-1.2-1.2V5.7c0-.7.5-1.2 1.2-1.2z", "M5.2 8h1.5", "M8.3 8h1.5", "M11.4 8h1.5", "M6 10.8h6"])
-    "eraser" => lines(["M4.2 11.2 9.8 5.6a1.5 1.5 0 0 1 2.1 0l2.5 2.5a1.5 1.5 0 0 1 0 2.1l-3.6 3.6H6.8z", "M7.5 8l4 4", "M3.5 13.8h11"])
-    "reset" => lines(["M4.2 7.5a5 5 0 1 1 1.2 4.9", "M4.2 3.8v3.7h3.7"])
     _ => lines([])
   }
 }

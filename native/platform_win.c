@@ -1861,18 +1861,21 @@ static void follow_place(HWND child) {
   SetWindowPos(child, NULL, x - pad, y - pad, cw + 2 * pad, ch + 2 * pad, SWP_NOACTIVATE | SWP_NOZORDER | (shown ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
 }
 
+static void sync_pin_timer(HWND h) {
+  INT_PTR tr = (INT_PTR)GetPropW(h, L"PinShot.TrFrames");
+  INT_PTR act = (INT_PTR)GetPropW(h, L"PinShot.ActFrames");
+  if (tr > 0 || act > 0) SetTimer(h, 0x5053, 16, NULL);
+  else KillTimer(h, 0x5053);
+}
+
 // Pin `wid` drawn again every 16 ms for `n` more frames (0: stopped), each frame a "tick" told: what moves in it
 // (a translation being waited for) moves on.
 void ps_pin_frames(int32_t wid, int32_t n) {
   HWND h = own_window(wid);
   if (!h) return;
-  if (n <= 0) {
-    KillTimer(h, 0x5053);
-    RemovePropW(h, L"PinShot.Frames");
-    return;
-  }
-  SetPropW(h, L"PinShot.Frames", (HANDLE)(INT_PTR)n);
-  SetTimer(h, 0x5053, 16, NULL);
+  if (n <= 0) RemovePropW(h, L"PinShot.TrFrames");
+  else SetPropW(h, L"PinShot.TrFrames", (HANDLE)(INT_PTR)n);
+  sync_pin_timer(h);
 }
 
 void mb_render_set_clear(int wid, int on);
@@ -2009,8 +2012,8 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
         InvalidateRect(h, NULL, FALSE);
         break;
       }
-      SetPropW(h, L"PinShot.Frames", (HANDLE)(INT_PTR)(on ? 30 : 2));
-      SetTimer(h, 0x5053, 16, NULL);
+      SetPropW(h, L"PinShot.ActFrames", (HANDLE)(INT_PTR)(on ? 30 : 2));
+      sync_pin_timer(h);
       break;
     }
     case WM_PS_MOVE: {
@@ -2029,17 +2032,17 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
     }
     case WM_TIMER:
       if (wp == 0x5053) {
-        INT_PTR n = (INT_PTR)GetPropW(h, L"PinShot.Frames");
+        INT_PTR tr = (INT_PTR)GetPropW(h, L"PinShot.TrFrames");
+        INT_PTR act = (INT_PTR)GetPropW(h, L"PinShot.ActFrames");
         char json[48];
         snprintf(json, sizeof json, "{\"do\":\"tick\",\"wid\":%d}", (int)wid);
         ps_tell(json);
         InvalidateRect(h, NULL, FALSE);
-        if (n <= 1) {
-          KillTimer(h, 0x5053);
-          RemovePropW(h, L"PinShot.Frames");
-        } else {
-          SetPropW(h, L"PinShot.Frames", (HANDLE)(n - 1));
-        }
+        if (tr <= 1) RemovePropW(h, L"PinShot.TrFrames");
+        else SetPropW(h, L"PinShot.TrFrames", (HANDLE)(tr - 1));
+        if (act <= 1) RemovePropW(h, L"PinShot.ActFrames");
+        else SetPropW(h, L"PinShot.ActFrames", (HANDLE)(act - 1));
+        sync_pin_timer(h);
         return 0;
       }
       if (wp == 0x5054) {
@@ -2080,7 +2083,8 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
     case WM_NCDESTROY:
       KillTimer(h, 0x5053);
       KillTimer(h, 0x5054);
-      RemovePropW(h, L"PinShot.Frames");
+      RemovePropW(h, L"PinShot.TrFrames");
+      RemovePropW(h, L"PinShot.ActFrames");
       RemovePropW(h, L"PinShot.Closing");
       RemovePropW(h, L"PinShot.Clear");
       RemovePropW(h, L"PinShot.Cloaked");

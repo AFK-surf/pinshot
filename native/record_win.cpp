@@ -81,6 +81,11 @@ extern "C" void mb_post(const char *channel, const char *json, size_t len, const
 extern "C" void *mb_app_hwnd_of(int wid);
 extern "C" int ps_wgc_mon_hdr(HMONITOR mon, float *white);
 extern "C" int ps_wgc_borderless_ok(void);
+extern "C" void ps_log(const uint8_t *line, int64_t line_len);
+
+static void rec_log(const char *msg) {
+  if (msg && msg[0]) ps_log((const uint8_t *)msg, (int64_t)strlen(msg));
+}
 
 void rec_draw_open(int x, int y, int w, int h);
 void rec_draw_set_recording(int on);
@@ -1797,7 +1802,8 @@ static DWORD WINAPI rec_worker(LPVOID arg) {
         "  uint dw, dh; dst.GetDimensions(dw, dh); if (id.x >= dw || id.y >= dh) return;"
         "  float3 c = src[uint2(id.x + ox, id.y + oy)].rgb * inv_white;"
         "  dst[id.xy] = float4(enc(c.r), enc(c.g), enc(c.b), 1.0); }";
-    if (ps_wgc_mon_hdr(mon, &sdr_white) != 0) {
+    bool want_hdr = ps_wgc_mon_hdr(mon, &sdr_white) != 0;
+    if (want_hdr) {
       ComPtr<ID3DBlob> code, errs;
       if (SUCCEEDED(D3DCompile(hlsl, sizeof hlsl - 1, "rec_srgb", NULL, NULL, "main", "cs_5_0",
                                D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errs))) {
@@ -1807,6 +1813,9 @@ static DWORD WINAPI rec_worker(LPVOID arg) {
       dev->CreateBuffer(&bd, NULL, &to_srgb_k);
     }
     is_hdr = to_srgb && to_srgb_k;
+    if (want_hdr && !is_hdr) {
+      rec_log("rec: HDR monitor detected but sRGB compute shader failed; falling back to 8-bit capture");
+    }
     if (!is_hdr) sdr_white = 1.0f;
 
     ComPtr<IDXGIDevice> xdev;
@@ -2052,6 +2061,9 @@ static DWORD WINAPI rec_worker(LPVOID arg) {
   int frames = 0;
   int64_t last_report_ms = -1000;
   int64_t last_elapsed_ms = 0;
+  int64_t last_frame_ms = 0;
+  int consecutive_write_fails = 0;
+  bool write_failed_stop = false;
   std::vector<uint8_t> cpu_bgra;
   uint64_t last_shaded_seq = 0;
   uint64_t last_encoded_seq = 0;
@@ -2198,27 +2210,39 @@ static DWORD WINAPI rec_worker(LPVOID arg) {
     if (wrote) {
       last_encoded_seq = fr_seq;
       frames++;
+      last_frame_ms = elapsed_ms;
+      consecutive_write_fails = 0;
       slot++;
       int64_t behind_slots = (elapsed_hns - (slot * 10000000LL) / fps) * fps / 10000000LL;
       if (behind_slots > 3) slot += behind_slots - 1;
     } else {
+      consecutive_write_fails++;
+      if (consecutive_write_fails >= 40 && elapsed_ms - last_frame_ms >= 2000) {
+        rec_log("rec: sustained frame write failure, stopping recording");
+        write_failed_stop = true;
+        break;
+      }
       WaitForSingleObject(R.wake_ev, 5);
     }
 
     if (elapsed_ms - last_report_ms >= 100) {
       last_report_ms = elapsed_ms;
-      rec_post("recording", elapsed_ms, frames, 0, 0, 0, mp4.has_audio ? 1 : 0, mp4.codec_name.c_str(), L"", "");
+      int64_t shown_ms = consecutive_write_fails >= 5 ? last_frame_ms : elapsed_ms;
+      rec_post("recording", shown_ms, frames, 0, 0, 0, mp4.has_audio ? 1 : 0, mp4.codec_name.c_str(), L"", "");
     }
   }
 
   if (pace_timer) CloseHandle(pace_timer);
   bool cancel = InterlockedCompareExchange(&R.stop_req, 0, 0) == 2;
+  int64_t recorded_ms = frames > 0 ? last_frame_ms : 0;
   if (audio_pump.active) audio_pump.stop();
-  if (!cancel) rec_post("saving", last_elapsed_ms, frames, 0, 0, 0, mp4.has_audio ? 1 : 0, mp4.codec_name.c_str(), L"", "");
+  if (!cancel && !write_failed_stop) {
+    rec_post("saving", recorded_ms, frames, 0, 0, 0, mp4.has_audio ? 1 : 0, mp4.codec_name.c_str(), L"", "");
+  }
 
   bool had_audio = mp4.has_audio;
   std::string codec_used = mp4.codec_name;
-  uint64_t final_bytes = mp4.finish(cancel || frames == 0);
+  uint64_t final_bytes = mp4.finish(cancel || write_failed_stop || frames == 0);
 
   if (pool) pool->remove_FrameArrived(token);
   ComPtr<ABI::Windows::Foundation::IClosable> closable;
@@ -2254,13 +2278,13 @@ static DWORD WINAPI rec_worker(LPVOID arg) {
   if (SUCCEEDED(ro_hr)) RoUninitialize();
 
   bool kept = false;
-  if (!cancel && final_bytes > 0) {
+  if (!cancel && !write_failed_stop && final_bytes > 0) {
     AcquireSRWLockExclusive(&R.lock);
     if (R.session == my_session) {
       if (!R.master_path.empty() && R.master_path != master_path) DeleteFileW(R.master_path.c_str());
       R.master_path = master_path;
       R.master_bytes = final_bytes;
-      R.master_ms = last_elapsed_ms;
+      R.master_ms = recorded_ms;
       R.master_w = rw;
       R.master_h = rh;
       R.master_fps = fps;
@@ -2275,14 +2299,15 @@ static DWORD WINAPI rec_worker(LPVOID arg) {
 
   if (cancel) {
     DeleteFileW(master_path.c_str());
-    rec_post("cancelled", last_elapsed_ms, frames, 0, 0, 0, 0, codec_used.c_str(), L"", "");
+    rec_post("cancelled", recorded_ms, frames, 0, 0, 0, 0, codec_used.c_str(), L"", "");
   } else if (kept) {
-    rec_post("recorded", last_elapsed_ms, frames, final_bytes, final_bytes, 100, had_audio ? 1 : 0, codec_used.c_str(),
+    rec_post("recorded", recorded_ms, frames, final_bytes, final_bytes, 100, had_audio ? 1 : 0, codec_used.c_str(),
              master_path, "");
   } else {
     DeleteFileW(master_path.c_str());
-    if (final_bytes == 0)
-      rec_post("error", last_elapsed_ms, frames, 0, 0, 0, 0, codec_used.c_str(), L"", "保存录屏文件失败");
+    if (write_failed_stop || final_bytes == 0)
+      rec_post("error", recorded_ms, frames, 0, 0, 0, 0, codec_used.c_str(), L"",
+               write_failed_stop ? "录屏失败" : "保存录屏文件失败");
   }
   return 0;
 }

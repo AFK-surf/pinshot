@@ -100,26 +100,59 @@ fn picture_of_part(done : (Option[Bytes]) -> Unit, framed~ : Bool = true) -> Uni
   }, done_with_dpi, scale=k)
 }
 
+fn restore_capture_overlay() -> Unit {
+  if capturing.untracked() {
+    let m = mon.v
+    ps_place(0, m.x, m.y, m.w, m.h, 1, 1)
+    ps_cloak(0, 0)
+  }
+}
+
 fn copy_out() -> Unit {
   guard exporting.v == "" && sel.untracked() is Some(r) else { return }
   exporting.v = "copy"
-  shutter()
   let t0 = ps_now_ms()
+  let generation = frozen_n.v
+  let active = fn() { capturing.untracked() && frozen_n.v == generation && exporting.v == "copy" }
   ps_cloak(0, 1)
   picture_of_part(fn(png) {
-    exporting.v = ""
-    match png {
-      Some(png) => {
-        copy_picture(png)
-        log("copy \{r.w}x\{r.h}: \{png.length()} bytes in \{num(ps_now_ms() - t0)} ms")
-        if settings.untracked().keep_copies {
-          let dir = settings.untracked().save_dir
-          write_picture_file(file_in(dir, file_name()), png)
-        }
+    if !active() {
+      if exporting.v == "copy" {
+        exporting.v = ""
       }
-      None => ()
+      return
     }
-    close_capture()
+    match png {
+      Some(png) =>
+        copy_picture_then(png, fn(ok) {
+          if !active() {
+            if exporting.v == "copy" {
+              exporting.v = ""
+            }
+            return
+          }
+          exporting.v = ""
+          if !ok {
+            restore_capture_overlay()
+            toast(tr("复制图片失败"), kind=ToastKind::Error)
+            return
+          }
+          shutter()
+          log("copy \{r.w}x\{r.h}: \{png.length()} bytes in \{num(ps_now_ms() - t0)} ms")
+          if settings.untracked().keep_copies {
+            let dir = settings.untracked().save_dir
+            if !write_picture_file(file_in(dir, file_name()), png) {
+              toast(tr("已复制，但保存到文件夹失败"), kind=ToastKind::Error)
+            }
+          }
+          close_capture()
+        })
+      None => {
+        exporting.v = ""
+        restore_capture_overlay()
+        toast(tr("生成截图失败"), kind=ToastKind::Error)
+      }
+    }
   })
 }
 
@@ -128,25 +161,24 @@ fn file_name() -> String {
   "PinShot_" + ps_stamp() + ext
 }
 
-fn write_picture_file(path : String, png : Bytes) -> Unit {
+fn write_picture_file(path : String, png : Bytes) -> Bool {
   let lower = str_to_ascii_lower(path)
   if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
     let q = if settings.untracked().save_format == 2 { 80 } else { 92 }
     let native = ps_picture_jpeg(png, q)
     if native.length() > 0 {
-      let _ = ps_write_file(path, native)
-      return
+      return ps_write_file(path, native) == 1
     }
     match picture_rgba(png) {
       Some((w, h, px)) => {
-        let _ = ps_write_file(path, pixels::jpeg(w, h, pixels::bytes_to_fixed(px), quality=q))
+        let ok = ps_write_file(path, pixels::jpeg(w, h, pixels::bytes_to_fixed(px), quality=q)) == 1
         trim_soon()
-        return
+        return ok
       }
       None => ()
     }
   }
-  let _ = ps_write_file(path, png)
+  ps_write_file(path, png) == 1
 }
 
 fn save_out() -> Unit {
@@ -172,28 +204,35 @@ fn save_out() -> Unit {
             if !active() { return }
             exporting.v = ""
             if path != "" {
-              write_picture_file(path, png)
-              shutter()
-              log("saved \{path}")
-              close_capture()
+              if write_picture_file(path, png) {
+                shutter()
+                log("saved \{path}")
+                close_capture()
+              } else {
+                restore_capture_overlay()
+                toast(tr("保存文件失败"), kind=ToastKind::Error)
+              }
             } else {
-              let m = mon.v
-              ps_place(0, m.x, m.y, m.w, m.h, 1, 1)
-              ps_cloak(0, 0)
+              restore_capture_overlay()
             }
           })
         } else {
           exporting.v = ""
           let path = file_in(s.save_dir, file_name())
-          write_picture_file(path, png)
-          shutter()
-          log("saved \{path}")
-          close_capture()
+          if write_picture_file(path, png) {
+            shutter()
+            log("saved \{path}")
+            close_capture()
+          } else {
+            restore_capture_overlay()
+            toast(tr("保存文件失败"), kind=ToastKind::Error)
+          }
         }
       }
       None => {
         exporting.v = ""
-        close_capture()
+        restore_capture_overlay()
+        toast(tr("生成截图失败"), kind=ToastKind::Error)
       }
     }
   }
@@ -212,16 +251,32 @@ fn pin_out() -> Unit {
     None => { return }
   }
   exporting.v = "pin"
-  shutter()
+  let generation = frozen_n.v
+  let active = fn() { capturing.untracked() && frozen_n.v == generation && exporting.v == "pin" }
   ps_cloak(0, 1)
   let m = mon.v
   picture_of_part(fn(png) {
+    if !active() {
+      if exporting.v == "pin" {
+        exporting.v = ""
+      }
+      return
+    }
     exporting.v = ""
     match png {
-      Some(png) => open_pin(png, m.x + r.x, m.y + r.y, r.w, r.h, source=ps_window_label(m.x + r.x + r.w / 2, m.y + r.y + r.h / 2))
-      None => ()
+      Some(png) =>
+        if open_pin(png, m.x + r.x, m.y + r.y, r.w, r.h, source=ps_window_label(m.x + r.x + r.w / 2, m.y + r.y + r.h / 2)) {
+          shutter()
+          close_capture()
+        } else {
+          restore_capture_overlay()
+          toast(tr("无法打开贴图窗口"), kind=ToastKind::Error)
+        }
+      None => {
+        restore_capture_overlay()
+        toast(tr("生成截图失败"), kind=ToastKind::Error)
+      }
     }
-    close_capture()
   })
 }
 

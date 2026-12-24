@@ -659,6 +659,10 @@ void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b);
 void ps_follow(int32_t child_wid, int32_t parent_wid, int32_t w, int32_t h, int32_t halo) {
   NSWindow *c = mb_app_window_of(child_wid);
   if (!c) return;
+  mb_app_window_clear(child_wid);
+  c.opaque = NO;
+  c.backgroundColor = [NSColor clearColor];
+  c.hasShadow = NO;
   if (c.parentWindow) [c.parentWindow removeChildWindow:c];
   NSWindow *p = parent_wid > 0 ? mb_app_window_of(parent_wid) : nil;
   if (!p) return;
