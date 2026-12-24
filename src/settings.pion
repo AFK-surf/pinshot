@@ -715,9 +715,14 @@ fn settings_window(root : view::View) -> Unit {
   }
   let acrylic_win = ps_enable_acrylic_window()
   let _ = root.box(fn(w) {
-    let _ = w.over(view::Live::Is(true)).ground(view::Live::By(fn() { if acrylic_win && !w.glass_solid() { 0x101115A8L } else { set_ground } })).row(view::Live::Is(true))
+    let _ = w.over(view::Live::Is(true)).ground(view::Live::By(fn() { if acrylic_win() && !w.glass_solid() { 0L } else { set_ground } })).row(view::Live::Is(true))
     let _ = w.box(fn(side) {
-      let _ = side.width(view::Live::Is(Some(168.0))).shrink(view::Live::Is(0.0)).padding(view::Live::Is((12.0, 16.0, 12.0, 16.0))).gap(view::Live::Is(2.0))
+      let _ = side
+      .width(view::Live::Is(Some(168.0)))
+      .shrink(view::Live::Is(0.0))
+      .padding(view::Live::Is((12.0, 16.0, 12.0, 16.0)))
+      .gap(view::Live::Is(2.0))
+      .ground(view::Live::By(fn() { if acrylic_win() && !side.glass_solid() { 0x1011159CL } else { 0L } }))
       let tab_views : Map[Int, view::View] = Map::new()
       sliding_thumb(
         side,
@@ -776,7 +781,7 @@ fn settings_window(root : view::View) -> Unit {
       let _ = side.box(fn(sp) { let _ = sp.grow(view::Live::Is(1.0)) })
       let _ = side.box(fn(sep) {
         let _ = sep.padding(view::Live::Is((10.0, 6.0, 10.0, 6.0)))
-        let _ = desktop_ui::Separator(sep, tone=desktop_ui::SeparatorTone::Cut)
+        let _ = desktop_ui::Separator(sep, tone=desktop_ui::SeparatorTone::Hair)
       })
       let _ = side.box(fn(q) {
         let hov = smooth_hover(q)
@@ -809,7 +814,7 @@ fn settings_window(root : view::View) -> Unit {
     })
     let _ = w.box(fn(line) { let _ = line.width(view::Live::Is(Some(1.0))).shrink(view::Live::Is(0.0)).ground(view::Live::Is(0xFFFFFF18L)) })
     let _ = w.box(fn(main) {
-      let _ = main.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(0.0))).ground(view::Live::By(fn() { if acrylic_win && !main.glass_solid() { 0x16181DC8L } else { 0L } }))
+      let _ = main.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(0.0))).ground(view::Live::By(fn() { if acrylic_win() && !main.glass_solid() { 0x16181DF2L } else { 0L } }))
       let _ = main.box(fn(viewport) {
         let _ = viewport.over(view::Live::Is(true)).scrolls(view::Scroll::new(), fn(page) {
           let _ = page.padding(view::Live::Is((22.0, 18.0, 22.0, 20.0)))

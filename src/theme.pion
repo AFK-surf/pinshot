@@ -88,8 +88,37 @@ fn ps_acrylic(
   .shadow(view::Live::Is(shadow))
 }
 
-fn ps_enable_acrylic_window() -> Bool {
-  hostapi::window_backdrop_supported() && hostapi::set_window_backdrop(hostapi::WindowBackdrop::Acrylic)
+let acrylic_pending : Map[Int, signals::Signal[Bool]] = Map::new()
+
+fn ps_apply_pending_acrylic() -> Unit {
+  let wid = ui::current_window_id()
+  if wid <= 0 || hostapi::window_current() != wid {
+    return
+  }
+  match acrylic_pending.get(wid) {
+    Some(sig) => {
+      acrylic_pending.remove(wid)
+      let ok = hostapi::window_backdrop_supported() && hostapi::set_window_backdrop(hostapi::WindowBackdrop::Acrylic)
+      sig.set(ok)
+    }
+    None => ()
+  }
+}
+
+fn ps_forget_acrylic_window(wid : Int) -> Unit {
+  acrylic_pending.remove(wid)
+}
+
+fn ps_enable_acrylic_window() -> () -> Bool {
+  let wid = ui::current_window_id()
+  let active = signals::signal(false)
+  if hostapi::window_current() == wid {
+    let ok = hostapi::window_backdrop_supported() && hostapi::set_window_backdrop(hostapi::WindowBackdrop::Acrylic)
+    active.set(ok)
+  } else if wid > 0 {
+    acrylic_pending[wid] = active
+  }
+  fn() { active.get() }
 }
 
 let ps_suite_provided : view::Lent[Bool] = view::Lent::new()

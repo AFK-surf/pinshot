@@ -64,6 +64,7 @@ pub fn main(world : World) -> Int {
     }
   })
   ui::when_window_closed(fn(wid) {
+    ps_forget_acrylic_window(wid)
     if wid == settings_wid.v {
       settings_wid.v = 0
       tr_settings_flush()
@@ -106,6 +107,7 @@ pub fn main(world : World) -> Int {
   start_updates(updated, installed=installed)
   // A held Mac window can wait forever for its first frame while the tray app is idle.
   if is_mac() { hostapi::window_hide() } else { hostapi::window_hold() }
+  hostapi::set_dark(true)
   hostapi::window_setup(100.0, 100.0, 320.0, 200.0, inset=false)
   if again == 1 {
     started_with_settings.v = true
@@ -114,6 +116,7 @@ pub fn main(world : World) -> Int {
   }
   let _ = ui::on_before_frame(fn() {
     overlay_first_frame()
+    ps_apply_pending_acrylic()
   })
   scope(world, fn(s : Scope) -> Unit {
     http_start(world, s)

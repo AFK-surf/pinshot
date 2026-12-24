@@ -95,7 +95,7 @@ fn welcome_window(root : view::View) -> Unit {
   })
   let acrylic_win = ps_enable_acrylic_window()
   let _ = root.box(fn(w) {
-    let _ = w.over(view::Live::Is(true)).ground(view::Live::By(fn() { if acrylic_win && !w.glass_solid() { 0x121418B8L } else { set_ground } })).padding(view::Live::Is((24.0, 20.0, 24.0, 20.0))).gap(view::Live::Is(16.0))
+    let _ = w.over(view::Live::Is(true)).ground(view::Live::By(fn() { if acrylic_win() && !w.glass_solid() { 0x121418B8L } else { set_ground } })).padding(view::Live::Is((24.0, 20.0, 24.0, 20.0))).gap(view::Live::Is(16.0))
     let _ = w.box(fn(hdr) {
       let _ = hdr.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
       let _ = hdr.box(fn(badge) {

@@ -276,3 +276,41 @@ test "settings: hotkey clear button is vertically centered and about sponsor car
   settings.set(saved_s)
   t.dispose()
 }
+
+test "settings: acrylic backdrop defers until host window matches secondary wid" {
+  let saved_tab = settings_tab.untracked()
+  let saved_s = settings.untracked()
+  settings_tab.set(0)
+  settings.set(default_settings())
+  let t = ui::Tester::tree(fn(root) {
+    let _ = root.box(fn(b) { let _ = b.over(view::Live::Is(true)).ground(view::Live::Is(0x00000000L)) })
+  }, w=400.0, h=300.0, windows_beside=true, unnamed_press_held=false, fanout_limit=0)
+  t.set_window_backdrop_supported(true)
+  ui::set_window_tree(fn(_wid, _what) {
+    fn(root) {
+      ui::set_tree_theme(app_theme)
+      settings_window(root)
+    }
+  })
+  let hook_id = ui::on_before_frame(fn() { ps_apply_pending_acrylic() })
+  t.draw()
+
+  let wid = ui::window_open_here("settings")
+  assert_true(wid > 0)
+  // Simulate an app_state sweep visiting the secondary window while host still has window 0 active.
+  ui::as_window(wid, fn() { () })
+  assert_true(!hostapi::window_backdrop_active(0))
+  assert_true(!hostapi::window_backdrop_active(wid))
+
+  // Once the secondary window draws its own frame, host window_current() == wid and Acrylic attaches there.
+  t.draw()
+  assert_true(!hostapi::window_backdrop_active(0))
+  assert_true(hostapi::window_backdrop_active(wid))
+
+  ui::window_close_here(wid)
+  ps_forget_acrylic_window(wid)
+  ui::remove_before_frame(hook_id)
+  settings_tab.set(saved_tab)
+  settings.set(saved_s)
+  t.dispose()
+}
