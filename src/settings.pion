@@ -497,12 +497,12 @@ fn open_settings(tab~ : Int = -1) -> Unit {
       _ => ()
     }
   }
-  let wid = ui::window_open_here("settings")
+  let wid = ui::window_open_here("{\"role\":\"settings\",\"title\":\"PinShot\",\"w\":680,\"h\":472,\"minW\":560,\"minH\":400,\"inset\":true}")
   if wid <= 0 {
     return
   }
   settings_wid.v = wid
-  ps_center(wid, 680, 450)
+  ps_center(wid, 680, 472)
 }
 
 let capturing_hotkey : signals::Signal[Int] = signals::signal(0)
@@ -715,27 +715,96 @@ fn settings_window(root : view::View) -> Unit {
   }
   let acrylic_win = ps_enable_acrylic_window()
   let _ = root.box(fn(w) {
-    let _ = w.over(view::Live::Is(true)).ground(view::Live::By(fn() { if acrylic_win && !w.glass_solid() { 0x101115A8L } else { set_ground } })).row(view::Live::Is(true))
+    let _ = w.over(view::Live::Is(true)).ground(view::Live::By(fn() { if acrylic_win() && !w.glass_solid() { 0L } else { set_ground } })).row(view::Live::Is(true))
     let _ = w.box(fn(side) {
-      let _ = side.width(view::Live::Is(Some(168.0))).shrink(view::Live::Is(0.0)).padding(view::Live::Is((12.0, 16.0, 12.0, 16.0))).gap(view::Live::Is(2.0))
-      let tab_views : Map[Int, view::View] = Map::new()
-      sliding_thumb(
-        side,
-        fn() { settings_tab.get() },
-        tab_views,
-        7.0,
-        fn() { 0x2B2E36FFL },
-        extra_watch=fn() { if english.get() { 1 } else { 0 } },
-      )
-      let tab_icons : Array[String] = ["settings", "keycap", "capture", "globe", "info"]
-      for i, name in settings_tabs {
-        let _ = side.box(fn(t) {
-          tab_views[i] = t
-          let hov = smooth_hover(t)
-          let is_on = fn() { settings_tab.get() == i }
-          let act = motion::eased_on(t, is_on, motion_tween(130.0))
-          hig_focus(t)
-          let _ = t
+      let _ = side
+      .width(view::Live::Is(Some(172.0)))
+      .shrink(view::Live::Is(0.0))
+      .ground(view::Live::By(fn() { if acrylic_win() && !side.glass_solid() { 0x111216C0L } else { 0x131418FFL } }))
+      let _ = side.box(fn(hdr) {
+        ps_win_drag(hdr)
+        let _ = hdr
+        .row(view::Live::Is(true))
+        .height(view::Live::Is(Some(44.0)))
+        .shrink(view::Live::Is(0.0))
+        .padding(view::Live::Is((18.0, 0.0, 12.0, 0.0)))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        if !is_mac() {
+          let _ = hdr.box(fn(t) {
+            let _ = t
+            .words(view::Live::Is("PinShot"), look=view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 600, line: 16.0, wrap: false })
+            .words_trim(view::Live::Is(true))
+            .ink(view::Live::Is(0xD4D7DFCCL))
+          })
+        }
+      })
+      let _ = side.box(fn(nav) {
+        let _ = nav.grow(view::Live::Is(1.0)).padding(view::Live::Is((10.0, 2.0, 10.0, 14.0))).gap(view::Live::Is(2.0))
+        let tab_views : Map[Int, view::View] = Map::new()
+        sliding_thumb(
+          nav,
+          fn() { settings_tab.get() },
+          tab_views,
+          7.0,
+          fn() { 0xFFFFFF18L },
+          extra_watch=fn() { if english.get() { 1 } else { 0 } },
+        )
+        let tab_icons : Array[String] = ["settings", "keycap", "capture", "globe", "info"]
+        for i, name in settings_tabs {
+          let _ = nav.box(fn(t) {
+            tab_views[i] = t
+            let hov = smooth_hover(t)
+            let is_on = fn() { settings_tab.get() == i }
+            let act = motion::eased_on(t, is_on, motion_tween(130.0))
+            hig_focus(t)
+            let _ = t
+            .row(view::Live::Is(true))
+            .gap(view::Live::Is(8.0))
+            .height(view::Live::Is(Some(32.0)))
+            .padding(view::Live::Is((8.0, 0.0, 12.0, 0.0)))
+            .radius(view::Live::Is(ps_control_r))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .presses(view::Live::Is(true))
+            .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+            .says(view::Live::By(fn() { Some(view::said(view::Role::Radio, label=tr(name), selected=is_on())) }))
+            .on_press(fn() { settings_tab.set(i) })
+            .ground(view::Live::By(fn() {
+              if is_on() {
+                0L
+              } else if t.pressed() {
+                0xFFFFFF18L
+              } else {
+                mix_rgba(0L, 0xFFFFFF0FL, hov())
+              }
+            }))
+            ps_glyph(
+              t,
+              tab_icons[i],
+              15.0,
+              fn() { mix_rgba(set_muted, set_ink, dmax(act.shown(t), hov() * 0.45)) },
+              act=is_on,
+              filled=is_on,
+              brisk=true,
+              place=true,
+            )
+            let _ = t.box(fn(x) {
+              let _ = x
+              .words(view::Live::By(fn() { tr(name) }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 18.0, wrap: false })
+              .words_trim(view::Live::Is(true))
+              .ink(view::Live::By(fn() { mix_rgba(set_muted, set_ink, dmax(act.shown(x), hov() * 0.45)) }))
+            })
+          })
+        }
+        let _ = nav.box(fn(sp) { let _ = sp.grow(view::Live::Is(1.0)) })
+        let _ = nav.box(fn(sep) {
+          let _ = sep.padding(view::Live::Is((10.0, 6.0, 10.0, 6.0)))
+          let _ = desktop_ui::Separator(sep, tone=desktop_ui::SeparatorTone::Hair)
+        })
+        let _ = nav.box(fn(q) {
+          let hov = smooth_hover(q)
+          let quit_done = signals::signal(0)
+          hig_focus(q)
+          let _ = q
           .row(view::Live::Is(true))
           .gap(view::Live::Is(8.0))
           .height(view::Live::Is(Some(32.0)))
@@ -744,75 +813,56 @@ fn settings_window(root : view::View) -> Unit {
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .presses(view::Live::Is(true))
           .cursor(view::Live::Is(Some(view::Cursor::Hand)))
-          .says(view::Live::By(fn() { Some(view::said(view::Role::Radio, label=tr(name), selected=is_on())) }))
-          .on_press(fn() { settings_tab.set(i) })
-          .ground(view::Live::By(fn() {
-            if is_on() {
-              0L
-            } else if t.pressed() {
-              0xFFFFFF18L
-            } else {
-              mix_rgba(0L, 0xFFFFFF0FL, hov())
-            }
-          }))
-          ps_glyph(
-            t,
-            tab_icons[i],
-            15.0,
-            fn() { mix_rgba(set_muted, set_ink, dmax(act.shown(t), hov() * 0.45)) },
-            act=is_on,
-            filled=is_on,
-            brisk=true,
-            place=true,
-          )
-          let _ = t.box(fn(x) {
-            let _ = x
-            .words(view::Live::By(fn() { tr(name) }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 18.0, wrap: false })
-            .words_trim(view::Live::Is(true))
-            .ink(view::Live::By(fn() { mix_rgba(set_muted, set_ink, dmax(act.shown(x), hov() * 0.45)) }))
+          .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("退出 PinShot"))) }))
+          .on_press(fn() {
+            quit_done.set(quit_done.untracked() + 1)
+            tr_settings_flush()
+            ps_quit()
           })
-        })
-      }
-      let _ = side.box(fn(sp) { let _ = sp.grow(view::Live::Is(1.0)) })
-      let _ = side.box(fn(sep) {
-        let _ = sep.padding(view::Live::Is((10.0, 6.0, 10.0, 6.0)))
-        let _ = desktop_ui::Separator(sep, tone=desktop_ui::SeparatorTone::Cut)
-      })
-      let _ = side.box(fn(q) {
-        let hov = smooth_hover(q)
-        let quit_done = signals::signal(0)
-        hig_focus(q)
-        let _ = q
-        .row(view::Live::Is(true))
-        .gap(view::Live::Is(8.0))
-        .height(view::Live::Is(Some(32.0)))
-        .padding(view::Live::Is((8.0, 0.0, 12.0, 0.0)))
-        .radius(view::Live::Is(ps_control_r))
-        .lines_up(view::Live::Is(Some(view::Along::Middle)))
-        .presses(view::Live::Is(true))
-        .cursor(view::Live::Is(Some(view::Cursor::Hand)))
-        .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("退出 PinShot"))) }))
-        .on_press(fn() {
-          quit_done.set(quit_done.untracked() + 1)
-          tr_settings_flush()
-          ps_quit()
-        })
-        .ground(view::Live::By(fn() { if q.pressed() { 0xFF5A5F2EL } else { mix_rgba(0L, 0xFF5A5F1FL, hov()) } }))
-        ps_glyph(q, "quit", 15.0, fn() { mix_rgba(set_muted, ps_danger, hov()) }, done=fn() { quit_done.get() })
-        let _ = q.box(fn(x) {
-          let _ = x
-          .words(view::Live::By(fn() { tr("退出 PinShot") }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 18.0, wrap: false })
-          .words_trim(view::Live::Is(true))
-          .ink(view::Live::By(fn() { mix_rgba(set_muted, ps_danger, hov()) }))
+          .ground(view::Live::By(fn() { if q.pressed() { 0xFF5A5F2EL } else { mix_rgba(0L, 0xFF5A5F1FL, hov()) } }))
+          ps_glyph(q, "quit", 15.0, fn() { mix_rgba(set_muted, ps_danger, hov()) }, done=fn() { quit_done.get() })
+          let _ = q.box(fn(x) {
+            let _ = x
+            .words(view::Live::By(fn() { tr("退出 PinShot") }), look=view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 500, line: 18.0, wrap: false })
+            .words_trim(view::Live::Is(true))
+            .ink(view::Live::By(fn() { mix_rgba(set_muted, ps_danger, hov()) }))
+          })
         })
       })
     })
-    let _ = w.box(fn(line) { let _ = line.width(view::Live::Is(Some(1.0))).shrink(view::Live::Is(0.0)).ground(view::Live::Is(0xFFFFFF18L)) })
+    let _ = w.box(fn(line) {
+      let _ = line
+      .width(view::Live::By(fn() { Some(1.0 / line.pixel_scale()) }))
+      .shrink(view::Live::Is(0.0))
+      .ground(view::Live::Is(0x26282EFFL))
+    })
     let _ = w.box(fn(main) {
-      let _ = main.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(0.0))).ground(view::Live::By(fn() { if acrylic_win && !main.glass_solid() { 0x16181DC8L } else { 0L } }))
+      let _ = main.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(0.0))).ground(view::Live::By(fn() { if acrylic_win() && !main.glass_solid() { 0x17181CF6L } else { set_ground } }))
+      let _ = main.box(fn(top) {
+        let _ = top.row(view::Live::Is(true)).height(view::Live::Is(Some(44.0))).shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Start)))
+        let _ = top.box(fn(drag) {
+          ps_win_drag(drag)
+          let _ = drag
+          .row(view::Live::Is(true))
+          .grow(view::Live::Is(1.0))
+          .height(view::Live::Is(Some(44.0)))
+          .padding(view::Live::Is((22.0, 0.0, 12.0, 0.0)))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = drag.box(fn(h) {
+            let _ = h
+            .words(view::Live::By(fn() { tr(settings_tabs[settings_tab.get()]) }), look=view::WordsLook::{ ..view::words_plain, size: 15.5, weight: 600, line: 20.0, wrap: false })
+            .words_trim(view::Live::Is(true))
+            .ink(view::Live::Is(set_ink))
+          })
+        })
+        if !is_mac() {
+          ps_win_caption_btn(top, "minus", fn() { tr("最小化") }, fn() { hostapi::window_act(1) })
+          ps_win_caption_btn(top, "close", fn() { tr("关闭") }, fn() { hostapi::window_act(3) }, close=true)
+        }
+      })
       let _ = main.box(fn(viewport) {
-        let _ = viewport.over(view::Live::Is(true)).scrolls(view::Scroll::new(), fn(page) {
-          let _ = page.padding(view::Live::Is((22.0, 18.0, 22.0, 20.0)))
+        let _ = viewport.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0))).scrolls(view::Scroll::new(), fn(page) {
+          let _ = page.padding(view::Live::Is((22.0, 4.0, 22.0, 20.0)))
           let pages : Array[(view::View) -> Unit] = [general_page, keys_page, capture_page, translate_page, about_page]
           for i, make in pages {
             let _ = page.box(fn(p) {
@@ -833,7 +883,6 @@ fn settings_window(root : view::View) -> Unit {
               .alpha(view::Live::By(fn() { page_in.shown(p) }))
               .drawn_off(view::Live::By(fn() { (0.0, 5.0 * (1.0 - page_in.shown(p))) }))
               .gap(view::Live::Is(12.0))
-              set_words(p, fn() { tr(settings_tabs[i]) }, 16.0, set_ink, weight=600)
               make(p)
             })
           }

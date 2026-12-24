@@ -130,6 +130,7 @@ fn make_en_words() -> Map[String, String] {
   m["原始大小 (100%)"] = "Actual size (100%)"
   m["不透明度"] = "Opacity"
   m["关闭"] = "Close"
+  m["最小化"] = "Minimize"
   m["关闭全部贴图"] = "Close all pins"
   m["识别中…"] = "Reading…"
   m["未识别到文字"] = "No text found"

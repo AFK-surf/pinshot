@@ -2264,6 +2264,7 @@ void ps_center(int32_t wid, int32_t w, int32_t h) {
   DwmSetWindowAttribute(hw, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
   RECT r = {0, 0, MulDiv(w, (int)dx, 96), MulDiv(h, (int)dx, 96)};
   AdjustWindowRectExForDpi(&r, (DWORD)GetWindowLongPtrW(hw, GWL_STYLE), FALSE, (DWORD)GetWindowLongPtrW(hw, GWL_EXSTYLE), dx);
+  r.top = 0;
   int ww = r.right - r.left, wh = r.bottom - r.top;
   RECT a = mi.rcWork;
   if (wh > a.bottom - a.top - 24) wh = a.bottom - a.top - 24;
