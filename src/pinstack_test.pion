@@ -7,15 +7,18 @@ test "pin stack keeps the newest fifty, last closed first" {
     items = shelf_push(items, one(i))
   }
   assert_eq(items.length(), shelf_most)
-  assert_eq(shelf_free_slot(items), -1)
-  items = shelf_push(items, one(0))
+  assert_eq(shelf_free_slot(items), shelf_most)
+  let (kept, free_slot) = shelf_room(items)
+  assert_eq(kept.length(), shelf_most - 1)
+  assert_eq(free_slot, shelf_most)
+  items = shelf_push(items, one(free_slot))
   assert_eq(items.length(), shelf_most)
   assert_eq(items[0].slot, 1)
-  assert_eq(items[items.length() - 1].slot, 0)
+  assert_eq(items[items.length() - 1].slot, shelf_most)
   let back = shelf_parse(shelf_text(items))
   assert_eq(back.length(), shelf_most)
   let last = back[back.length() - 1]
-  assert_true(last.slot == 0 && last.zx == 1.5 && last.turns == 1 && last.flipped && last.alpha == 204 && !last.top)
+  assert_true(last.slot == shelf_most && last.zx == 1.5 && last.turns == 1 && last.flipped && last.alpha == 204 && !last.top)
   assert_eq(shelf_free_slot([one(0), one(2)]), 1)
   assert_eq(shelf_parse("not json").length(), 0)
 }

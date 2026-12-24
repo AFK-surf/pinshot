@@ -18,6 +18,8 @@ struct Shelved {
 
 let shelf_most : Int = 50
 
+let shelf_slot_cap : Int = 10000
+
 fn shelf_dir() -> String {
   let data = ps_data_dir()
   let local = ui::env("LOCALAPPDATA")
@@ -44,7 +46,7 @@ fn shelf_parse(raw : String) -> Array[Shelved] {
           json::JsonValue::JObj(e) => {
             let n = fn(k : String) { jnum(e, k, 0.0) }
             let slot = n("slot").to_int()
-            if slot < 0 || slot >= shelf_most {
+            if slot < 0 || slot >= shelf_slot_cap {
               continue
             }
             out.push(Shelved::{
@@ -96,20 +98,32 @@ fn shelf_read() -> Array[Shelved] {
   shelf_parse(ps_read_file(file_in(shelf_dir(), "stack.json")).to_string())
 }
 
-fn shelf_write(items : Array[Shelved]) -> Unit {
-  let _ = ps_write_file(file_in(shelf_dir(), "stack.json"), shelf_text(items).to_bytes())
+fn shelf_write(items : Array[Shelved]) -> Bool {
+  ps_write_file(file_in(shelf_dir(), "stack.json"), shelf_text(items).to_bytes()) == 1
+}
+
+fn shelf_slot_in(items : Array[Shelved], slot : Int) -> Bool {
+  for s in items {
+    if s.slot == slot {
+      return true
+    }
+  }
+  false
+}
+
+fn shelf_free_slot_avoiding(items : Array[Shelved], avoid : Array[Int]) -> Int {
+  for slot in 0..<shelf_slot_cap {
+    if shelf_slot_in(items, slot) || avoid.contains(slot) {
+      continue
+    }
+    return slot
+  }
+  -1
 }
 
 fn shelf_free_slot(items : Array[Shelved]) -> Int {
-  for slot in 0..<shelf_most {
-    let mut used = false
-    for s in items {
-      if s.slot == slot {
-        used = true
-        break
-      }
-    }
-    if !used {
+  for slot in 0..=shelf_most {
+    if !shelf_slot_in(items, slot) {
       return slot
     }
   }
@@ -126,29 +140,31 @@ fn shelf_push(items : Array[Shelved], s : Shelved) -> Array[Shelved] {
   out
 }
 
-/// The stack with room for one more: its newest shelf_most - 1, and the lowest slot none of them uses.
+/// The stack with room for one more: its newest shelf_most - 1, and a slot unused by any current item
+/// so writing the new PNG never clobbers an indexed slot before stack.json commits.
 fn shelf_room(items : Array[Shelved]) -> (Array[Shelved], Int) {
   let kept : Array[Shelved] = []
   let start = if items.length() >= shelf_most { items.length() - shelf_most + 1 } else { 0 }
   for i in start..<items.length() {
     kept.push(items[i])
   }
-  (kept, shelf_free_slot(kept))
+  (kept, shelf_free_slot(items))
 }
 
-/// `p` kept on `items` (its picture written to a free slot); the stack as it is then.
-fn shelve_into(items : Array[Shelved], p : Pin) -> Array[Shelved] {
+/// `p` kept on `items` (its picture written to a slot outside `items` and `avoid`); returns updated stack and slot.
+fn shelve_into_avoiding(items : Array[Shelved], avoid : Array[Int], p : Pin) -> (Array[Shelved], Int) {
   let r = numbers_of(ps_window_rect(p.wid.v))
   if r.length() < 4 {
-    return items
+    return (items, -1)
   }
-  let (kept, slot) = shelf_room(items)
+  let (kept, _) = shelf_room(items)
+  let slot = shelf_free_slot_avoiding(items, avoid)
   if slot < 0 {
-    return items
+    return (items, -1)
   }
   if ps_write_file(shelf_png(slot), p.png) != 1 {
     log("pin stack: could not keep the picture")
-    return items
+    return (items, -1)
   }
   let s = Shelved::{
     slot,
@@ -163,29 +179,71 @@ fn shelve_into(items : Array[Shelved], p : Pin) -> Array[Shelved] {
     alpha: p.alpha.untracked(),
     top: p.top.untracked(),
   }
-  shelf_push(kept, s)
+  (shelf_push(kept, s), slot)
+}
+
+fn shelf_prune_evicted(before : Array[Shelved], after : Array[Shelved]) -> Unit {
+  for s in before {
+    if !shelf_slot_in(after, s.slot) {
+      ps_delete_file(shelf_png(s.slot))
+    }
+  }
 }
 
 fn shelve_pin(p : Pin) -> Unit {
-  let now = shelve_into(shelf_read(), p)
-  shelf_write(now)
-  log("pin stack: kept (\{now.length()} kept)")
+  let before = shelf_read()
+  let avoid : Array[Int] = []
+  for s in before {
+    avoid.push(s.slot)
+  }
+  let (now, slot) = shelve_into_avoiding(before, avoid, p)
+  if slot < 0 {
+    return
+  }
+  if shelf_write(now) {
+    shelf_prune_evicted(before, now)
+    log("pin stack: kept (\{now.length()} kept)")
+  } else {
+    ps_delete_file(shelf_png(slot))
+    log("pin stack: could not save stack.json")
+  }
 }
 
 /// Several pins kept at once (closing them all): the stack read and written once.
 fn shelve_pins(wids : Array[Int]) -> Unit {
-  let mut items = shelf_read()
+  let before = shelf_read()
+  let mut items = before
+  let avoid : Array[Int] = []
+  for s in before {
+    avoid.push(s.slot)
+  }
+  let written : Array[Int] = []
   for w in wids {
     match pin_of_wid(w) {
       Some((_, p)) if p.shelve.v => {
         p.shelve.v = false
-        items = shelve_into(items, p)
+        let (next, slot) = shelve_into_avoiding(items, avoid, p)
+        if slot >= 0 {
+          items = next
+          avoid.push(slot)
+          written.push(slot)
+        }
       }
       _ => ()
     }
   }
-  shelf_write(items)
-  log("pin stack: \{wids.length()} kept at once (\{items.length()} kept)")
+  if written.length() == 0 {
+    return
+  }
+  if shelf_write(items) {
+    shelf_prune_evicted(before, items)
+    log("pin stack: \{wids.length()} kept at once (\{items.length()} kept)")
+  } else {
+    for slot in written {
+      ps_delete_file(shelf_png(slot))
+    }
+    log("pin stack: could not save stack.json")
+  }
 }
 
 fn restore_pin() -> Unit {
@@ -205,14 +263,17 @@ fn restore_pin() -> Unit {
     }
     let already = find_pin_by_png(png).is_some()
     let plain = s.turns == 0 && !s.flipped && s.zx == s.zy
-    open_pin(png, x, y, w, h, zoom=if plain { s.zx } else { 1.0 })
+    let _ = open_pin(png, x, y, w, h, zoom=if plain { s.zx } else { 1.0 })
     // (open_pin counts a pin before its window is made: whether it is open is asked of the pins themselves)
     if find_pin_by_png(png).is_none() {
       log("pin stack: \{s.slot} could not be opened")
       return
     }
-    shelf_write(items)
-    ps_delete_file(file)
+    if shelf_write(items) {
+      ps_delete_file(file)
+    } else {
+      log("pin stack: could not update stack.json")
+    }
     if already {
       log("pin stack: \{s.slot} already open")
       return
@@ -236,7 +297,7 @@ fn restore_pin() -> Unit {
     log("pin stack: \{s.slot} back (\{items.length()} kept)")
     return
   }
-  shelf_write(items)
+  let _ = shelf_write(items)
   toast(tr("没有关闭过的贴图"))
 }
 

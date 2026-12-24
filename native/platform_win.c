@@ -20,6 +20,7 @@
 #include <math.h>
 #include <mmsystem.h>
 #include <wtsapi32.h>
+#include <dpapi.h>
 #include "wic_util_win.h"
 #include "ps_buf.h"
 
@@ -34,6 +35,7 @@
 #pragma comment(lib, "dxguid.lib")
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "wtsapi32.lib")
+#pragma comment(lib, "crypt32.lib")
 
 extern void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen);
 extern void *mb_app_hwnd_of(int wid);
@@ -1861,18 +1863,21 @@ static void follow_place(HWND child) {
   SetWindowPos(child, NULL, x - pad, y - pad, cw + 2 * pad, ch + 2 * pad, SWP_NOACTIVATE | SWP_NOZORDER | (shown ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
 }
 
+static void sync_pin_timer(HWND h) {
+  INT_PTR tr = (INT_PTR)GetPropW(h, L"PinShot.TrFrames");
+  INT_PTR act = (INT_PTR)GetPropW(h, L"PinShot.ActFrames");
+  if (tr > 0 || act > 0) SetTimer(h, 0x5053, 16, NULL);
+  else KillTimer(h, 0x5053);
+}
+
 // Pin `wid` drawn again every 16 ms for `n` more frames (0: stopped), each frame a "tick" told: what moves in it
 // (a translation being waited for) moves on.
 void ps_pin_frames(int32_t wid, int32_t n) {
   HWND h = own_window(wid);
   if (!h) return;
-  if (n <= 0) {
-    KillTimer(h, 0x5053);
-    RemovePropW(h, L"PinShot.Frames");
-    return;
-  }
-  SetPropW(h, L"PinShot.Frames", (HANDLE)(INT_PTR)n);
-  SetTimer(h, 0x5053, 16, NULL);
+  if (n <= 0) RemovePropW(h, L"PinShot.TrFrames");
+  else SetPropW(h, L"PinShot.TrFrames", (HANDLE)(INT_PTR)n);
+  sync_pin_timer(h);
 }
 
 void mb_render_set_clear(int wid, int on);
@@ -2009,8 +2014,8 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
         InvalidateRect(h, NULL, FALSE);
         break;
       }
-      SetPropW(h, L"PinShot.Frames", (HANDLE)(INT_PTR)(on ? 30 : 2));
-      SetTimer(h, 0x5053, 16, NULL);
+      SetPropW(h, L"PinShot.ActFrames", (HANDLE)(INT_PTR)(on ? 30 : 2));
+      sync_pin_timer(h);
       break;
     }
     case WM_PS_MOVE: {
@@ -2029,17 +2034,17 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
     }
     case WM_TIMER:
       if (wp == 0x5053) {
-        INT_PTR n = (INT_PTR)GetPropW(h, L"PinShot.Frames");
+        INT_PTR tr = (INT_PTR)GetPropW(h, L"PinShot.TrFrames");
+        INT_PTR act = (INT_PTR)GetPropW(h, L"PinShot.ActFrames");
         char json[48];
         snprintf(json, sizeof json, "{\"do\":\"tick\",\"wid\":%d}", (int)wid);
         ps_tell(json);
         InvalidateRect(h, NULL, FALSE);
-        if (n <= 1) {
-          KillTimer(h, 0x5053);
-          RemovePropW(h, L"PinShot.Frames");
-        } else {
-          SetPropW(h, L"PinShot.Frames", (HANDLE)(n - 1));
-        }
+        if (tr <= 1) RemovePropW(h, L"PinShot.TrFrames");
+        else SetPropW(h, L"PinShot.TrFrames", (HANDLE)(tr - 1));
+        if (act <= 1) RemovePropW(h, L"PinShot.ActFrames");
+        else SetPropW(h, L"PinShot.ActFrames", (HANDLE)(act - 1));
+        sync_pin_timer(h);
         return 0;
       }
       if (wp == 0x5054) {
@@ -2080,7 +2085,8 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
     case WM_NCDESTROY:
       KillTimer(h, 0x5053);
       KillTimer(h, 0x5054);
-      RemovePropW(h, L"PinShot.Frames");
+      RemovePropW(h, L"PinShot.TrFrames");
+      RemovePropW(h, L"PinShot.ActFrames");
       RemovePropW(h, L"PinShot.Closing");
       RemovePropW(h, L"PinShot.Clear");
       RemovePropW(h, L"PinShot.Cloaked");
@@ -2461,6 +2467,177 @@ static const wchar_t *data_dir(void) {
 
 uint8_t *ps_data_dir(void) {
   return ps_utf8_bytes(data_dir());
+}
+
+static int valid_secret_slot(const uint8_t *slot, int64_t len, char out[65]) {
+  if (!slot || len <= 0 || len > 64) return 0;
+  for (int64_t i = 0; i < len; i++) {
+    uint8_t c = slot[i];
+    int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+    if (!ok) return 0;
+    out[i] = (char)c;
+  }
+  out[len] = 0;
+  return 1;
+}
+
+typedef struct {
+  char slot[65];
+  uint8_t *val;
+  size_t len;
+} TestSecretSlot;
+
+static TestSecretSlot test_secrets[32];
+
+static int test_secret_disabled(void) {
+  const char *v = getenv("PINSHOT_TEST_NO_SECRET_STORE");
+  return v && v[0] && strcmp(v, "0") != 0;
+}
+
+static int secret_file_path(const char *slot, wchar_t out[MAX_PATH * 2], wchar_t dir_out[MAX_PATH * 2]) {
+  const wchar_t *base = data_dir();
+  if (!base || !base[0]) return 0;
+  _snwprintf(dir_out, MAX_PATH * 2 - 1, L"%ls\\secrets", base);
+  dir_out[MAX_PATH * 2 - 1] = 0;
+  wchar_t wslot[65];
+  for (int i = 0; slot[i] && i < 64; i++) wslot[i] = (wchar_t)(unsigned char)slot[i];
+  wslot[strlen(slot)] = 0;
+  _snwprintf(out, MAX_PATH * 2 - 1, L"%ls\\%ls.dpapi", dir_out, wslot);
+  out[MAX_PATH * 2 - 1] = 0;
+  return 1;
+}
+
+static int secret_dpapi_read(const wchar_t *path, uint8_t **out_buf, size_t *out_len) {
+  *out_buf = NULL;
+  *out_len = 0;
+  HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (f == INVALID_HANDLE_VALUE) return 0;
+  LARGE_INTEGER sz = {0};
+  if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 65536) {
+    CloseHandle(f);
+    return 0;
+  }
+  uint8_t *enc = (uint8_t *)malloc((size_t)sz.QuadPart);
+  if (!enc) {
+    CloseHandle(f);
+    return 0;
+  }
+  DWORD got = 0;
+  BOOL rok = ReadFile(f, enc, (DWORD)sz.QuadPart, &got, NULL);
+  CloseHandle(f);
+  if (!rok || got != (DWORD)sz.QuadPart) {
+    free(enc);
+    return 0;
+  }
+  DATA_BLOB in_b = {got, enc};
+  DATA_BLOB out_b = {0, NULL};
+  BOOL dok = CryptUnprotectData(&in_b, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &out_b);
+  free(enc);
+  if (!dok || !out_b.pbData) return 0;
+  uint8_t *copy = (uint8_t *)malloc(out_b.cbData ? out_b.cbData : 1);
+  if (copy && out_b.cbData) memcpy(copy, out_b.pbData, out_b.cbData);
+  SecureZeroMemory(out_b.pbData, out_b.cbData);
+  LocalFree(out_b.pbData);
+  if (!copy) return 0;
+  *out_buf = copy;
+  *out_len = out_b.cbData;
+  return 1;
+}
+
+int32_t ps_secret_set(const uint8_t *slot, int64_t slot_len, const uint8_t *val, int64_t val_len) {
+  char name[65];
+  if (!valid_secret_slot(slot, slot_len, name)) return 0;
+  if (val_len < 0 || val_len > 32768) return 0;
+  if (ps_test_run()) {
+    if (test_secret_disabled()) return 0;
+    int empty = -1;
+    for (int i = 0; i < 32; i++) {
+      if (test_secrets[i].slot[0] && strcmp(test_secrets[i].slot, name) == 0) {
+        free(test_secrets[i].val);
+        test_secrets[i].val = NULL;
+        test_secrets[i].len = 0;
+        if (val_len == 0) {
+          test_secrets[i].slot[0] = 0;
+          return 1;
+        }
+        test_secrets[i].val = (uint8_t *)malloc((size_t)val_len);
+        if (!test_secrets[i].val) return 0;
+        memcpy(test_secrets[i].val, val, (size_t)val_len);
+        test_secrets[i].len = (size_t)val_len;
+        return 1;
+      }
+      if (empty < 0 && !test_secrets[i].slot[0]) empty = i;
+    }
+    if (val_len == 0) return 1;
+    if (empty < 0) return 0;
+    strcpy(test_secrets[empty].slot, name);
+    test_secrets[empty].val = (uint8_t *)malloc((size_t)val_len);
+    if (!test_secrets[empty].val) {
+      test_secrets[empty].slot[0] = 0;
+      return 0;
+    }
+    memcpy(test_secrets[empty].val, val, (size_t)val_len);
+    test_secrets[empty].len = (size_t)val_len;
+    return 1;
+  }
+  wchar_t path[MAX_PATH * 2], sdir[MAX_PATH * 2], tmp[MAX_PATH * 2];
+  if (!secret_file_path(name, path, sdir)) return 0;
+  if (val_len == 0) {
+    if (DeleteFileW(path)) return 1;
+    DWORD err = GetLastError();
+    return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ? 1 : 0;
+  }
+  CreateDirectoryW(sdir, NULL);
+  DATA_BLOB in_b = {(DWORD)val_len, (BYTE *)val};
+  DATA_BLOB out_b = {0, NULL};
+  if (!CryptProtectData(&in_b, L"PinShot", NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &out_b)) return 0;
+  _snwprintf(tmp, MAX_PATH * 2 - 1, L"%ls.tmp.%lu", path, (unsigned long)GetCurrentProcessId());
+  tmp[MAX_PATH * 2 - 1] = 0;
+  HANDLE f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  DWORD put = 0;
+  BOOL wok = (f != INVALID_HANDLE_VALUE) && WriteFile(f, out_b.pbData, out_b.cbData, &put, NULL) && put == out_b.cbData;
+  if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+  LocalFree(out_b.pbData);
+  if (!wok || !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    DeleteFileW(tmp);
+    return 0;
+  }
+  uint8_t *check = NULL;
+  size_t check_len = 0;
+  int verified = secret_dpapi_read(path, &check, &check_len) && check_len == (size_t)val_len &&
+                 memcmp(check, val, (size_t)val_len) == 0;
+  if (check) {
+    SecureZeroMemory(check, check_len);
+    free(check);
+  }
+  if (!verified) {
+    DeleteFileW(path);
+    return 0;
+  }
+  return 1;
+}
+
+uint8_t *ps_secret_get(const uint8_t *slot, int64_t slot_len) {
+  char name[65];
+  if (!valid_secret_slot(slot, slot_len, name)) return ps_buf_empty();
+  if (ps_test_run()) {
+    if (test_secret_disabled()) return ps_buf_empty();
+    for (int i = 0; i < 32; i++) {
+      if (test_secrets[i].slot[0] && strcmp(test_secrets[i].slot, name) == 0) {
+        return ps_bytes(test_secrets[i].val, test_secrets[i].len);
+      }
+    }
+    return ps_buf_empty();
+  }
+  wchar_t path[MAX_PATH * 2], sdir[MAX_PATH * 2];
+  if (!secret_file_path(name, path, sdir)) return ps_buf_empty();
+  uint8_t *plain = NULL;
+  size_t len = 0;
+  if (!secret_dpapi_read(path, &plain, &len)) return ps_buf_empty();
+  uint8_t *res = ps_bytes(plain, len);
+  SecureZeroMemory(plain, len);
+  free(plain);
+  return res;
 }
 
 uint8_t *ps_wallpaper(void) {

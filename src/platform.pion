@@ -203,6 +203,8 @@ extern "C" fn c_ps_install_cli(v : Ptr, vl : Int64) -> Int = "ps_install_cli"
 extern "C" fn c_ps_install_sync_meta(v : Ptr, vl : Int64) -> Unit = "ps_install_sync_meta"
 extern "C" fn c_ps_swap_exe(p : Ptr, pl : Int64, s : Ptr, sl : Int64) -> Int = "ps_swap_exe"
 extern "C" fn c_ps_tr_render(id : Int, p : Ptr, pl : Int64, s : Ptr, sl : Int64, zh : Int) -> Int = "ps_tr_render"
+extern "C" fn c_ps_secret_set(k : Ptr, kl : Int64, v : Ptr, vl : Int64) -> Int = "ps_secret_set"
+extern "C" fn c_ps_secret_get(k : Ptr, kl : Int64) -> Ptr = "ps_secret_get"
 
 fn is_mac() -> Bool { hostapi::platform() == 0 }
 fn is_win() -> Bool { hostapi::platform() == 3 }
@@ -444,6 +446,12 @@ fn ps_open_url(s : String) -> Unit {
 }
 fn ps_tr_render(id : Int, pic : Bytes, spec : String, zh : Int) -> Int {
   c_ps_tr_render(id, bytes_data_ptr(pic), pic.length().to_int64(), str_data_ptr(spec), spec.length().to_int64(), zh)
+}
+fn ps_secret_set(slot : String, secret : String) -> Bool {
+  c_ps_secret_set(str_data_ptr(slot), slot.length().to_int64(), str_data_ptr(secret), secret.length().to_int64()) == 1
+}
+fn ps_secret_get(slot : String) -> String {
+  take_ps_buf(c_ps_secret_get(str_data_ptr(slot), slot.length().to_int64())).to_string()
 }
 fn close_window(wid : Int) -> Unit {
   ps_let_close(wid)

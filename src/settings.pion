@@ -334,12 +334,52 @@ fn rec_settings_from(read : Option[json::JsonValue]) -> Unit {
   }
 }
 
+fn settings_load_secrets(s : Settings) -> (Settings, Bool) {
+  let mut cur = s
+  let mut migrated = false
+  for p in tr_llms {
+    let slot = "tr_key_" + p
+    let legacy = tr_key_of(cur, p)
+    if legacy != "" {
+      if ps_secret_set(slot, legacy) && ps_secret_get(slot) == legacy {
+        migrated = true
+      } else {
+        log("settings: secret store unavailable for \{p}; keeping key in settings.json")
+      }
+    } else {
+      let stored = ps_secret_get(slot)
+      if stored != "" {
+        cur = tr_with_key(cur, p, stored)
+      }
+    }
+  }
+  (cur, migrated)
+}
+
+fn settings_disk_copy(s : Settings) -> Settings {
+  let mut disk = s
+  for p in tr_llms {
+    let slot = "tr_key_" + p
+    let k = tr_key_of(s, p)
+    let ok = ps_secret_set(slot, k) && (k == "" || ps_secret_get(slot) == k)
+    if ok {
+      disk = tr_with_key(disk, p, "")
+    } else if k != "" {
+      log("settings: secret store write failed for \{p}; keeping key in settings.json")
+    }
+  }
+  disk
+}
+
 fn load_settings() -> Unit {
   init_key_choices()
   let read = json_of(ps_read_file(settings_path()).to_string())
-  let s = settings_of(read, default_settings())
+  let (s, migrated) = settings_load_secrets(settings_of(read, default_settings()))
   rec_settings_from(read)
   settings.set(s)
+  if migrated {
+    save_settings()
+  }
   apply_language(s.language)
   ps_set_capture_keep(if s.capture_keep { 1 } else { 0 })
   ps_set_tray(if s.show_tray { 1 } else { 0 })
@@ -396,7 +436,8 @@ fn settings_text(s : Settings) -> String {
 }
 
 fn save_settings() -> Unit {
-  let _ = ps_write_file(settings_path(), settings_text(settings.untracked()).to_bytes())
+  let disk = settings_disk_copy(settings.untracked())
+  let _ = ps_write_file(settings_path(), settings_text(disk).to_bytes())
 }
 
 fn change_settings(f : (Settings) -> Settings) -> Unit {
@@ -1037,8 +1078,18 @@ fn keys_page(p : view::View) -> Unit {
   if keys_pressed_in() {
     let _ = p.box(fn(b) {
       let _ = b.padding(view::Live::Is((4.0, 0.0, 4.0, 0.0)))
-      set_words(b, fn() { tr("点一下快捷键框，再按下想用的组合键；Esc 取消。") }, 12.0, set_muted)
-      set_words(b, fn() { tr(if is_mac() { "点 × 清空；清空后仍可从菜单栏图标截图。" } else { "点 × 清空；清空后仍可从托盘图标截图。" }) }, 12.0, set_muted)
+      set_words(b, fn() { tr("点一下快捷键框，再按下想用的组合键；Esc 取消。") }, 12.0, set_muted, wrap=true)
+      set_words(b, fn() {
+        if !settings.get().show_tray {
+          tr(if is_mac() {
+            "点 × 清空；当前已隐藏菜单栏图标，清空后可从聚焦搜索或应用程序再次打开 PinShot。"
+          } else {
+            "点 × 清空；当前已隐藏托盘图标，清空后可从开始菜单再次打开 PinShot。"
+          })
+        } else {
+          tr(if is_mac() { "点 × 清空；清空后仍可从菜单栏图标截图。" } else { "点 × 清空；清空后仍可从托盘图标截图。" })
+        }
+      }, 12.0, set_muted, wrap=true)
     })
   }
 }

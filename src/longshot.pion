@@ -514,8 +514,11 @@ fn long_start_export(kind : LongExport) -> Unit {
   signals::end_batch()
   if ps_long_export(req) == 0 {
     long_export_kind.v = LongExport::None
+    signals::start_batch()
     long_exporting.set(false)
-    long_close()
+    long_stopped.set(false)
+    signals::end_batch()
+    toast(tr("导出长截图失败"), kind=ToastKind::Error)
   }
 }
 
@@ -525,40 +528,66 @@ fn long_png_told(id : Int, w : Int, h : Int, ok : Bool, bytes : Option[Bytes]) -
   }
   let kind = long_export_kind.v
   long_export_kind.v = LongExport::None
-  long_exporting.set(false)
   let raw = match bytes {
     Some(b) if ok && b.length() > 0 => b
     _ => {
-      long_close()
+      signals::start_batch()
+      long_exporting.set(false)
+      long_stopped.set(false)
+      signals::end_batch()
+      toast(tr("生成长截图失败"), kind=ToastKind::Error)
       return
     }
   }
   let png = pixels::png_with_dpi(raw, export_dpi(long_scale.v))
   match kind {
     Copy => {
-      shutter()
-      copy_picture(png)
-      log("long: copied \{w}x\{h}, \{png.length()} bytes")
-      if settings.untracked().keep_copies {
-        write_picture_file(file_in(settings.untracked().save_dir, file_name()), png)
-      }
-      long_close()
+      let req = id
+      copy_picture_then(png, fn(copied) {
+        if long_wid.v == 0 || req != long_export_req.v {
+          return
+        }
+        long_exporting.set(false)
+        if !copied {
+          long_stopped.set(false)
+          toast(tr("复制图片失败"), kind=ToastKind::Error)
+          return
+        }
+        shutter()
+        log("long: copied \{w}x\{h}, \{png.length()} bytes")
+        if settings.untracked().keep_copies {
+          if !write_picture_file(file_in(settings.untracked().save_dir, file_name()), png) {
+            toast(tr("已复制，但保存到文件夹失败"), kind=ToastKind::Error)
+          }
+        }
+        long_close()
+      })
     }
     Save(path) => {
-      write_picture_file(path, png)
-      shutter()
-      log("long: saved \{path}")
-      long_close()
+      long_exporting.set(false)
+      if write_picture_file(path, png) {
+        shutter()
+        log("long: saved \{path}")
+        long_close()
+      } else {
+        long_stopped.set(false)
+        toast(tr("保存文件失败"), kind=ToastKind::Error)
+      }
     }
     Pin => {
+      long_exporting.set(false)
       let p = long_part.v
       let m = long_mon.v
       let (y, z) = long_pin_placement(p.y, m.y, m.h, h, long_scale.v)
-      shutter()
-      long_close()
-      open_pin(png, p.x, y, w, h, zoom=z)
+      if open_pin(png, p.x, y, w, h, zoom=z) {
+        shutter()
+        long_close()
+      } else {
+        long_stopped.set(false)
+        toast(tr("无法打开贴图窗口"), kind=ToastKind::Error)
+      }
     }
-    None => ()
+    None => long_exporting.set(false)
   }
 }
 

@@ -101,7 +101,7 @@ fn open_pin(
   zoom~ : Double = 1.0,
   start_ocr~ : Bool = false,
   source~ : String = "",
-) -> Unit {
+) -> Bool {
   match find_pin_by_png(png) {
     Some(existing) => {
       let cloaked = ui::env("PINSHOT_TEST_CLOAKED") != ""
@@ -116,15 +116,18 @@ fn open_pin(
         pin_start_ocr(existing, from_capture=true)
       }
       log("pin \{w}x\{h} already open -> focused (\{pins.length()} open)")
-      return
+      return true
     }
     None => ()
   }
   let p = new_pin(png, w, h, zoom=zoom, start_ocr=start_ocr, source=source)
-  show_pin(p, x, y, zoom=zoom)
+  if !show_pin(p, x, y, zoom=zoom) {
+    return false
+  }
   if start_ocr {
     pin_start_ocr(p, from_capture=true)
   }
+  true
 }
 
 fn new_pin(png : Bytes, w : Int, h : Int, zoom~ : Double = 1.0, start_ocr~ : Bool = false, source~ : String = "") -> Pin {
@@ -204,7 +207,7 @@ fn pin_alive(p : Pin) -> Bool {
   }
 }
 
-fn show_pin(p : Pin, x : Int, y : Int, zoom~ : Double = 1.0) -> Unit {
+fn show_pin(p : Pin, x : Int, y : Int, zoom~ : Double = 1.0, keep_on_fail~ : Bool = false) -> Bool {
   let what = pin_what(p)
   let (w, h) = (p.w, p.h)
   let s = settings.untracked()
@@ -213,10 +216,12 @@ fn show_pin(p : Pin, x : Int, y : Int, zoom~ : Double = 1.0) -> Unit {
   if wid <= 0 {
     println("pin: no window (\{pins.length()} open)")
     pins.remove(what)
-    pin_ocr_clear_pending(p)
-    pin_tr_clear(p)
-    ui::forget_image(p.key_first)
-    return
+    if !keep_on_fail {
+      pin_ocr_clear_pending(p)
+      pin_tr_clear(p)
+      ui::forget_image(p.key_first)
+    }
+    return false
   }
   p.wid.v = wid
   let _ = ps_own(wid, if s.pin_top { 1 } else { 0 })
@@ -236,6 +241,7 @@ fn show_pin(p : Pin, x : Int, y : Int, zoom~ : Double = 1.0) -> Unit {
   }
   pins_hidden.v = false
   log("pin \{w}x\{h} opened (\{pins.length()} open)")
+  true
 }
 
 fn pin_clipboard() -> Unit {
@@ -253,7 +259,10 @@ fn pin_clipboard() -> Unit {
   }
   let p = numbers_of(ps_pointer())
   let (x, y) = if p.length() == 2 { (p[0].to_int() - w / 2, p[1].to_int() - h / 2) } else { (100, 100) }
-  open_pin(b, x, y, w, h)
+  if !open_pin(b, x, y, w, h) {
+    toast(tr("无法打开贴图窗口"), kind=ToastKind::Error)
+    return
+  }
   if ui::env("PINSHOT_TEST") != "" && ui::env("PINSHOT_TEST_TRANSLATE") != "" {
     match pins.get("pin:\{pin_n.v}") {
       Some(p) => pin_translate(p)
@@ -725,13 +734,21 @@ fn set_alpha(p : Pin, a : Int) -> Unit {
   p.zoomed_at.set(now_of(p))
 }
 
-fn copy_picture(png : Bytes) -> Unit {
+fn copy_picture_then(png : Bytes, done : (Bool) -> Unit) -> Unit {
   let test_to = ui::env("PINSHOT_TEST_COPY")
   if test_to != "" {
-    let _ = ps_write_file(test_to, png)
+    done(ps_write_file(test_to, png) == 1)
   } else {
-    hostapi::clipboard_set_image(png)
+    hostapi::clipboard_set_image_then(png, done)
   }
+}
+
+fn copy_picture(png : Bytes) -> Unit {
+  copy_picture_then(png, fn(ok) {
+    if !ok {
+      toast(tr("复制图片失败"), kind=ToastKind::Error)
+    }
+  })
 }
 
 fn copy_pin(p : Pin) -> Unit {
@@ -742,7 +759,9 @@ fn save_pin(p : Pin) -> Unit {
   let s = settings.untracked()
   let path = ps_save_dialog(p.wid.v, s.save_dir, file_name())
   if path != "" {
-    write_picture_file(path, pin_out_picture(p))
+    if !write_picture_file(path, pin_out_picture(p)) {
+      toast(tr("保存文件失败"), kind=ToastKind::Error)
+    }
   }
 }
 

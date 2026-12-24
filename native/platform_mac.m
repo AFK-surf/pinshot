@@ -2,6 +2,7 @@
 #import "mac_platform.h"
 #import <AVFoundation/AVFoundation.h>
 #import <Carbon/Carbon.h>
+#import <Security/Security.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <sys/file.h>
 #import <mach/mach.h>
@@ -659,6 +660,10 @@ void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b);
 void ps_follow(int32_t child_wid, int32_t parent_wid, int32_t w, int32_t h, int32_t halo) {
   NSWindow *c = mb_app_window_of(child_wid);
   if (!c) return;
+  mb_app_window_clear(child_wid);
+  c.opaque = NO;
+  c.backgroundColor = [NSColor clearColor];
+  c.hasShadow = NO;
   if (c.parentWindow) [c.parentWindow removeChildWindow:c];
   NSWindow *p = parent_wid > 0 ? mb_app_window_of(parent_wid) : nil;
   if (!p) return;
@@ -731,6 +736,87 @@ uint8_t *ps_memory(void) {
 }
 uint8_t *ps_data_dir(void) { return ps_string(appData().path); }
 NSURL *ps_app_data(void) { return appData(); }
+
+static NSMutableDictionary<NSString *, NSData *> *testSecrets;
+
+static BOOL validSecretSlot(const uint8_t *slot, int64_t len, NSString **out) {
+  if (!slot || len <= 0 || len > 64) return NO;
+  for (int64_t i = 0; i < len; i++) {
+    uint8_t c = slot[i];
+    BOOL ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+    if (!ok) return NO;
+  }
+  *out = [[NSString alloc] initWithBytes:slot length:(NSUInteger)len encoding:NSASCIIStringEncoding];
+  return *out != nil;
+}
+
+static BOOL testSecretDisabled(void) {
+  const char *v = getenv("PINSHOT_TEST_NO_SECRET_STORE");
+  return v && v[0] && strcmp(v, "0") != 0;
+}
+
+static NSData *keychainRead(NSString *account) {
+  NSDictionary *q = @{
+    (id)kSecClass : (id)kSecClassGenericPassword,
+    (id)kSecAttrService : @"org.motion-space.pinshot",
+    (id)kSecAttrAccount : account,
+    (id)kSecReturnData : @YES,
+    (id)kSecMatchLimit : (id)kSecMatchLimitOne,
+  };
+  CFTypeRef res = NULL;
+  OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)q, &res);
+  if (st != errSecSuccess || !res) return nil;
+  return (__bridge_transfer NSData *)res;
+}
+
+int32_t ps_secret_set(const uint8_t *slot, int64_t slot_len, const uint8_t *val, int64_t val_len) {
+  @autoreleasepool {
+    NSString *account = nil;
+    if (!validSecretSlot(slot, slot_len, &account) || val_len < 0 || val_len > 32768) return 0;
+    if (ps_test_run()) {
+      if (testSecretDisabled()) return 0;
+      if (!testSecrets) testSecrets = [NSMutableDictionary dictionary];
+      if (val_len == 0) {
+        [testSecrets removeObjectForKey:account];
+        return 1;
+      }
+      testSecrets[account] = [NSData dataWithBytes:val length:(NSUInteger)val_len];
+      return 1;
+    }
+    NSDictionary *base = @{
+      (id)kSecClass : (id)kSecClassGenericPassword,
+      (id)kSecAttrService : @"org.motion-space.pinshot",
+      (id)kSecAttrAccount : account,
+    };
+    if (val_len == 0) {
+      OSStatus st = SecItemDelete((__bridge CFDictionaryRef)base);
+      return (st == errSecSuccess || st == errSecItemNotFound) ? 1 : 0;
+    }
+    NSData *want = [NSData dataWithBytes:val length:(NSUInteger)val_len];
+    OSStatus st = SecItemUpdate((__bridge CFDictionaryRef)base, (__bridge CFDictionaryRef) @{(id)kSecValueData : want});
+    if (st == errSecItemNotFound) {
+      NSMutableDictionary *add = [base mutableCopy];
+      add[(id)kSecValueData] = want;
+      add[(id)kSecAttrAccessible] = (id)kSecAttrAccessibleAfterFirstUnlock;
+      st = SecItemAdd((__bridge CFDictionaryRef)add, NULL);
+    }
+    if (st != errSecSuccess) return 0;
+    NSData *back = keychainRead(account);
+    return (back && [back isEqualToData:want]) ? 1 : 0;
+  }
+}
+
+uint8_t *ps_secret_get(const uint8_t *slot, int64_t slot_len) {
+  @autoreleasepool {
+    NSString *account = nil;
+    if (!validSecretSlot(slot, slot_len, &account)) return ps_buf_empty();
+    if (ps_test_run()) {
+      if (testSecretDisabled()) return ps_buf_empty();
+      return ps_data(testSecrets[account]);
+    }
+    return ps_data(keychainRead(account));
+  }
+}
 uint8_t *ps_pictures_dir(void) { return ps_string(directory(NSPicturesDirectory).path); }
 uint8_t *ps_wallpaper(void) {
   NSScreen *s = ps_capture_screen() ?: ps_mouse_screen();

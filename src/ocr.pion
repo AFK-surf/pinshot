@@ -498,6 +498,10 @@ fn pin_start_ocr(p : Pin, from_capture~ : Bool = false) -> Unit {
     ocr_pending.remove(id)
     p.ocr_req.v = 0
     p.ocr.set(PinOcr::Failed("failed"))
+    if p.tr_wanted.untracked() {
+      p.tr_wanted.set(false)
+      pin_tr_failed(p, tr("文字识别启动失败。"))
+    }
   }
 }
 
@@ -866,7 +870,12 @@ fn ocr_bar_sync(p : Pin, what : String, w : Double) -> Unit {
   }
   if p.bar_wid.v == 0 {
     ps_next_win_clear()
-    let wid = ui::window_open_here("bar:" + what)
+    let wid = ui::window_open_spec(ui::WindowSpec::new(
+      what="bar:" + what,
+      clear=true,
+      borderless=true,
+      panel=true,
+    ))
     if wid <= 0 {
       return
     }

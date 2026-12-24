@@ -346,6 +346,16 @@ fn make_en_words() -> Map[String, String] {
   m["下载更新失败，请检查网络"] = "Download failed. Check your connection."
   m["登录时启动"] = "Start at login"
   m["点 × 清空；清空后仍可从菜单栏图标截图。"] = "Click × to clear. You can still capture from the menu bar."
+  m["点 × 清空；当前已隐藏菜单栏图标，清空后可从聚焦搜索或应用程序再次打开 PinShot。"] = "Click × to clear. The menu bar icon is hidden; open PinShot from Spotlight or Applications to reopen it."
+  m["点 × 清空；当前已隐藏托盘图标，清空后可从开始菜单再次打开 PinShot。"] = "Click × to clear. The tray icon is hidden; open PinShot from the Start Menu to reopen it."
+  m["无法打开贴图窗口"] = "Couldn't open pin window"
+  m["复制图片失败"] = "Couldn't copy image"
+  m["复制文字失败"] = "Couldn't copy text"
+  m["生成截图失败"] = "Couldn't render screenshot"
+  m["已复制，但保存到文件夹失败"] = "Copied, but couldn't save to folder"
+  m["导出长截图失败"] = "Couldn't export scrolling screenshot"
+  m["生成长截图失败"] = "Couldn't render scrolling screenshot"
+  m["文字识别启动失败。"] = "Couldn't start text recognition."
   m
 }
 

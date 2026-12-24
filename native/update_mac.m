@@ -41,9 +41,7 @@ static NSString *installedApp(void) {
   return [path.pathExtension isEqualToString:@"app"] ? path : nil;
 }
 
-static SecRequirementRef ourSigner(void) {
-  // (in a test run with PINSHOT_TEST_ANY_SIGNER, any valid signature: tests sign ad hoc)
-  if (ps_test_run() && getenv("PINSHOT_TEST_ANY_SIGNER")) return NULL;
+static SecRequirementRef productionSignerRequirement(void) {
   SecRequirementRef req = NULL;
   SecRequirementCreateWithString(CFSTR("anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and "
                                        "certificate leaf[field.1.2.840.113635.100.6.1.13] and "
@@ -52,11 +50,33 @@ static SecRequirementRef ourSigner(void) {
   return req;
 }
 
+static BOOL isProductionSignedSelf(void) {
+  static int cached = -1;
+  if (cached >= 0) return cached != 0;
+  SecCodeRef me = NULL;
+  SecRequirementRef req = productionSignerRequirement();
+  BOOL ok = req && SecCodeCopySelf(kSecCSDefaultFlags, &me) == errSecSuccess &&
+            SecCodeCheckValidity(me, kSecCSDefaultFlags, req) == errSecSuccess;
+  if (req) CFRelease(req);
+  if (me) CFRelease(me);
+  cached = ok ? 1 : 0;
+  return ok;
+}
+
+static BOOL testHooksAllowed(void) {
+  return ps_test_run() && !isProductionSignedSelf();
+}
+
+static SecRequirementRef ourSigner(void) {
+  if (testHooksAllowed() && getenv("PINSHOT_TEST_ANY_SIGNER")) return NULL;
+  return productionSignerRequirement();
+}
+
 // The app at `path` signed by AFK AI's Developer ID, all of it.
 static BOOL signedByUs(NSString *path) {
   SecStaticCodeRef code = NULL;
   SecRequirementRef req = ourSigner();
-  BOOL ok = (req || (ps_test_run() && getenv("PINSHOT_TEST_ANY_SIGNER"))) &&
+  BOOL ok = (req || (testHooksAllowed() && getenv("PINSHOT_TEST_ANY_SIGNER"))) &&
             SecStaticCodeCreateWithPath((__bridge CFURLRef)[NSURL fileURLWithPath:path], kSecCSDefaultFlags, &code) ==
                 errSecSuccess &&
             SecStaticCodeCheckValidity(code, kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode,
@@ -70,14 +90,9 @@ static BOOL signedByUs(NSString *path) {
 // (this run's own signature as the kernel checked it: no reading the bundle through again)
 int32_t ps_install_kind(void) {
   if (!installedApp()) return 3;
-  if (ps_test_run()) return getenv("PINSHOT_UPDATE_URL") ? 0 : 3;
-  SecCodeRef me = NULL;
-  SecRequirementRef req = ourSigner();
-  BOOL ok = req && SecCodeCopySelf(kSecCSDefaultFlags, &me) == errSecSuccess &&
-            SecCodeCheckValidity(me, kSecCSDefaultFlags, req) == errSecSuccess;
-  if (req) CFRelease(req);
-  if (me) CFRelease(me);
-  return ok ? 0 : 3;
+  if (isProductionSignedSelf()) return 0;
+  if (testHooksAllowed()) return getenv("PINSHOT_UPDATE_URL") ? 0 : 3;
+  return 3;
 }
 
 static NSString *stagingFor(NSString *app) {
@@ -171,7 +186,7 @@ int32_t ps_release_signed(const uint8_t *version, int64_t version_len, const uin
   free(sig_s);
   if (!hex_ok) return 0;
   const uint8_t *key_bytes = release_key;
-  const char *t = ps_test_run() ? getenv("PINSHOT_TEST_RELEASE_KEY") : NULL;
+  const char *t = testHooksAllowed() ? getenv("PINSHOT_TEST_RELEASE_KEY") : NULL;
   if (t) {
     if (!fromHex(t, test_key, 65)) return 0;
     key_bytes = test_key;
@@ -316,7 +331,7 @@ static atomic_int fetch_busy;
 
 static BOOL urlAllowed(NSURL *u) {
   if ([u.scheme isEqualToString:@"https"]) return YES;
-  return ps_test_run() && [u.scheme isEqualToString:@"http"] && [u.host isEqualToString:@"127.0.0.1"];
+  return testHooksAllowed() && [u.scheme isEqualToString:@"http"] && [u.host isEqualToString:@"127.0.0.1"];
 }
 
 int32_t ps_fetch(const uint8_t *url, int64_t url_len, const uint8_t *path, int64_t path_len,
@@ -398,7 +413,7 @@ int32_t ps_swap_exe(const uint8_t *path, int64_t path_len, const uint8_t *sha256
   [fm removeItemAtPath:zip error:nil];
   // (started once this run has ended: before, it would find this run's session lock and only hand it a capture)
   // (a test run's next run is started as itself, with its environment: open would start it as anyone's)
-  NSString *script = ps_test_run() ? @"while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; rm -rf \"$3\"; "
+  NSString *script = testHooksAllowed() ? @"while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; rm -rf \"$3\"; "
                                  @"exec \"$2/Contents/MacOS/PinShot\" --updated"
                                : @"while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; rm -rf \"$3\"; "
                                  @"/usr/bin/open -n \"$2\" --args --updated";
