@@ -121,6 +121,59 @@ fn ps_enable_acrylic_window() -> () -> Bool {
   fn() { active.get() }
 }
 
+fn ps_win_drag(v : view::View) -> Unit {
+  let _ = v.on_drag(fn(d) {
+    if d.kind == view::DragIs::Down {
+      hostapi::window_drag()
+    }
+  }, whole=true)
+}
+
+fn ps_win_caption_btn(
+  parent : view::View,
+  icon : String,
+  label : () -> String,
+  press : () -> Unit,
+  close~ : Bool = false,
+) -> Unit {
+  let _ = parent.box(fn(b) {
+    let hov = smooth_hover(b, ms=80.0)
+    hig_focus(b)
+    let _ = b
+    .width(view::Live::Is(Some(42.0)))
+    .height(view::Live::Is(Some(36.0)))
+    .shrink(view::Live::Is(0.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .lies_along(view::Live::Is(view::Lies::Middle))
+    .presses(view::Live::Is(true))
+    .cursor(view::Live::Is(Some(view::Cursor::Arrow)))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=label())) }))
+    .on_press(press)
+    .ground(view::Live::By(fn() {
+      if close {
+        if b.pressed() { 0xB0271AFFL } else { mix_rgba(0L, 0xC42B1CE8L, hov()) }
+      } else if b.pressed() {
+        0xFFFFFF18L
+      } else {
+        mix_rgba(0L, 0xFFFFFF12L, hov())
+      }
+    }))
+    ps_glyph(
+      b,
+      icon,
+      11.5,
+      fn() {
+        if close && (b.pointed() || b.pressed()) {
+          0xFFFFFFFFL
+        } else {
+          mix_rgba(set_muted, set_ink, hov())
+        }
+      },
+      optical=desktop_tokens::Optical::Auto,
+    )
+  })
+}
+
 let ps_suite_provided : view::Lent[Bool] = view::Lent::new()
 
 fn ps_provide_suite(root : view::View) -> Unit {
@@ -141,6 +194,7 @@ fn ps_invar_icon(name : String) -> Option[String] {
     "oval" => Some("circle")
     "arrow" => Some("arrow-up-right")
     "line" => Some("minus")
+    "minus" => Some("minus")
     "pen" => Some("pen")
     "highlighter" => Some("highlighter")
     "eraser" => Some("eraser")

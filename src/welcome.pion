@@ -9,12 +9,12 @@ fn open_welcome() -> Unit {
   if welcome_wid.v > 0 && ui::window_front_here(welcome_wid.v) {
     return
   }
-  let wid = ui::window_open_here("welcome")
+  let wid = ui::window_open_here("{\"role\":\"welcome\",\"title\":\"PinShot\",\"w\":412,\"h\":336,\"minW\":412,\"minH\":320,\"inset\":true}")
   if wid <= 0 {
     return
   }
   welcome_wid.v = wid
-  ps_center(wid, 412, 306)
+  ps_center(wid, 412, 336)
 }
 
 fn close_welcome() -> Unit {
@@ -95,72 +95,85 @@ fn welcome_window(root : view::View) -> Unit {
   })
   let acrylic_win = ps_enable_acrylic_window()
   let _ = root.box(fn(w) {
-    let _ = w.over(view::Live::Is(true)).ground(view::Live::By(fn() { if acrylic_win() && !w.glass_solid() { 0x121418B8L } else { set_ground } })).padding(view::Live::Is((24.0, 20.0, 24.0, 20.0))).gap(view::Live::Is(16.0))
-    let _ = w.box(fn(hdr) {
-      let _ = hdr.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-      let _ = hdr.box(fn(badge) {
-        let _ = badge
-        .width(view::Live::Is(Some(42.0)))
-        .height(view::Live::Is(Some(42.0)))
-        .shrink(view::Live::Is(0.0))
-        .radius(view::Live::Is(10.0))
-        .ground(view::Live::Is(0x4CC38A14L))
-        .edge(view::Live::Is((1.0, 0x4CC38A30L)))
-        .lines_up(view::Live::Is(Some(view::Along::Middle)))
-        .lies_along(view::Live::Is(view::Lies::Middle))
-        ps_glyph(badge, "check", 20.0, fn() { ps_success }, optical=desktop_tokens::Optical::Auto)
+    let _ = w.over(view::Live::Is(true)).ground(view::Live::By(fn() { if acrylic_win() && !w.glass_solid() { 0x13151AC4L } else { set_ground } }))
+    let _ = w.box(fn(top) {
+      let _ = top.row(view::Live::Is(true)).height(view::Live::Is(Some(36.0))).shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Start)))
+      let _ = top.box(fn(drag) {
+        ps_win_drag(drag)
+        let _ = drag.grow(view::Live::Is(1.0)).height(view::Live::Is(Some(36.0)))
       })
-      let _ = hdr.box(fn(col) {
-        let _ = col.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(0.0))).gap(view::Live::Is(2.0))
-        set_words(col, fn() { "PinShot " + app_version + tr(" 已安装") }, 16.0, set_ink, weight=600)
-        let _ = col.box(fn(sub) {
-          let _ = sub
-          .words(view::Live::By(fn() {
-            if is_mac() {
-              tr("已就绪，正在菜单栏待命")
-            } else {
-              tr("已添加到开始菜单，正在系统托盘待命")
+      if !is_mac() {
+        ps_win_caption_btn(top, "close", fn() { tr("关闭") }, fn() { close_welcome() }, close=true)
+      }
+    })
+    let _ = w.box(fn(body) {
+      let _ = body.grow(view::Live::Is(1.0)).padding(view::Live::Is((24.0, 2.0, 24.0, 20.0))).gap(view::Live::Is(16.0))
+      let _ = body.box(fn(hdr) {
+        let _ = hdr.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+        let _ = hdr.box(fn(badge) {
+          let _ = badge
+          .width(view::Live::Is(Some(42.0)))
+          .height(view::Live::Is(Some(42.0)))
+          .shrink(view::Live::Is(0.0))
+          .radius(view::Live::Is(10.0))
+          .ground(view::Live::Is(0x4CC38A14L))
+          .edge(view::Live::Is((1.0, 0x4CC38A30L)))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .lies_along(view::Live::Is(view::Lies::Middle))
+          ps_glyph(badge, "check", 20.0, fn() { ps_success }, optical=desktop_tokens::Optical::Auto)
+        })
+        let _ = hdr.box(fn(col) {
+          let _ = col.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(0.0))).gap(view::Live::Is(2.0))
+          set_words(col, fn() { "PinShot " + app_version + tr(" 已安装") }, 16.0, set_ink, weight=600)
+          let _ = col.box(fn(sub) {
+            let _ = sub
+            .words(view::Live::By(fn() {
+              if is_mac() {
+                tr("已就绪，正在菜单栏待命")
+              } else {
+                tr("已添加到开始菜单，正在系统托盘待命")
+              }
+            }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 17.0, wrap: true })
+            .ink(view::Live::Is(set_muted))
+          })
+        })
+      })
+      set_group(body, "", fn(g) {
+        set_row(g, "开始截图", fn(r) {
+          welcome_keycap(r, fn() { key_words(settings.get().capture_key, key_choices) }, fn() { capture_key_ok.get() })
+        })
+        set_row(g, "贴剪贴板图片", fn(r) {
+          welcome_keycap(r, fn() { key_words(settings.get().pin_key, pin_choices) }, fn() { pin_key_ok.get() })
+        })
+        set_row(g, startup_label(), fn(r) {
+          switch(r, startup_label(), fn() { autostart.get() }, fn(on) {
+            if ps_set_autostart(if on { 1 } else { 0 }) == 1 {
+              autostart.set(on)
             }
-          }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 17.0, wrap: true })
-          .ink(view::Live::Is(set_muted))
+          })
         })
       })
-    })
-    set_group(w, "", fn(g) {
-      set_row(g, "开始截图", fn(r) {
-        welcome_keycap(r, fn() { key_words(settings.get().capture_key, key_choices) }, fn() { capture_key_ok.get() })
-      })
-      set_row(g, "贴剪贴板图片", fn(r) {
-        welcome_keycap(r, fn() { key_words(settings.get().pin_key, pin_choices) }, fn() { pin_key_ok.get() })
-      })
-      set_row(g, startup_label(), fn(r) {
-        switch(r, startup_label(), fn() { autostart.get() }, fn(on) {
-          if ps_set_autostart(if on { 1 } else { 0 }) == 1 {
-            autostart.set(on)
+      let _ = body.box(fn(note) {
+        let _ = note
+        .padding(view::Live::Is((2.0, 0.0, 2.0, 0.0)))
+        .words(view::Live::By(fn() {
+          if is_mac() {
+            tr("可随时从菜单栏图标或「应用程序」文件夹管理与移除。")
+          } else {
+            tr("可随时从系统托盘图标或「设置 › 应用」管理与卸载。")
           }
+        }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 16.0, wrap: true })
+        .ink(view::Live::Is(0x8E94A3FFL))
+      })
+      let _ = body.box(fn(sp) { let _ = sp.grow(view::Live::Is(1.0)) })
+      let _ = body.box(fn(foot) {
+        let _ = foot.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::End)).gap(view::Live::Is(8.0))
+        welcome_button(foot, fn() { tr("打开设置") }, false, fn() {
+          close_welcome()
+          open_settings()
         })
+        welcome_button(foot, fn() { tr("开始使用") }, true, fn() { close_welcome() })
       })
-    })
-    let _ = w.box(fn(note) {
-      let _ = note
-      .padding(view::Live::Is((2.0, 0.0, 2.0, 0.0)))
-      .words(view::Live::By(fn() {
-        if is_mac() {
-          tr("可随时从菜单栏图标或「应用程序」文件夹管理与移除。")
-        } else {
-          tr("可随时从系统托盘图标或「设置 › 应用」管理与卸载。")
-        }
-      }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 16.0, wrap: true })
-      .ink(view::Live::Is(0x8E94A3FFL))
-    })
-    let _ = w.box(fn(sp) { let _ = sp.grow(view::Live::Is(1.0)) })
-    let _ = w.box(fn(foot) {
-      let _ = foot.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::End)).gap(view::Live::Is(8.0))
-      welcome_button(foot, fn() { tr("打开设置") }, false, fn() {
-        close_welcome()
-        open_settings()
-      })
-      welcome_button(foot, fn() { tr("开始使用") }, true, fn() { close_welcome() })
     })
   })
 }

@@ -39,9 +39,9 @@ pub fn main(world : World) -> Int {
   log("started \{app_version}: icon \{if ps_tray_on() == 1 { "shown" } else { "not shown" }}")
   listen_platform("ps", told)
   ui::set_window_tree(fn(wid, what) {
-    let build = if what == "settings" {
+    let build = if what == "settings" || what.starts_with("{\"role\":\"settings\"") {
       settings_window
-    } else if what == "welcome" {
+    } else if what == "welcome" || what.starts_with("{\"role\":\"welcome\"") {
       welcome_window
     } else if what == "toast" {
       toast_window
