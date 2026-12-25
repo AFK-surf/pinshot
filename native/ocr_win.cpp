@@ -93,13 +93,17 @@ static HRESULT decode_raw(const uint8_t *png, int len, double scale_up, UINT32 m
   UINT w = 0, h = 0;
   frame->GetSize(&w, &h);
   if (w == 0 || h == 0) return E_FAIL;
-  double s = (double)w * h * scale_up * scale_up > 4.0e6 ? 1.0 : scale_up;
+  double px = (double)w * (double)h;
+  double s = scale_up;
+  if (px * s * s > 4.0e6) s = std::max(1.0, sqrt(4.0e6 / px));
   UINT big = w > h ? w : h;
   if (big * s > most) s = (double)most / big;
   if (s < 1.0 && big <= most) s = 1.0;
   UINT nw = (UINT)(w * s + 0.5), nh = (UINT)(h * s + 0.5);
   if (nw < 1) nw = 1;
   if (nh < 1) nh = 1;
+  if (nw > most) nw = most;
+  if (nh > most) nh = most;
   ComPtr<IWICBitmapSource> src = frame;
   if (nw != w || nh != h) {
     ComPtr<IWICBitmapScaler> scaler;
