@@ -87,13 +87,18 @@ test "network update failures render in English" {
   update.set(saved)
 }
 
-test "capture OCR keeps progress visible" {
+test "capture OCR omits Reading label and keeps translation progress visible" {
   let p = new_pin(tiny_png(), 400, 200)
   p.ocr.set(Reading)
   let t = ui::Tester::tree(fn(root) { cap_text_bar(root, p) }, w=660.0, h=48.0)
   t.motion_unjudged(true)
   t.frame(ms=16.0)
-  assert_true(t.find(tr("识别中…")).is_some())
+  assert_true(t.find(tr("识别中…")).is_none())
+  assert_true(t.query(view::Role::Button, label=tr("翻译")).is_some())
+  p.tr_wanted.set(true)
+  t.frame(ms=16.0)
+  assert_true(t.find(tr("翻译中…")).is_some())
+  p.tr_wanted.set(false)
   p.tr.set(TrWorking)
   p.ocr.set(PinOcr::Ready([], "text"))
   t.run_shown(300.0)

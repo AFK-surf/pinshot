@@ -321,9 +321,20 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
         .ink(view::Live::By(ink))
       })
     }
+    let has_middle = fn() {
+      if ocr_status(p, show_reading=false) != "" || p.ocr.get() is Failed(_) || p.tr.get() is TrReady(_) {
+        true
+      } else {
+        match p.ocr.get() {
+          Ready(ws, _) => ws.length() > 0
+          Reading | Idle => true
+          _ => false
+        }
+      }
+    }
     tool_button(bar, "back", "返回标注", fn() { false }, cap_text_back, keys=fn() { "Ctrl+O" })
     bar_rule_node(bar)
-    ocr_status_label(bar, p)
+    ocr_status_label(bar, p, show_reading=false)
     let _ = bar.box(fn(b) {
       let hov = ghost(b, fn() { pin_retry_ocr(p) }, fn() { tr("重试") })
       let _ = b.laid_nowhere(view::Live::By(fn() { !(p.ocr.get() is Failed(_)) }))
@@ -332,7 +343,7 @@ fn cap_text_bar(slot : view::View, p : Pin) -> Unit {
     tr_button(bar, p, bar_button, bar_tips, capture=true)
     tr_segment(bar, p, bar_button)
     tr_lang_button(bar, p, bar_button, fn() { 0 }, bar_tips)
-    bar_rule_node(bar)
+    bar_rule_node(bar, shown=has_middle)
     let busy = fn() { p.ocr.get() is Reading || p.ocr.get() is Idle || p.ocr.get() is Failed(_) || p.tr.get() is TrWorking }
     tool_group_button(
       bar,
