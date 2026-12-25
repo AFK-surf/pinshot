@@ -171,3 +171,63 @@ test "translate: HTTP 429 on Google primary triggers fallback before reporting f
   assert_eq(got.length(), 1)
   assert_true(got[0].starts_with("err:") && got[0].contains("429"))
 }
+
+test "translate: tr_blocks merges wrapped trailing word with ascender/descender height swing and centered lines" {
+  let pw = 2227.0
+  let ph = 1224.0
+  let word = fn(line : Int, space : Bool, x : Double, y : Double, w : Double, h : Double, text : String) -> OcrWord {
+    OcrWord::{ line, para: line, space, x: x / pw, y: y / ph, w: w / pw, h: h / ph, angle: 0.0, text }
+  }
+  // Real dialogue case: 15-word line has full span 51px (1001..1051) but median tight word height 38px;
+  // single trailing word "carry!" has both ascender and descender (51px), which exceeded 38 * 1.3 = 49.4px.
+  let diag = [
+    word(0, false, 580.0, 1001.0, 75.0, 38.0, "\"Oh"),
+    word(0, true, 665.0, 1001.0, 80.0, 51.0, "god,"),
+    word(0, true, 755.0, 1002.0, 70.0, 50.0, "just"),
+    word(0, true, 835.0, 1001.0, 85.0, 51.0, "help"),
+    word(0, true, 930.0, 1015.0, 55.0, 23.0, "me"),
+    word(0, true, 995.0, 1010.0, 65.0, 29.0, "out"),
+    word(0, true, 1070.0, 1001.0, 60.0, 38.0, "for"),
+    word(0, true, 1140.0, 1012.0, 95.0, 30.0, "once,"),
+    word(0, true, 1245.0, 1015.0, 95.0, 23.0, "nana."),
+    word(0, true, 1350.0, 1001.0, 85.0, 38.0, "He's"),
+    word(0, true, 1445.0, 1010.0, 65.0, 29.0, "too"),
+    word(0, true, 1520.0, 1001.0, 55.0, 38.0, "fat"),
+    word(0, true, 1585.0, 1001.0, 60.0, 38.0, "for"),
+    word(0, true, 1655.0, 1015.0, 55.0, 23.0, "me"),
+    word(0, true, 1720.0, 1010.0, 45.0, 29.0, "to"),
+    word(1, false, 578.0, 1071.0, 142.0, 51.0, "carry!\""),
+  ]
+  let db = tr_blocks(diag, pw, ph)
+  assert_eq(db.length(), 1)
+  assert_eq(db[0].src, "\"Oh god, just help me out for once, nana. He's too fat for me to carry!\"")
+
+  // Trailing single x-height-only word ("now.", 23px) under a 51px line also merges into the sentence.
+  let short_end = [
+    word(0, false, 580.0, 1001.0, 85.0, 51.0, "Help"),
+    word(0, true, 675.0, 1015.0, 55.0, 23.0, "me"),
+    word(0, true, 740.0, 1001.0, 65.0, 38.0, "out"),
+    word(1, false, 580.0, 1084.0, 80.0, 23.0, "now."),
+  ]
+  let sb = tr_blocks(short_end, pw, ph)
+  assert_eq(sb.length(), 1)
+  assert_eq(sb[0].src, "Help me out now.")
+
+  // Center-aligned multi-line tooltip merges even when left edges differ by > 1.6x line height.
+  let centered = [
+    word(0, false, 1430.0, 10.0, 600.0, 22.0, "New Portraits have been added to your book!"),
+    word(1, false, 1340.0, 58.0, 780.0, 31.0, "Click on the icon in the top right corner to open it!"),
+  ]
+  let cb = tr_blocks(centered, pw, ph)
+  assert_eq(cb.length(), 1)
+  assert_eq(cb[0].src, "New Portraits have been added to your book! Click on the icon in the top right corner to open it!")
+
+  // Large heading above a smaller multi-word body line stays separate.
+  let heading = [
+    word(0, false, 200.0, 100.0, 200.0, 90.0, "Title"),
+    word(1, false, 200.0, 210.0, 120.0, 48.0, "The"),
+    word(1, true, 330.0, 210.0, 140.0, 48.0, "quick"),
+    word(1, true, 480.0, 210.0, 140.0, 48.0, "brown"),
+  ]
+  assert_eq(tr_blocks(heading, pw, ph).length(), 2)
+}
