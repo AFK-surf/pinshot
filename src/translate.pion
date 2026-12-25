@@ -337,11 +337,13 @@ fn url_encode(s : String) -> String {
   sb.to_string()
 }
 
+let google_ua : String = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
 fn google_request(text : String, target : String) -> TrRequest {
   {
     verb: "POST",
     url: "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" + url_encode(target) + "&dt=t",
-    headers: "Content-Type: application/x-www-form-urlencoded;charset=UTF-8",
+    headers: "Content-Type: application/x-www-form-urlencoded;charset=UTF-8\r\nUser-Agent: " + google_ua,
     body: "q=" + url_encode(text),
     timeout: 10000,
   }

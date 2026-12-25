@@ -11,6 +11,7 @@ test "translation requests and language selection" {
   assert_true(!tr_same("Settings", "设置"))
   let g = google_request("Hi", "zh-CN")
   assert_true(g.url.contains("tl=zh-CN"))
+  assert_true(g.headers.contains("User-Agent: Mozilla/"))
   assert_eq(g.body, "q=Hi")
   let l = llm_request("https://api.deepseek.com/v1/", "deepseek-flash", "sk-x", "Hi\nthere", "zh-CN")
   assert_eq(l.url, "https://api.deepseek.com/v1/chat/completions")
