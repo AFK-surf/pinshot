@@ -1,3 +1,5 @@
+import "json"
+
 test "settings: general page shows tray toggle and sidebar quit button" {
   let saved = settings.untracked()
   settings.set(Settings::{ ..default_settings(), show_tray: true })
@@ -310,6 +312,50 @@ test "settings: acrylic backdrop defers until host window matches secondary wid"
   ui::window_close_here(wid)
   ps_forget_acrylic_window(wid)
   ui::remove_before_frame(hook_id)
+  settings_tab.set(saved_tab)
+  settings.set(saved_s)
+  t.dispose()
+}
+
+test "settings: window spec elevates while active and open_settings reuses an open window" {
+  assert_true(settings_window_spec.starts_with("{\"role\":\"settings\""))
+  guard json_of(settings_window_spec) is Some(json::JsonValue::JObj(o)) else {
+    panic("settings_window_spec must be valid JSON")
+  }
+  assert_eq(jstr(o, "role", ""), "settings")
+  assert_eq(jnum(o, "level", 0.0).to_int(), 1)
+  assert_true(jbool(o, "stepDownOnResign", false))
+  assert_true(jbool(o, "inset", false))
+
+  let saved_tab = settings_tab.untracked()
+  let saved_wid = settings_wid.v
+  let saved_s = settings.untracked()
+  settings_wid.v = 0
+  settings_tab.set(0)
+  settings.set(default_settings())
+  let t = ui::Tester::tree(fn(root) {
+    let _ = root.box(fn(b) { let _ = b.over(view::Live::Is(true)).ground(view::Live::Is(0L)) })
+  }, w=400.0, h=300.0, windows_beside=true, unnamed_press_held=false, fanout_limit=0)
+  ui::set_window_tree(fn(_wid, _what) {
+    fn(root) {
+      ui::set_tree_theme(app_theme)
+      settings_window(root)
+    }
+  })
+  t.draw()
+
+  open_settings(tab=3)
+  let first = settings_wid.v
+  assert_true(first > 0)
+  assert_eq(settings_tab.untracked(), 3)
+
+  open_settings(tab=1)
+  assert_eq(settings_wid.v, first)
+  assert_eq(settings_tab.untracked(), 1)
+
+  ui::window_close_here(first)
+  ps_forget_acrylic_window(first)
+  settings_wid.v = saved_wid
   settings_tab.set(saved_tab)
   settings.set(saved_s)
   t.dispose()
