@@ -126,7 +126,7 @@ fn trn(zh : String, arg : String) -> String {
 
 fn tr_provider_name(p : String) -> String {
   match p {
-    "google" => tr("Google 翻译")
+    "google" | "google_t" => tr("Google 翻译")
     "deepseek" => "DeepSeek"
     "openai" => "OpenAI"
     "openrouter" => "OpenRouter"
@@ -337,11 +337,23 @@ fn url_encode(s : String) -> String {
   sb.to_string()
 }
 
+let google_ua : String = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
 fn google_request(text : String, target : String) -> TrRequest {
   {
     verb: "POST",
     url: "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" + url_encode(target) + "&dt=t",
-    headers: "Content-Type: application/x-www-form-urlencoded;charset=UTF-8",
+    headers: "Content-Type: application/x-www-form-urlencoded;charset=UTF-8\r\nUser-Agent: " + google_ua,
+    body: "q=" + url_encode(text),
+    timeout: 10000,
+  }
+}
+
+fn google_fallback_request(text : String, target : String) -> TrRequest {
+  {
+    verb: "POST",
+    url: "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=" + url_encode(target),
+    headers: "Content-Type: application/x-www-form-urlencoded;charset=UTF-8\r\nUser-Agent: " + google_ua,
     body: "q=" + url_encode(text),
     timeout: 10000,
   }
@@ -503,6 +515,26 @@ fn parse_google(body : String) -> TrAnswer {
   }
 }
 
+fn parse_google_t(body : String) -> TrAnswer {
+  guard json_of(body) is Some(json::JsonValue::JArr(a)) && a.length() > 0 else {
+    return TrFailed(tr("Google 翻译返回的内容看不懂。"))
+  }
+  let out = match a[0] {
+    json::JsonValue::JArr(pair) if pair.length() > 0 =>
+      match pair[0] {
+        json::JsonValue::JStr(t) => t
+        _ => ""
+      }
+    json::JsonValue::JStr(t) => t
+    _ => ""
+  }
+  if out.trim() == "" {
+    TrFailed(tr("Google 翻译没有给出译文。"))
+  } else {
+    TrDone(out)
+  }
+}
+
 fn parse_llm(p : String, body : String) -> TrAnswer {
   let none = TrFailed(trn("{} 没有给出译文。", tr_provider_name(p)))
   guard json_of(body) is Some(json::JsonValue::JObj(o)) else {
@@ -580,7 +612,7 @@ fn tr_read_answer(p : String, status : Int, err : String, body : String) -> TrAn
     return TrFailed(named("{} 找不到这个接口或模型（404）：检查接口地址和模型名。"))
   }
   if status == 429 {
-    if p == "google" {
+    if p == "google" || p == "google_t" {
       return TrFailed(tr("Google 的免费网页接口暂时把你限流了（429）。过一会儿再试，或在翻译设置里换成大模型。"))
     }
     return TrFailed(named("{} 说请求太频繁或额度用完了（429），稍后再试。"))
@@ -593,6 +625,8 @@ fn tr_read_answer(p : String, status : Int, err : String, body : String) -> TrAn
   }
   if p == "google" {
     parse_google(body)
+  } else if p == "google_t" {
+    parse_google_t(body)
   } else {
     parse_llm(p, body)
   }
@@ -666,20 +700,54 @@ fn tr_numbered_answer(answer : String, n : Int) -> Option[Array[String]] {
 
 let tr_id : signals::Ref[Int] = signals::ref_new(0)
 
-let tr_waiting : Map[Int, (String, (TrAnswer) -> Unit)] = Map::new()
+struct TrWait {
+  provider : String
+  done : (TrAnswer) -> Unit
+  retry_on_429 : Option[() -> Unit]
+}
 
-fn tr_http_cfg(cfg : TrConfig, text : String, target : String, done : (TrAnswer) -> Unit, source~ : String = "") -> Unit {
+let tr_waiting : Map[Int, TrWait] = Map::new()
+
+fn tr_http_send(
+  provider : String,
+  r : TrRequest,
+  text : String,
+  target : String,
+  done : (TrAnswer) -> Unit,
+  retry_on_429~ : Option[() -> Unit] = None,
+) -> Unit {
+  tr_id.v += 1
+  let id = tr_id.v
+  tr_waiting[id] = TrWait::{ provider, done, retry_on_429 }
+  log("translate \{id}: \{provider}, \{str_chars(text).length()} chars to \{target}")
+  if ps_http(id, r.verb, r.url, r.headers, r.body, r.timeout) == 0 {
+    tr_waiting.remove(id)
+    done(TrFailed(tr("接口地址要以 https:// 开头。")))
+  }
+}
+
+fn tr_http_cfg(
+  cfg : TrConfig,
+  text : String,
+  target : String,
+  done : (TrAnswer) -> Unit,
+  source~ : String = "",
+  alive~ : () -> Bool = fn() { true },
+) -> Unit {
   match tr_request_for_cfg(cfg, text, target, source~) {
     Err(why) => done(TrFailed(why))
     Ok(r) => {
-      tr_id.v += 1
-      let id = tr_id.v
-      tr_waiting[id] = (cfg.provider, done)
-      log("translate \{id}: \{cfg.provider}, \{str_chars(text).length()} chars to \{target}")
-      if ps_http(id, r.verb, r.url, r.headers, r.body, r.timeout) == 0 {
-        tr_waiting.remove(id)
-        done(TrFailed(tr("接口地址要以 https:// 开头。")))
+      let retry = if cfg.provider == "google" {
+        Some(fn() {
+          if !alive() {
+            return
+          }
+          tr_http_send("google_t", google_fallback_request(text, target), text, target, done)
+        })
+      } else {
+        None
       }
+      tr_http_send(cfg.provider, r, text, target, done, retry_on_429=retry)
     }
   }
 }
@@ -689,10 +757,20 @@ fn tr_http(text : String, target : String, done : (TrAnswer) -> Unit, source~ : 
 }
 
 fn http_told(id : Int, status : Int, err : String, text : String) -> Unit {
-  guard tr_waiting.get(id) is Some((p, done)) else { return }
+  guard tr_waiting.get(id) is Some(w) else { return }
   tr_waiting.remove(id)
   log("translate \{id}: status \{status} '\{err}', \{text.length()} bytes")
-  done(tr_read_answer(p, status, err, text))
+  if status == 429 {
+    match w.retry_on_429 {
+      Some(go) => {
+        log("translate \{id}: \{w.provider} answered 429, trying fallback")
+        go()
+        return
+      }
+      None => ()
+    }
+  }
+  (w.done)(tr_read_answer(w.provider, status, err, text))
 }
 
 fn tr_pieces(lines : Array[String], most : Int) -> Array[(Int, Int)] {
@@ -734,7 +812,7 @@ fn tr_lines_translated(
 ) -> Unit {
   let cfg = tr_config_of(settings.untracked())
   let llm = cfg.provider != "google"
-  tr_pieces_asked(lines, llm, alive, done, fn(text, answered) { tr_http_cfg(cfg, text, target, source~, answered) })
+  tr_pieces_asked(lines, llm, alive, done, fn(text, answered) { tr_http_cfg(cfg, text, target, source~, alive~, answered) })
 }
 
 fn tr_pieces_asked(
