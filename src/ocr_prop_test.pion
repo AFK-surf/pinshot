@@ -166,12 +166,85 @@ test "prop: a press inside exactly one word's box picks that word" {
   }
 }
 
-fn tr_fold(texts : Array[String], lo : Int, hi : Int) -> String {
-  let mut s = texts[lo]
-  for k in (lo + 1)..<hi {
-    s = tr_join(s, texts[k])
+fn tr_extend_block(
+  lines : Array[TrLine],
+  blocks : Array[TrBlock],
+  used : Array[Bool],
+  j : Int,
+  next_i : Int,
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  cur_src : String,
+) -> Bool {
+  let b = blocks[j]
+  if b.x == x0 && b.y == y0 && b.w == x1 - x0 && b.h == y1 - y0 && b.src == cur_src {
+    if tr_match_blocks(lines, blocks, used, j + 1) {
+      return true
+    }
   }
-  s
+  if cur_src.length() > b.src.length() + 1 {
+    return false
+  }
+  if cur_src.ends_with("-") {
+    if !b.src.starts_with(str_slice_bytes(cur_src, 0, cur_src.length() - 1)) {
+      return false
+    }
+  } else if !b.src.starts_with(cur_src) {
+    return false
+  }
+  for i in next_i..<lines.length() {
+    if used[i] {
+      continue
+    }
+    let l = lines[i]
+    if l.x0 < b.x - 1.0e-12 || l.y0 < b.y - 1.0e-12 || l.x1 > b.x + b.w + 1.0e-12 || l.y1 > b.y + b.h + 1.0e-12 {
+      continue
+    }
+    let nsrc = tr_join(cur_src, l.text)
+    if nsrc.length() > b.src.length() + 1 {
+      continue
+    }
+    used[i] = true
+    if tr_extend_block(lines, blocks, used, j, i + 1, dmin(x0, l.x0), dmin(y0, l.y0), dmax(x1, l.x1), dmax(y1, l.y1), nsrc) {
+      return true
+    }
+    used[i] = false
+  }
+  false
+}
+
+fn tr_match_blocks(lines : Array[TrLine], blocks : Array[TrBlock], used : Array[Bool], j : Int) -> Bool {
+  if j == blocks.length() {
+    for u in used {
+      if !u {
+        return false
+      }
+    }
+    return true
+  }
+  let mut u0 = -1
+  for i in 0..<used.length() {
+    if !used[i] {
+      u0 = i
+      break
+    }
+  }
+  if u0 < 0 {
+    return false
+  }
+  let b = blocks[j]
+  let l0 = lines[u0]
+  if l0.x0 < b.x - 1.0e-12 || l0.y0 < b.y - 1.0e-12 || l0.x1 > b.x + b.w + 1.0e-12 || l0.y1 > b.y + b.h + 1.0e-12 {
+    return false
+  }
+  used[u0] = true
+  let ok = tr_extend_block(lines, blocks, used, j, u0 + 1, l0.x0, l0.y0, l0.x1, l0.y1, l0.text)
+  if !ok {
+    used[u0] = false
+  }
+  ok
 }
 
 test "prop: every OCR line lands in exactly one translation block, in order" {
@@ -183,41 +256,15 @@ test "prop: every OCR line lands in exactly one translation block, in order" {
     let blocks = tr_blocks(ws, pw, ph)
     let nl = lines.length()
     let nb = blocks.length()
-    let texts : Array[String] = []
-    for l in lines {
-      texts.push(l.text)
-    }
-    let reach : Array[Bool] = Array::make((nl + 1) * (nb + 1), false)
-    reach[0] = true
     for j in 0..<nb {
       let b = blocks[j]
       if !(b.lh >= 0.0) || b.w < 0.0 || b.h < 0.0 || b.src == "" {
         fail("bad block \{j}: lh \{b.lh} w \{b.w} h \{b.h}")
       }
-      for s in 0..<nl {
-        if !reach[s * (nb + 1) + j] {
-          continue
-        }
-        let mut x0 = lines[s].x0
-        let mut y0 = lines[s].y0
-        let mut x1 = lines[s].x1
-        let mut y1 = lines[s].y1
-        for e in (s + 1)..=nl {
-          if e > s + 1 {
-            let l = lines[e - 1]
-            x0 = dmin(x0, l.x0)
-            y0 = dmin(y0, l.y0)
-            x1 = dmax(x1, l.x1)
-            y1 = dmax(y1, l.y1)
-          }
-          if b.x == x0 && b.y == y0 && b.w == x1 - x0 && b.h == y1 - y0 && b.src == tr_fold(texts, s, e) {
-            reach[e * (nb + 1) + j + 1] = true
-          }
-        }
-      }
     }
-    if !reach[nl * (nb + 1) + nb] {
-      fail("blocks are not the lines cut in order: \{words_str(ws)}")
+    let used : Array[Bool] = Array::make(nl, false)
+    if !tr_match_blocks(lines, blocks, used, 0) {
+      fail("blocks are not an exact ordered partition of OCR lines: \{words_str(ws)}")
     }
   }
 }

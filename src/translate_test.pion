@@ -41,6 +41,7 @@ test "translate: only translated segments and output messages contribute text" {
   let check = fn(provider : String, body : String, want : String) {
     match tr_read_answer(provider, 200, "", body) {
       TrDone(t) => assert_eq(t, want)
+      TrBatch(ts) => assert_eq(ts.join("|"), want)
       TrFailed(why) => panic(why)
     }
   }
@@ -72,7 +73,7 @@ test "translate: distinguish transport failures, rejected credentials, quota and
   let error = fn(provider : String, status : Int, err : String) {
     match tr_read_answer(provider, status, err, "") {
       TrFailed(why) => why
-      TrDone(_) => panic("unexpected translation")
+      TrDone(_) | TrBatch(_) => panic("unexpected translation")
     }
   }
   assert_eq(error("openai", 0, "timeout"), trn("连接 {} 超时：检查网络或代理。", "OpenAI"))
@@ -143,10 +144,11 @@ test "translate: HTTP 429 on Google primary triggers fallback before reporting f
   let retried = signals::ref_new(0)
   let got : Array[String] = []
   tr_waiting[99001] = TrWait::{
-    provider: "google",
+    provider: "google_t",
     done: fn(ans) {
       match ans {
         TrDone(t) => got.push("ok:" + t)
+        TrBatch(ts) => got.push("ok:" + ts.join("|"))
         TrFailed(w) => got.push("err:" + w)
       }
     },
@@ -158,10 +160,11 @@ test "translate: HTTP 429 on Google primary triggers fallback before reporting f
   assert_true(tr_waiting.get(99001).is_none())
 
   tr_waiting[99002] = TrWait::{
-    provider: "google_t",
+    provider: "google",
     done: fn(ans) {
       match ans {
         TrDone(t) => got.push("ok:" + t)
+        TrBatch(ts) => got.push("ok:" + ts.join("|"))
         TrFailed(w) => got.push("err:" + w)
       }
     },
@@ -230,4 +233,108 @@ test "translate: tr_blocks merges wrapped trailing word with ascender/descender 
     word(1, true, 480.0, 210.0, 140.0, 48.0, "brown"),
   ]
   assert_eq(tr_blocks(heading, pw, ph).length(), 2)
+}
+
+test "translate: tr_blocks groups interleaved multi-column lines and respects headings, lists and short paragraph breaks" {
+  let pw = 1000.0
+  let ph = 1000.0
+  let line = fn(id : Int, x : Double, y : Double, w : Double, h : Double, text : String) -> OcrWord {
+    OcrWord::{ line: id, para: id, space: false, x: x / pw, y: y / ph, w: w / pw, h: h / ph, angle: 0.0, text }
+  }
+  let cols = [
+    line(0, 50.0, 100.0, 380.0, 24.0, "Left column first line"),
+    line(1, 550.0, 100.0, 380.0, 24.0, "Right column first line"),
+    line(2, 50.0, 132.0, 360.0, 24.0, "left column second line"),
+    line(3, 550.0, 132.0, 360.0, 24.0, "right column second line"),
+  ]
+  let cb = tr_blocks(cols, pw, ph)
+  assert_eq(cb.length(), 2)
+  assert_eq(cb[0].src, "Left column first line left column second line")
+  assert_eq(cb[1].src, "Right column first line right column second line")
+
+  let interrupted = [
+    line(0, 50.0, 100.0, 380.0, 24.0, "Above heading"),
+    line(1, 50.0, 130.0, 220.0, 54.0, "HEADING"),
+    line(2, 50.0, 190.0, 380.0, 24.0, "Below heading"),
+  ]
+  assert_eq(tr_blocks(interrupted, pw, ph).length(), 3)
+
+  let bullets = [
+    line(0, 80.0, 100.0, 300.0, 24.0, "- First item"),
+    line(1, 80.0, 132.0, 300.0, 24.0, "- Second item"),
+    line(2, 80.0, 164.0, 300.0, 24.0, "• Third item"),
+    line(3, 80.0, 196.0, 300.0, 24.0, "1. Numbered item"),
+    line(4, 80.0, 228.0, 300.0, 24.0, "2. Another item"),
+  ]
+  assert_eq(tr_blocks(bullets, pw, ph).length(), 5)
+  assert_true(!tr_is_list_start("-10 degrees"))
+  assert_true(!tr_is_list_start("3.14 is pi"))
+  assert_true(!tr_is_list_start("100mg"))
+
+  let paras = [
+    line(0, 80.0, 100.0, 600.0, 24.0, "First paragraph wraps onto the next line"),
+    line(1, 80.0, 132.0, 220.0, 24.0, "and ends here."),
+    line(2, 80.0, 164.0, 600.0, 24.0, "Second paragraph begins on the very next line"),
+    line(3, 80.0, 196.0, 580.0, 24.0, "and finishes a sentence right near the margin."),
+    line(4, 80.0, 228.0, 590.0, 24.0, "Continuing the same paragraph after a full line."),
+  ]
+  let pb = tr_blocks(paras, pw, ph)
+  assert_eq(pb.length(), 2)
+  assert_eq(pb[0].src, "First paragraph wraps onto the next line and ends here.")
+  assert_true(pb[1].src.starts_with("Second paragraph") && pb[1].src.ends_with("full line."))
+}
+
+test "translate: google batch multi-q request, TrBatch parsing, tr_keep filtering and LLM continuations" {
+  let req = google_batch_request(["Hello world", "Second line"], "zh-CN")
+  assert_true(req.url.contains("clients5.google.com/translate_a/t") && req.url.contains("tl=zh-CN"))
+  assert_eq(req.body, "q=Hello%20world&q=Second%20line")
+
+  match tr_read_answer("google_t", 200, "", "[[\"你好\\n世界\",\"en\"],[\"第二行\",\"en\"]]") {
+    TrBatch(parts) => {
+      assert_eq(parts.length(), 2)
+      assert_eq(parts[0], "你好\n世界")
+      assert_eq(parts[1], "第二行")
+    }
+    _ => panic("expected TrBatch for multi-q clients5 response")
+  }
+  match tr_read_answer("google_t", 200, "", "[\"一\",\"二\",\"三\"]") {
+    TrBatch(parts) => assert_eq(parts.join("|"), "一|二|三")
+    _ => panic("expected TrBatch for flat array clients5 response")
+  }
+
+  let many : Array[String] = []
+  for i in 0..<55 {
+    many.push("line \{i}")
+  }
+  let capped = tr_pieces_capped(many, tr_chunk_most, tr_google_batch_most)
+  assert_eq(capped.length(), 2)
+  assert_true(capped[0] == (0, 50) && capped[1] == (50, 55))
+
+  let batch_out : signals::Ref[Array[String]] = signals::ref_new([])
+  tr_chunks_asked(["a", "b"], [(0, 2)], false, fn() { true }, fn(res) {
+    match res {
+      Ok(v) => batch_out.v = v
+      Err(w) => panic(w)
+    }
+  }, fn(_, answered) { answered(TrBatch(["甲\n续", "乙"])) })
+  assert_eq(batch_out.v.length(), 2)
+  assert_eq(batch_out.v[0], "甲\n续")
+  assert_eq(batch_out.v[1], "乙")
+
+  let bs : Array[TrBlock] = [
+    { x: 0.0, y: 0.0, w: 0.1, h: 0.1, lh: 0.02, angle: 0.0, src: "HP", text: "" },
+    { x: 0.2, y: 0.0, w: 0.3, h: 0.1, lh: 0.02, angle: 0.0, src: "Hello world", text: "" },
+    { x: 0.6, y: 0.0, w: 0.1, h: 0.1, lh: 0.02, angle: 0.0, src: "42", text: "" },
+  ]
+  let (idx, lines) = tr_askable(bs)
+  assert_eq(idx.length(), 1)
+  assert_eq(idx[0], 1)
+  assert_eq(lines[0], "Hello world")
+  let applied = tr_apply_answers(bs, idx, ["你好世界"])
+  assert_eq(applied[0].text, "HP")
+  assert_eq(applied[1].text, "你好世界")
+  assert_eq(applied[2].text, "42")
+
+  let llm_reply = "**1.** 第一行\n紧接着第二行\n**2**. 第二项\n\nNote: ignore after blank line\n**3. 第三项**"
+  assert_eq(tr_answer_parts(true, llm_reply, 3).join("|"), "第一行紧接着第二行|第二项|第三项")
 }

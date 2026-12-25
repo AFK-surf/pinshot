@@ -214,7 +214,7 @@ static void trRun(int32_t id, NSData *pic, NSString *spec, int zh) {
       }
       if (!fit) {
         CGFloat room = roomFor(mostW);
-        for (CGFloat s = MAX(7.0, s0 * 0.8); s >= MAX(7.0, s0 * 0.6); s -= MAX(0.5, s0 * 0.04)) {
+        for (CGFloat s = MAX(7.0, s0 * 0.8); s >= MAX(7.0, s0 * 0.45); s -= MAX(0.5, s0 * 0.04)) {
           if (frame) CFRelease(frame);
           frame = trFrame(text, s, mostW, zh, ink, &th);
           size = s;

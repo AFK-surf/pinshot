@@ -287,7 +287,7 @@ static void tr_run(TrJob *job) {
       if (!fit && lay) {
         float least = std::max(7.0f, s0 * 0.8f);
         float room = room_for(most_w);
-        for (float s = least; s >= std::max(7.0f, s0 * 0.6f); s -= std::max(0.5f, s0 * 0.04f)) {
+        for (float s = least; s >= std::max(7.0f, s0 * 0.45f); s -= std::max(0.5f, s0 * 0.04f)) {
           if (!layout_at(b.text, s, most_w, 100000.0f, lay)) break;
           lay->GetMetrics(&m);
           size = s;
