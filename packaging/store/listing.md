@@ -60,7 +60,7 @@ phrase. The Microsoft Store handles updates. This build has no self-updater.
 
 **Keywords:** screenshot, screen capture, snipping, pin, annotate, screen recording, OCR, scrolling screenshot
 
-**What's new in this version:** Hardened screenshot, OCR, and scrolling-capture copy/save/pin flows to confirm success before closing; moved translation API keys into OS secret storage (Windows Credential Manager / macOS Keychain) and redacted error logs; fixed macOS standalone OCR bar transparency, BMP rotation alignment/sRGB, Windows recording write-failure recovery, atomic pin stack commits, and zero-layout dropdown animations.
+**What's new in this version:** Reduced Google free web translate 429 rate-limit failures by sending a browser User-Agent and falling back to clients5 on 429; fixed Settings opening behind topmost pins or full-screen windows when triggered from capture/OCR error popups.
 
 ## 中文商店介绍
 
@@ -89,4 +89,4 @@ Enter 复制、Ctrl+S 保存、Ctrl+T 贴图——贴图会一直浮在其他窗
 
 **关键词：** 截图、截屏、贴图、标注、长截图、录屏、文字识别
 
-**新版本说明：** 加固截图、文字提取与长截图的复制/保存/贴图流程（确认成功后再关窗），翻译 API Key 迁入系统安全存储（Windows 凭据管理器 / macOS 钥匙串）并脱敏错误日志，修复 macOS 独立 OCR 浮条透明底与旋转对齐、Windows 录屏写失败止损、贴图历史防覆盖原子提交及下拉栏零重排动效。
+**新版本说明：** Google 免费网页翻译补充浏览器 User-Agent 并在 429 限流时自动回退至 clients5 端点；修复从截图或贴图翻译报错弹窗点击「设置…」时设置窗口被埋在全屏窗口或置顶贴图后面的问题。
