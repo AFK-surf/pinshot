@@ -17,6 +17,7 @@ struct TrRequest {
 
 enum TrAnswer {
   TrDone(String)
+  TrBatch(Array[String])
   TrFailed(String)
 }
 
@@ -349,14 +350,26 @@ fn google_request(text : String, target : String) -> TrRequest {
   }
 }
 
-fn google_fallback_request(text : String, target : String) -> TrRequest {
+fn google_batch_request(lines : Array[String], target : String) -> TrRequest {
+  let sb = StringBuilder::new()
+  for i, l in lines {
+    if i > 0 {
+      sb.write_char('&')
+    }
+    sb.write_string("q=")
+    sb.write_string(url_encode(l))
+  }
   {
     verb: "POST",
     url: "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=" + url_encode(target),
     headers: "Content-Type: application/x-www-form-urlencoded;charset=UTF-8\r\nUser-Agent: " + google_ua,
-    body: "q=" + url_encode(text),
+    body: sb.to_string(),
     timeout: 10000,
   }
+}
+
+fn google_fallback_request(text : String, target : String) -> TrRequest {
+  google_batch_request([text], target)
 }
 
 fn llm_prompt(target : String, lines : Int, source~ : String = "") -> String {
@@ -519,19 +532,29 @@ fn parse_google_t(body : String) -> TrAnswer {
   guard json_of(body) is Some(json::JsonValue::JArr(a)) && a.length() > 0 else {
     return TrFailed(tr("Google 翻译返回的内容看不懂。"))
   }
-  let out = match a[0] {
-    json::JsonValue::JArr(pair) if pair.length() > 0 =>
-      match pair[0] {
-        json::JsonValue::JStr(t) => t
-        _ => ""
-      }
-    json::JsonValue::JStr(t) => t
-    _ => ""
+  let out : Array[String] = []
+  let mut any = false
+  for item in a {
+    let t = match item {
+      json::JsonValue::JArr(pair) if pair.length() > 0 =>
+        match pair[0] {
+          json::JsonValue::JStr(s) => s
+          _ => return TrFailed(tr("Google 翻译返回的内容看不懂。"))
+        }
+      json::JsonValue::JStr(s) => s
+      _ => return TrFailed(tr("Google 翻译返回的内容看不懂。"))
+    }
+    if t.trim() != "" {
+      any = true
+    }
+    out.push(t)
   }
-  if out.trim() == "" {
+  if !any {
     TrFailed(tr("Google 翻译没有给出译文。"))
+  } else if out.length() == 1 {
+    TrDone(out[0])
   } else {
-    TrDone(out)
+    TrBatch(out)
   }
 }
 
@@ -673,27 +696,63 @@ fn tr_numbered_answer(answer : String, n : Int) -> Option[Array[String]] {
     out.push("")
   }
   let mut found = 0
+  let mut last = -1
   for raw in answer.split("\n") {
     let l = raw.trim()
+    if l == "" {
+      last = -1
+      continue
+    }
     let cs = str_chars(l)
     let mut i = 0
+    let mut stars = 0
+    while i < cs.length() && cs[i] == '*' && stars < 2 {
+      stars += 1
+      i += 1
+    }
+    let d0 = i
     let mut num = 0
-    while i < cs.length() && cs[i].to_int() >= 0x30 && cs[i].to_int() <= 0x39 && i < 6 {
+    while i < cs.length() && cs[i].to_int() >= 0x30 && cs[i].to_int() <= 0x39 && i - d0 < 6 {
       num = num * 10 + (cs[i].to_int() - 0x30)
       i += 1
     }
-    if i == 0 || i >= cs.length() {
-      continue
+    let has_digits = i > d0 && (i >= cs.length() || !(cs[i].to_int() >= 0x30 && cs[i].to_int() <= 0x39))
+    let mut close_pre = 0
+    if has_digits && stars > 0 {
+      while i < cs.length() && cs[i] == '*' && close_pre < stars {
+        close_pre += 1
+        i += 1
+      }
     }
-    let sep = cs[i].to_int()
-    if sep != 0x2E && sep != 0xFF0E && sep != 0x3001 && sep != 0x29 && sep != 0x3A && sep != 0xFF1A {
-      continue
+    let sep = if has_digits && i < cs.length() { cs[i].to_int() } else { 0 }
+    let is_sep = sep == 0x2E || sep == 0xFF0E || sep == 0x3001 || sep == 0x29 || sep == 0x3A || sep == 0xFF1A
+    if is_sep {
+      let mut rest_i = i + 1
+      let mut close_post = 0
+      if stars > close_pre {
+        while rest_i < cs.length() && cs[rest_i] == '*' && close_post < stars - close_pre {
+          close_post += 1
+          rest_i += 1
+        }
+      }
+      if num < 1 || num > n {
+        last = -1
+        continue
+      }
+      let mut rest = chars_to_string(cs, rest_i, cs.length()).trim()
+      if stars > 0 && close_pre + close_post == 0 {
+        if stars == 2 && rest.ends_with("**") {
+          rest = str_slice_bytes(rest, 0, rest.length() - 2).trim()
+        } else if stars == 1 && rest.ends_with("*") {
+          rest = str_slice_bytes(rest, 0, rest.length() - 1).trim()
+        }
+      }
+      out[num - 1] = rest
+      last = num - 1
+      found += 1
+    } else if last >= 0 {
+      out[last] = tr_join(out[last], l)
     }
-    if num < 1 || num > n {
-      continue
-    }
-    out[num - 1] = chars_to_string(cs, i + 1, cs.length()).trim()
-    found += 1
   }
   if found == 0 { None } else { Some(out) }
 }
@@ -726,6 +785,22 @@ fn tr_http_send(
   }
 }
 
+fn tr_http_google_batch(
+  batch : Array[String],
+  target : String,
+  done : (TrAnswer) -> Unit,
+  alive~ : () -> Bool = fn() { true },
+) -> Unit {
+  let joined = batch.join("\n")
+  let retry = Some(fn() {
+    if !alive() {
+      return
+    }
+    tr_http_send("google", google_request(joined, target), joined, target, done)
+  })
+  tr_http_send("google_t", google_batch_request(batch, target), joined, target, done, retry_on_429=retry)
+}
+
 fn tr_http_cfg(
   cfg : TrConfig,
   text : String,
@@ -734,21 +809,13 @@ fn tr_http_cfg(
   source~ : String = "",
   alive~ : () -> Bool = fn() { true },
 ) -> Unit {
+  if cfg.provider == "google" {
+    tr_http_google_batch([text], target, done, alive~)
+    return
+  }
   match tr_request_for_cfg(cfg, text, target, source~) {
     Err(why) => done(TrFailed(why))
-    Ok(r) => {
-      let retry = if cfg.provider == "google" {
-        Some(fn() {
-          if !alive() {
-            return
-          }
-          tr_http_send("google_t", google_fallback_request(text, target), text, target, done)
-        })
-      } else {
-        None
-      }
-      tr_http_send(cfg.provider, r, text, target, done, retry_on_429=retry)
-    }
+    Ok(r) => tr_http_send(cfg.provider, r, text, target, done)
   }
 }
 
@@ -773,13 +840,15 @@ fn http_told(id : Int, status : Int, err : String, text : String) -> Unit {
   (w.done)(tr_read_answer(w.provider, status, err, text))
 }
 
-fn tr_pieces(lines : Array[String], most : Int) -> Array[(Int, Int)] {
+let tr_google_batch_most : Int = 50
+
+fn tr_pieces_capped(lines : Array[String], most : Int, max_items : Int) -> Array[(Int, Int)] {
   let pieces : Array[(Int, Int)] = []
   let mut start = 0
   let mut size = 0
   for i, l in lines {
     let n = str_chars(l).length() + 1
-    if i > start && size + n > most {
+    if i > start && (size + n > most || (max_items > 0 && i - start >= max_items)) {
       pieces.push((start, i))
       start = i
       size = 0
@@ -790,6 +859,10 @@ fn tr_pieces(lines : Array[String], most : Int) -> Array[(Int, Int)] {
     pieces.push((start, lines.length()))
   }
   pieces
+}
+
+fn tr_pieces(lines : Array[String], most : Int) -> Array[(Int, Int)] {
+  tr_pieces_capped(lines, most, 0)
 }
 
 fn tr_answer_parts(llm : Bool, text : String, n : Int) -> Array[String] {
@@ -811,18 +884,28 @@ fn tr_lines_translated(
   source~ : String = "",
 ) -> Unit {
   let cfg = tr_config_of(settings.untracked())
-  let llm = cfg.provider != "google"
-  tr_pieces_asked(lines, llm, alive, done, fn(text, answered) { tr_http_cfg(cfg, text, target, source~, alive~, answered) })
+  if cfg.provider == "google" {
+    tr_chunks_asked(
+      lines,
+      tr_pieces_capped(lines, tr_chunk_most, tr_google_batch_most),
+      false,
+      alive,
+      done,
+      fn(slice, answered) { tr_http_google_batch(slice, target, answered, alive~) },
+    )
+  } else {
+    tr_pieces_asked(lines, true, alive, done, fn(text, answered) { tr_http_cfg(cfg, text, target, source~, alive~, answered) })
+  }
 }
 
-fn tr_pieces_asked(
+fn tr_chunks_asked(
   lines : Array[String],
+  pieces : Array[(Int, Int)],
   llm : Bool,
   alive : () -> Bool,
   done : (Result[Array[String], String]) -> Unit,
-  ask : (String, (TrAnswer) -> Unit) -> Unit,
+  ask : (Array[String], (TrAnswer) -> Unit) -> Unit,
 ) -> Unit {
-  let pieces = tr_pieces(lines, tr_chunk_most)
   let out : Array[String] = []
   let step : signals::Ref[(Int) -> Unit] = signals::ref_new(fn(_) { () })
   step.v = fn(k : Int) {
@@ -834,14 +917,11 @@ fn tr_pieces_asked(
       return
     }
     let (a, b) = pieces[k]
-    let sb = StringBuilder::new()
+    let slice : Array[String] = []
     for i in a..<b {
-      if i > a {
-        sb.write_char('\n')
-      }
-      sb.write_string(lines[i])
+      slice.push(lines[i])
     }
-    ask(sb.to_string(), fn(ans) {
+    ask(slice, fn(ans) {
       match ans {
         TrFailed(why) => done(Err(why))
         TrDone(text) => {
@@ -851,10 +931,43 @@ fn tr_pieces_asked(
           }
           (step.v)(k + 1)
         }
+        TrBatch(parts) => {
+          let n = b - a
+          if parts.length() <= n {
+            for i in 0..<n {
+              out.push(if i < parts.length() { parts[i].trim() } else { "" })
+            }
+          } else {
+            for i in 0..<(n - 1) {
+              out.push(parts[i].trim())
+            }
+            let sb = StringBuilder::new()
+            for i in (n - 1)..<parts.length() {
+              if i > n - 1 {
+                sb.write_char(' ')
+              }
+              sb.write_string(parts[i].trim())
+            }
+            out.push(sb.to_string())
+          }
+          (step.v)(k + 1)
+        }
       }
     })
   }
   (step.v)(0)
+}
+
+fn tr_pieces_asked(
+  lines : Array[String],
+  llm : Bool,
+  alive : () -> Bool,
+  done : (Result[Array[String], String]) -> Unit,
+  ask : (String, (TrAnswer) -> Unit) -> Unit,
+) -> Unit {
+  tr_chunks_asked(lines, tr_pieces(lines, tr_chunk_most), llm, alive, done, fn(slice, answered) {
+    ask(slice.join("\n"), answered)
+  })
 }
 
 struct TrLine {
@@ -966,66 +1079,191 @@ fn tr_join(a : String, b : String) -> String {
   }
 }
 
+fn tr_is_list_start(s : String) -> Bool {
+  let cs = str_chars(s.trim())
+  if cs.length() == 0 {
+    return false
+  }
+  let c0 = cs[0].to_int()
+  if c0 == 0x2022 || c0 == 0x00B7 || c0 == 0x25AA || c0 == 0x25B8 || c0 == 0x2023 || c0 == 0x25E6 ||
+    c0 == 0x25CF || c0 == 0x25CB {
+    return true
+  }
+  if (c0 == 0x2D || c0 == 0x2A || c0 == 0x2B || c0 == 0x2013 || c0 == 0x2014) && cs.length() >= 2 && cs[1].to_int() == 0x20 {
+    return true
+  }
+  let mut i = 0
+  while i < cs.length() && cs[i].to_int() >= 0x30 && cs[i].to_int() <= 0x39 && i < 3 {
+    i += 1
+  }
+  if i > 0 && i < cs.length() {
+    let sep = cs[i].to_int()
+    if sep == 0x3001 || sep == 0xFF0E {
+      return true
+    }
+    if (sep == 0x2E || sep == 0x29) && i + 1 < cs.length() && cs[i + 1].to_int() == 0x20 {
+      return true
+    }
+  }
+  false
+}
+
+fn tr_ends_sentence(s : String) -> Bool {
+  let cs = str_chars(s.trim())
+  let mut i = cs.length() - 1
+  while i >= 0 {
+    let c = cs[i].to_int()
+    if c == 0x22 || c == 0x27 || c == 0x29 || c == 0x5D || c == 0x201D || c == 0x2019 ||
+      c == 0x300D || c == 0x300F || c == 0xFF09 || c == 0x3011 || c == 0x300B {
+      i -= 1
+    } else {
+      break
+    }
+  }
+  if i < 0 {
+    return false
+  }
+  let c = cs[i].to_int()
+  c == 0x2E || c == 0x21 || c == 0x3F || c == 0x3002 || c == 0xFF01 || c == 0xFF1F || c == 0x2026
+}
+
+struct TrAcc {
+  ang : Double
+  first_y0 : Double
+  mut x0 : Double
+  mut y0 : Double
+  mut x1 : Double
+  mut y1 : Double
+  mut prev_x0 : Double
+  mut prev_x1 : Double
+  mut prev_y0 : Double
+  mut prev_y1 : Double
+  mut prev_words : Int
+  mut prev_text : String
+  mut text : String
+  mut lh_sum : Double
+  mut box_h_sum : Double
+  mut n : Int
+  mut closed : Bool
+}
+
 fn tr_blocks(words : Array[OcrWord], px_w : Double, px_h : Double) -> Array[TrBlock] {
   let lines = tr_lines(words, px_w=px_w, px_h=px_h)
-  let out : Array[TrBlock] = []
-  let mut i = 0
-  while i < lines.length() {
-    let first = lines[i]
-    let ang = first.angle
-    let mut x0 = first.x0
-    let mut y0 = first.y0
-    let mut x1 = first.x1
-    let mut y1 = first.y1
-    let mut prev_y0 = first.y0
-    let mut prev_y1 = first.y1
-    let mut text = first.text
-    let mut lh_sum = first.mh
-    let mut n = 1
-    i += 1
-    while i < lines.length() {
-      let l = lines[i]
-      if (l.angle - ang).abs() > 4.0 {
-        break
+  let accs : Array[TrAcc] = []
+  for l in lines {
+    let cur_words = l.end - l.start + 1
+    let is_list = tr_is_list_start(l.text)
+    let mut best = -1
+    let mut best_score = 1.0e18
+    let mut best_box = (l.x0, l.y0, l.x1, l.y1)
+    for k, acc in accs {
+      if acc.closed || (l.angle - acc.ang).abs() > 4.0 {
+        continue
       }
-      let (lx0, ly0, lx1, ly1) = if ang.abs() <= 0.5 {
+      let (lx0, ly0, lx1, ly1) = if acc.ang.abs() <= 0.5 {
         (l.x0, l.y0, l.x1, l.y1)
       } else {
-        tr_line_box_in(words, l.start, l.end, px_w, px_h, ang)
+        tr_line_box_in(words, l.start, l.end, px_w, px_h, acc.ang)
+      }
+      let overlap = dmin(lx1, acc.x1) - dmax(lx0, acc.x0) > 0.0
+      if !overlap {
+        continue
       }
       let h = l.mh
-      let avg = lh_sum / n.to_double()
-      let gap = ly0 - prev_y1
-      let same_size = h <= avg * 1.3 && h >= avg / 1.3
-      let near = gap >= -avg * 0.3 && gap <= avg * 0.75
-      let left = (lx0 - x0).abs() * px_w <= avg * px_h * 1.6
-      let overlap = dmin(lx1, x1) - dmax(lx0, x0) > 0.0
-      if !(same_size && near && left && overlap) {
-        break
+      let cur_h = ly1 - ly0
+      let avg = acc.lh_sum / acc.n.to_double()
+      let avg_h = acc.box_h_sum / acc.n.to_double()
+      let scale_h = dmax(avg_h, cur_h)
+      let gap = ly0 - acc.prev_y1
+      let same_size = (cur_h <= avg_h * 1.45 && cur_h >= avg_h / 1.45) ||
+        (h <= avg * 1.3 && h >= avg / 1.3) ||
+        (cur_words <= 2 && acc.prev_words >= 3 && cur_h <= avg_h * 1.45 && cur_h >= avg_h * 0.45)
+      let near = gap >= -scale_h * 0.3 && gap <= scale_h * 0.95
+      let tol = dmin(avg_h, avg * 1.5) * px_h * 1.6
+      let left = (lx0 - acc.x0).abs() * px_w <= tol
+      let center = ((lx0 + lx1) - (acc.prev_x0 + acc.prev_x1)).abs() * 0.5 * px_w <= tol
+      let ref_w = dmax(acc.x1 - acc.x0, lx1 - lx0)
+      let short_break = left && tr_ends_sentence(acc.prev_text) && (acc.prev_x1 - acc.prev_x0) < ref_w * 0.65
+      if !is_list && !short_break && same_size && near && (left || center) {
+        let score = gap.abs() * px_h + (lx0 - acc.x0).abs() * px_w
+        if score < best_score {
+          best = k
+          best_score = score
+          best_box = (lx0, ly0, lx1, ly1)
+        }
       }
-      x0 = dmin(x0, lx0)
-      y0 = dmin(y0, ly0)
-      x1 = dmax(x1, lx1)
-      y1 = dmax(y1, ly1)
-      text = tr_join(text, l.text)
-      lh_sum += h
-      n += 1
-      prev_y0 = ly0
-      prev_y1 = ly1
-      i += 1
     }
-    let em = if han_share(text) >= 0.5 { 1.05 } else { 1.3 }
-    let set = lh_sum / n.to_double() * em
-    let size = if n > 1 { dmin(set, (prev_y0 - first.y0) / (n - 1).to_double() * 0.85) } else { set }
-    let bw = x1 - x0
-    let bh = y1 - y0
-    if ang.abs() <= 0.5 {
-      out.push({ x: x0, y: y0, w: bw, h: bh, lh: size, angle: 0.0, src: text, text: "" })
+    // Close open accumulators directly above this line in the same horizontal band so later lines cannot leapfrog.
+    for k, acc in accs {
+      if k == best || acc.closed || (l.angle - acc.ang).abs() > 4.0 {
+        continue
+      }
+      let (lx0, ly0, lx1, _) = if acc.ang.abs() <= 0.5 {
+        (l.x0, l.y0, l.x1, l.y1)
+      } else {
+        tr_line_box_in(words, l.start, l.end, px_w, px_h, acc.ang)
+      }
+      if ly0 >= acc.prev_y0 && dmin(lx1, acc.x1) - dmax(lx0, acc.x0) > 0.0 {
+        acc.closed = true
+      }
+    }
+    if best >= 0 {
+      let acc = accs[best]
+      let (lx0, ly0, lx1, ly1) = best_box
+      acc.x0 = dmin(acc.x0, lx0)
+      acc.y0 = dmin(acc.y0, ly0)
+      acc.x1 = dmax(acc.x1, lx1)
+      acc.y1 = dmax(acc.y1, ly1)
+      acc.text = tr_join(acc.text, l.text)
+      acc.lh_sum += l.mh
+      acc.box_h_sum += ly1 - ly0
+      acc.n += 1
+      acc.prev_x0 = lx0
+      acc.prev_x1 = lx1
+      acc.prev_y0 = ly0
+      acc.prev_y1 = ly1
+      acc.prev_words = cur_words
+      acc.prev_text = l.text
+    } else {
+      accs.push(TrAcc::{
+        ang: l.angle,
+        first_y0: l.y0,
+        x0: l.x0,
+        y0: l.y0,
+        x1: l.x1,
+        y1: l.y1,
+        prev_x0: l.x0,
+        prev_x1: l.x1,
+        prev_y0: l.y0,
+        prev_y1: l.y1,
+        prev_words: cur_words,
+        prev_text: l.text,
+        text: l.text,
+        lh_sum: l.mh,
+        box_h_sum: l.y1 - l.y0,
+        n: 1,
+        closed: false,
+      })
+    }
+  }
+  let out : Array[TrBlock] = []
+  for acc in accs {
+    let em = if han_share(acc.text) >= 0.5 { 1.05 } else { 1.3 }
+    let set = acc.lh_sum / acc.n.to_double() * em
+    let size = if acc.n > 1 && acc.prev_y0 > acc.first_y0 {
+      dmin(set, (acc.prev_y0 - acc.first_y0) / (acc.n - 1).to_double() * 0.85)
+    } else {
+      set
+    }
+    let bw = acc.x1 - acc.x0
+    let bh = acc.y1 - acc.y0
+    if acc.ang.abs() <= 0.5 {
+      out.push({ x: acc.x0, y: acc.y0, w: bw, h: bh, lh: size, angle: 0.0, src: acc.text, text: "" })
     } else {
       let pw = dmax(px_w, 1.0)
       let ph = dmax(px_h, 1.0)
-      let (ox, oy) = rotate_pt((x0 + x1) * 0.5 * pw, (y0 + y1) * 0.5 * ph, pw * 0.5, ph * 0.5, ang)
-      out.push({ x: ox / pw - bw * 0.5, y: oy / ph - bh * 0.5, w: bw, h: bh, lh: size, angle: ang, src: text, text: "" })
+      let (ox, oy) = rotate_pt((acc.x0 + acc.x1) * 0.5 * pw, (acc.y0 + acc.y1) * 0.5 * ph, pw * 0.5, ph * 0.5, acc.ang)
+      out.push({ x: ox / pw - bw * 0.5, y: oy / ph - bh * 0.5, w: bw, h: bh, lh: size, angle: acc.ang, src: acc.text, text: "" })
     }
   }
   out
@@ -1165,6 +1403,30 @@ fn pin_tr_clear(p : Pin) -> Unit {
   signals::end_batch()
 }
 
+fn tr_askable(blocks : Array[TrBlock]) -> (Array[Int], Array[String]) {
+  let idx : Array[Int] = []
+  let lines : Array[String] = []
+  for i, b in blocks {
+    if !tr_keep(b.src) {
+      idx.push(i)
+      lines.push(tr_one_line(b.src))
+    }
+  }
+  (idx, lines)
+}
+
+fn tr_apply_answers(blocks : Array[TrBlock], ask_idx : Array[Int], parts : Array[String]) -> Array[TrBlock] {
+  let translated : Array[String] = Array::make(blocks.length(), "")
+  for k, bi in ask_idx {
+    translated[bi] = if k < parts.length() { parts[k] } else { "" }
+  }
+  let filled : Array[TrBlock] = []
+  for i, b in blocks {
+    filled.push({ ..b, text: if tr_keep(b.src) { b.src } else { translated[i] } })
+  }
+  filled
+}
+
 fn pin_translate(p : Pin) -> Unit {
   match p.tr.untracked() {
     TrReady(_) => {
@@ -1205,11 +1467,8 @@ fn pin_translate(p : Pin) -> Unit {
     pin_tr_failed(p, tr("没有可以翻译的文字"))
     return
   }
-  let lines : Array[String] = []
-  for b in blocks {
-    lines.push(tr_one_line(b.src))
-  }
-  let target = tr_target_chosen(lines.join("\n"))
+  let (ask_idx, ask_lines) = tr_askable(blocks)
+  let target = tr_target_chosen(ask_lines.join("\n"))
   signals::start_batch()
   p.tr.set(TrWorking)
   p.tr_on.set(true)
@@ -1220,16 +1479,22 @@ fn pin_translate(p : Pin) -> Unit {
   tr_id.v += 1
   let req = tr_id.v
   p.tr_req.v = req
+  if ask_lines.length() == 0 {
+    let filled = tr_apply_answers(blocks, ask_idx, [])
+    tr_drawing[req] = (p, filled)
+    if ps_tr_render(req, pic, tr_spec(filled), if tr_lang_cjk(target) { 1 } else { 0 }) == 0 {
+      tr_drawing.remove(req)
+      pin_tr_failed(p, tr("译文没画出来。"))
+    }
+    return
+  }
   let alive = fn() { pin_alive(p) && p.tr_req.v == req }
-  tr_lines_translated(lines, target, alive, source=p.source, fn(got) {
+  tr_lines_translated(ask_lines, target, alive, source=p.source, fn(got) {
     guard alive() else { return }
     let q = p
     match got {
       Ok(parts) => {
-        let filled : Array[TrBlock] = []
-        for i, b in blocks {
-          filled.push({ ..b, text: if tr_keep(b.src) { b.src } else if i < parts.length() { parts[i] } else { "" } })
-        }
+        let filled = tr_apply_answers(blocks, ask_idx, parts)
         tr_drawing[req] = (p, filled)
         if ps_tr_render(req, pic, tr_spec(filled), if tr_lang_cjk(target) { 1 } else { 0 }) == 0 {
           tr_drawing.remove(req)
@@ -1420,7 +1685,7 @@ fn tr_test() -> Unit {
     tr_testing.set(false)
     let ms = ps_now_ms() - t0
     match ans {
-      TrDone(_) => tr_tested.set((p, true, trn("能用 · {} 秒", num((ms / 100.0).round() / 10.0))))
+      TrDone(_) | TrBatch(_) => tr_tested.set((p, true, trn("能用 · {} 秒", num((ms / 100.0).round() / 10.0))))
       TrFailed(why) => tr_tested.set((p, false, why))
     }
   })

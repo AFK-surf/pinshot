@@ -379,7 +379,7 @@ static bool mostly_latin(OCR::IOcrResult *res) {
     if ((c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z')) latin++;
     else if ((c >= 0x3040 && c <= 0x30FF) || (c >= 0x3400 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7AF)) cjk++;
   }
-  return latin >= 8 && cjk * 12 < latin;
+  return (latin >= 2 && cjk == 0) || (latin >= 8 && cjk * 12 < latin);
 }
 
 static int ocr_score(OCR::IOcrResult *res) {
@@ -449,7 +449,8 @@ static bool run_pass(const RawImage &src, double rot_deg, UINT32 most, ComPtr<OC
   if (SUCCEEDED(whr) && res && try_en && en && mostly_latin(res.Get())) {
     ComPtr<WF::IAsyncOperation<OCR::OcrResult *>> op2;
     ComPtr<OCR::IOcrResult> res2;
-    if (SUCCEEDED(en->RecognizeAsync(bmp.Get(), &op2)) && SUCCEEDED(ocr_wait(op2.Get(), res2.GetAddressOf())) && res2) {
+    if (SUCCEEDED(en->RecognizeAsync(bmp.Get(), &op2)) && SUCCEEDED(ocr_wait(op2.Get(), res2.GetAddressOf())) &&
+        res2 && ocr_score(res2.Get()) > 0) {
       res = res2;
       lang = engine_tag(en.Get());
     }
