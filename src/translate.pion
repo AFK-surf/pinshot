@@ -1129,7 +1129,7 @@ fn tr_ends_sentence(s : String) -> Bool {
 
 struct TrAcc {
   ang : Double
-  first_y0 : Double
+  mut first_y0 : Double
   mut x0 : Double
   mut y0 : Double
   mut x1 : Double
@@ -1154,10 +1154,11 @@ fn tr_blocks(words : Array[OcrWord], px_w : Double, px_h : Double) -> Array[TrBl
     let cur_words = l.end - l.start + 1
     let is_list = tr_is_list_start(l.text)
     let mut best = -1
+    let mut best_row = false
     let mut best_score = 1.0e18
     let mut best_box = (l.x0, l.y0, l.x1, l.y1)
     for k, acc in accs {
-      if acc.closed || (l.angle - acc.ang).abs() > 4.0 {
+      if (l.angle - acc.ang).abs() > 4.0 {
         continue
       }
       let (lx0, ly0, lx1, ly1) = if acc.ang.abs() <= 0.5 {
@@ -1165,12 +1166,38 @@ fn tr_blocks(words : Array[OcrWord], px_w : Double, px_h : Double) -> Array[TrBl
       } else {
         tr_line_box_in(words, l.start, l.end, px_w, px_h, acc.ang)
       }
+      let cur_h = ly1 - ly0
+      let prev_h = acc.prev_y1 - acc.prev_y0
+      let row_h = dmax(cur_h, prev_h)
+      let v_overlap = dmin(ly1, acc.prev_y1) - dmax(ly0, acc.prev_y0)
+      let cy_diff = ((ly0 + ly1) - (acc.prev_y0 + acc.prev_y1)).abs() * 0.5
+      let h_gap_px = (lx0 - acc.prev_x1) * px_w
+      let row_h_px = row_h * px_h
+      let same_row = !is_list &&
+        row_h > 0.0 &&
+        dmin(cur_h, prev_h) >= row_h * 0.45 &&
+        v_overlap >= dmin(cur_h, prev_h) * 0.5 &&
+        cy_diff <= row_h * 0.35 &&
+        h_gap_px >= -row_h_px * 0.25 &&
+        h_gap_px <= row_h_px * 1.6
+      if same_row {
+        let score = h_gap_px.abs() + cy_diff * px_h
+        if !best_row || score < best_score {
+          best = k
+          best_row = true
+          best_score = score
+          best_box = (lx0, ly0, lx1, ly1)
+        }
+        continue
+      }
+      if acc.closed || best_row {
+        continue
+      }
       let overlap = dmin(lx1, acc.x1) - dmax(lx0, acc.x0) > 0.0
       if !overlap {
         continue
       }
       let h = l.mh
-      let cur_h = ly1 - ly0
       let avg = acc.lh_sum / acc.n.to_double()
       let avg_h = acc.box_h_sum / acc.n.to_double()
       let scale_h = dmax(avg_h, cur_h)
@@ -1215,15 +1242,31 @@ fn tr_blocks(words : Array[OcrWord], px_w : Double, px_h : Double) -> Array[TrBl
       acc.x1 = dmax(acc.x1, lx1)
       acc.y1 = dmax(acc.y1, ly1)
       acc.text = tr_join(acc.text, l.text)
-      acc.lh_sum += l.mh
-      acc.box_h_sum += ly1 - ly0
-      acc.n += 1
-      acc.prev_x0 = lx0
-      acc.prev_x1 = lx1
-      acc.prev_y0 = ly0
-      acc.prev_y1 = ly1
-      acc.prev_words = cur_words
-      acc.prev_text = l.text
+      if best_row {
+        let old_h = acc.prev_y1 - acc.prev_y0
+        acc.prev_x1 = dmax(acc.prev_x1, lx1)
+        acc.prev_y0 = dmin(acc.prev_y0, ly0)
+        acc.prev_y1 = dmax(acc.prev_y1, ly1)
+        acc.box_h_sum += (acc.prev_y1 - acc.prev_y0) - old_h
+        if acc.n == 1 {
+          acc.first_y0 = dmin(acc.first_y0, ly0)
+          if l.mh > acc.lh_sum {
+            acc.lh_sum = l.mh
+          }
+        }
+        acc.prev_words += cur_words
+        acc.prev_text = tr_join(acc.prev_text, l.text)
+      } else {
+        acc.lh_sum += l.mh
+        acc.box_h_sum += ly1 - ly0
+        acc.n += 1
+        acc.prev_x0 = lx0
+        acc.prev_x1 = lx1
+        acc.prev_y0 = ly0
+        acc.prev_y1 = ly1
+        acc.prev_words = cur_words
+        acc.prev_text = l.text
+      }
     } else {
       accs.push(TrAcc::{
         ang: l.angle,

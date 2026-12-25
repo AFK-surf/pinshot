@@ -282,6 +282,22 @@ test "translate: tr_blocks groups interleaved multi-column lines and respects he
   assert_eq(pb.length(), 2)
   assert_eq(pb[0].src, "First paragraph wraps onto the next line and ends here.")
   assert_true(pb[1].src.starts_with("Second paragraph") && pb[1].src.ends_with("full line."))
+
+  let rline = fn(id : Int, x : Double, y : Double, w : Double, h : Double, text : String) -> OcrWord {
+    OcrWord::{ line: id, para: id, space: false, x: x / 1394.0, y: y / 810.0, w: w / 1394.0, h: h / 810.0, angle: 0.0, text }
+  }
+  let split_row = [
+    rline(0, 850.0, 14.0, 75.0, 21.0, "Click"),
+    rline(1, 54.0, 59.0, 655.0, 36.0, "\"José! Did you push your brother into the t"),
+    rline(2, 945.0, 20.0, 28.0, 14.0, "on"),
+    rline(3, 993.0, 14.0, 43.0, 21.0, "the"),
+    rline(4, 1057.0, 14.0, 59.0, 21.0, "icon"),
+    rline(5, 1137.0, 14.0, 249.0, 21.0, "in the top right"),
+  ]
+  let rb = tr_blocks(split_row, 1394.0, 810.0)
+  assert_eq(rb.length(), 2)
+  assert_eq(rb[0].src, "Click on the icon in the top right")
+  assert_eq(rb[1].src, "\"José! Did you push your brother into the t")
 }
 
 test "translate: google batch multi-q request, TrBatch parsing, tr_keep filtering and LLM continuations" {
