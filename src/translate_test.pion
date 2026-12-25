@@ -13,6 +13,10 @@ test "translation requests and language selection" {
   assert_true(g.url.contains("tl=zh-CN"))
   assert_true(g.headers.contains("User-Agent: Mozilla/"))
   assert_eq(g.body, "q=Hi")
+  let gf = google_fallback_request("Hi", "zh-CN")
+  assert_true(gf.url.contains("clients5.google.com/translate_a/t") && gf.url.contains("tl=zh-CN"))
+  assert_true(gf.headers.contains("User-Agent: Mozilla/"))
+  assert_eq(gf.body, "q=Hi")
   let l = llm_request("https://api.deepseek.com/v1/", "deepseek-flash", "sk-x", "Hi\nthere", "zh-CN")
   assert_eq(l.url, "https://api.deepseek.com/v1/chat/completions")
   assert_true(l.body.contains("\"thinking\":{\"type\":\"disabled\"}"))
@@ -41,6 +45,8 @@ test "translate: only translated segments and output messages contribute text" {
     }
   }
   check("google", "[[[\"你好\",\"Hello\"],null,[],[42],[\"世界\",\" world\"]],null,\"en\"]", "你好世界")
+  check("google_t", "[[\"你好世界。\\n第二行。\",\"en\"]]", "你好世界。\n第二行。")
+  check("google_t", "[\"设置\"]", "设置")
   check("openai", "{\"choices\":[{\"message\":{\"content\":\" 好 \"}},{\"message\":{\"content\":\"other\"}}]}", "好")
   check("deepseek", "{\"choices\":[{\"message\":{\"reasoning_content\":\"skip\",\"content\":\" 译文 \"}}]}", "译文")
   let response = "{\"output\":[{\"type\":\"reasoning\",\"content\":[{\"type\":\"output_text\",\"text\":\"skip\"}]}," +
@@ -52,6 +58,9 @@ test "translate: only translated segments and output messages contribute text" {
 test "translate: malformed or empty responses fail even with HTTP 200" {
   for body in ["bad", "[]", "[null]", "[[[\"   \"]]]"] {
     assert_true(tr_read_answer("google", 200, "", body) is TrFailed(_))
+  }
+  for body in ["bad", "[]", "[null]", "[[\"   \",\"en\"]]", "[\"   \"]"] {
+    assert_true(tr_read_answer("google_t", 200, "", body) is TrFailed(_))
   }
   for body in ["bad", "[]", "{}", "{\"output\":[]}", "{\"choices\":[{\"message\":{\"reasoning_content\":\"x\"}}]}",
                "{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\" \"}]}]}"] {
@@ -75,6 +84,7 @@ test "translate: distinguish transport failures, rejected credentials, quota and
   }
   assert_eq(error("deepseek", 402, ""), trn("{} 账户余额不足（402）。", "DeepSeek"))
   assert_eq(error("google", 429, ""), tr("Google 的免费网页接口暂时把你限流了（429）。过一会儿再试，或在翻译设置里换成大模型。"))
+  assert_eq(error("google_t", 429, ""), tr("Google 的免费网页接口暂时把你限流了（429）。过一会儿再试，或在翻译设置里换成大模型。"))
   for status in [400, 404, 429, 503] {
     let why = error("openai", status, "")
     assert_true(why.contains("OpenAI") && why.contains(status.to_string()))
@@ -127,4 +137,37 @@ test "translation blocks from OCR lines" {
   let back = tr_parse_words("0\t2\t1\t0.1\t0.2\t0.05\t0.03\tword\nbad row\n")
   assert_eq(back.length(), 1)
   assert_true(back[0].para == 2 && back[0].space && back[0].text == "word")
+}
+
+test "translate: HTTP 429 on Google primary triggers fallback before reporting failure" {
+  let retried = signals::ref_new(0)
+  let got : Array[String] = []
+  tr_waiting[99001] = TrWait::{
+    provider: "google",
+    done: fn(ans) {
+      match ans {
+        TrDone(t) => got.push("ok:" + t)
+        TrFailed(w) => got.push("err:" + w)
+      }
+    },
+    retry_on_429: Some(fn() { retried.v += 1 }),
+  }
+  http_told(99001, 429, "", "<html>Sorry...</html>")
+  assert_eq(retried.v, 1)
+  assert_eq(got.length(), 0)
+  assert_true(tr_waiting.get(99001).is_none())
+
+  tr_waiting[99002] = TrWait::{
+    provider: "google_t",
+    done: fn(ans) {
+      match ans {
+        TrDone(t) => got.push("ok:" + t)
+        TrFailed(w) => got.push("err:" + w)
+      }
+    },
+    retry_on_429: None,
+  }
+  http_told(99002, 429, "", "<html>Sorry...</html>")
+  assert_eq(got.length(), 1)
+  assert_true(got[0].starts_with("err:") && got[0].contains("429"))
 }
