@@ -1,6 +1,6 @@
 [package]
 name = "pinshot"
-version = "1.0.64"
+version = "1.0.65"
 license = "MIT"
 
 [dependencies]

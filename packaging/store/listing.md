@@ -60,7 +60,7 @@ phrase. The Microsoft Store handles updates. This build has no self-updater.
 
 **Keywords:** screenshot, screen capture, snipping, pin, annotate, screen recording, OCR, scrolling screenshot
 
-**What's new in this version:** Fixed Windows OCR upscaling cliff past 4 MP so medium-sized screenshots scale smoothly up to the engine limit instead of dropping to 1x, and stitched same-row OCR fragments split across wide word spaces so monospace lines translate as one sentence.
+**What's new in this version:** Removed the brief "Reading…" label when switching from capture to OCR mode and kept the Translate button in place (softly dimmed while reading and clickable right away) so the capture toolbar no longer flashes or jumps in width.
 
 ## 中文商店介绍
 
@@ -89,4 +89,4 @@ Enter 复制、Ctrl+S 保存、Ctrl+T 贴图——贴图会一直浮在其他窗
 
 **关键词：** 截图、截屏、贴图、标注、长截图、录屏、文字识别
 
-**新版本说明：** 修复 Windows OCR 超过 400 万像素时放大倍数直接跌回 1× 的断崖问题（中等尺寸截图平滑放大至引擎上限，减少小字误识与折行尾词漏识），并自动拼接同行宽间距被拆散的 OCR 碎片。
+**新版本说明：** 从截图切换到取字状态时不再闪现「识别中…」提示，翻译按钮直接占位（识别期间轻度置灰且可直接点击排队翻译），避免工具栏闪烁和二次宽度跳动。
