@@ -774,23 +774,23 @@ let ocr_bar_button : Double = 28.0
 let ocr_bar_height : Double = 36.0
 let ocr_bar_pad : Double = ps_panel_halo.3
 
-fn ocr_status(p : Pin) -> String {
+fn ocr_status(p : Pin, show_reading~ : Bool = true) -> String {
   match (p.ocr.get(), p.tr.get()) {
-    (Reading, _) | (Idle, _) => tr("识别中…")
     (Failed(why), _) => ocr_failed_short(why)
     (_, TrWorking) => tr("翻译中…")
+    (Reading, _) | (Idle, _) => if p.tr_wanted.get() { tr("翻译中…") } else if show_reading { tr("识别中…") } else { "" }
     _ => ""
   }
 }
 
-fn ocr_status_label(bar : view::View, p : Pin) -> Unit {
+fn ocr_status_label(bar : view::View, p : Pin, show_reading~ : Bool = true) -> Unit {
   let _ = bar.box(fn(st) {
     let _ = st
     .padding(view::Live::Is((6.0, 0.0, 4.0, 0.0)))
-    .laid_nowhere(view::Live::By(fn() { ocr_status(p) == "" }))
+    .laid_nowhere(view::Live::By(fn() { ocr_status(p, show_reading~) == "" }))
     let _ = st.box(fn(t) {
       let _ = t
-      .words(view::Live::By(fn() { ocr_status(p) }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
+      .words(view::Live::By(fn() { ocr_status(p, show_reading~) }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
       .ink(view::Live::By(fn() { if p.ocr.get() is Failed(_) { ps_danger } else { set_muted } }))
     })
   })
@@ -1301,6 +1301,7 @@ fn tr_button(row : view::View, p : Pin, h : Double, tips : kit::TipLayer, captur
   let _ = row.box(fn(b) {
     let hov = ps_feedback(b)
     let working = fn() { p.tr.get() is TrWorking || p.tr_wanted.get() }
+    let waiting_ocr = fn() { capture && (p.ocr.get() is Reading || p.ocr.get() is Idle) && !working() }
     let _ = b
     .width(view::Live::Is(Some(h)))
     .height(view::Live::Is(Some(h)))
@@ -1326,6 +1327,7 @@ fn tr_button(row : view::View, p : Pin, h : Double, tips : kit::TipLayer, captur
     .laid_nowhere(view::Live::By(fn() {
       match p.ocr.get() {
         Ready(ws, _) if ws.length() > 0 => p.tr.get() is TrReady(_)
+        Reading | Idle => if capture { p.tr.get() is TrReady(_) } else { true }
         _ => true
       }
     }))
@@ -1354,7 +1356,19 @@ fn tr_button(row : view::View, p : Pin, h : Double, tips : kit::TipLayer, captur
             optical=desktop_tokens::Optical::Auto,
           )
         } else {
-          ps_glyph(g, "translate", 16.0, fn() { mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, hov()) }, optical=desktop_tokens::Optical::Auto)
+          ps_glyph(
+            g,
+            "translate",
+            16.0,
+            fn() {
+              if waiting_ocr() {
+                mix_rgba(0xFFFFFF66L, 0xEAECEFFFL, hov())
+              } else {
+                mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, hov())
+              }
+            },
+            optical=desktop_tokens::Optical::Auto,
+          )
         }
       }, at_once=true, contents=true)
     })
