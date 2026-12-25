@@ -2273,8 +2273,31 @@ void ps_center(int32_t wid, int32_t w, int32_t h) {
   RECT a = mi.rcWork;
   if (wh > a.bottom - a.top - 24) wh = a.bottom - a.top - 24;
   int x = a.left + ((a.right - a.left) - ww) / 2, y = a.top + ((a.bottom - a.top) - wh) / 2;
-  SetWindowPos(hw, NULL, x, y, ww, wh, SWP_NOZORDER | SWP_SHOWWINDOW);
-  SetForegroundWindow(hw);
+  const char *cl = getenv("PINSHOT_TEST_CLOAKED");
+  int cloaked = ps_test_run() && cl && cl[0];
+  SetWindowPos(hw, HWND_TOP, x, y, ww, wh, SWP_SHOWWINDOW | (cloaked ? SWP_NOACTIVATE : 0));
+  if (!cloaked) {
+    force_foreground(hw);
+    if (GetWindowLongPtrW(hw, GWL_EXSTYLE) & WS_EX_TOPMOST) {
+      SetWindowPos(hw, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    }
+  }
+}
+
+void ps_front(int32_t wid) {
+  HWND hw = own_window(wid);
+  if (!hw) return;
+  if (IsIconic(hw)) ShowWindow(hw, SW_RESTORE);
+  const char *cl = getenv("PINSHOT_TEST_CLOAKED");
+  int cloaked = ps_test_run() && cl && cl[0];
+  SetWindowPos(hw, HWND_TOP, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | (cloaked ? SWP_NOACTIVATE : 0));
+  if (!cloaked) {
+    force_foreground(hw);
+    if (GetWindowLongPtrW(hw, GWL_EXSTYLE) & WS_EX_TOPMOST) {
+      SetWindowPos(hw, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    }
+  }
 }
 
 extern void mb_app_reveal_after_frame(int wid);

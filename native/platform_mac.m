@@ -510,6 +510,14 @@ void ps_center(int wid, int width, int height) {
   [w makeKeyAndOrderFront:nil];
   [w makeFirstResponder:mbViewOf(w)];
 }
+void ps_front(int wid) {
+  NSWindow *w = mb_app_window_of(wid);
+  if (!w) return;
+  if (w.miniaturized) [w deminiaturize:nil];
+  [NSApp activateIgnoringOtherApps:YES];
+  [w makeKeyAndOrderFront:nil];
+  [w makeFirstResponder:mbViewOf(w)];
+}
 void ps_move_window(int wid) { mb_host_window_drag(); }
 static __weak NSWindow *handoffBar;
 
