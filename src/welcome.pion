@@ -14,7 +14,7 @@ fn open_welcome() -> Unit {
     return
   }
   welcome_wid.v = wid
-  ps_center(wid, 412, 336)
+  unsafe { ps_center(wid, 412, 336) }
 }
 
 fn close_welcome() -> Unit {
@@ -147,7 +147,7 @@ fn welcome_window(root : view::View) -> Unit {
         })
         set_row(g, startup_label(), fn(r) {
           switch(r, startup_label(), fn() { autostart.get() }, fn(on) {
-            if ps_set_autostart(if on { 1 } else { 0 }) == 1 {
+            if (unsafe { ps_set_autostart(if on { 1 } else { 0 }) }) == 1 {
               autostart.set(on)
             }
           })

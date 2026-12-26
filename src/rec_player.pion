@@ -490,7 +490,7 @@ fn rec_player_on_shown(ts : Double) -> Unit {
 
 fn rec_player_open(root : Option[view::View], initial_ms : Int) -> Bool {
   rec_player_close()
-  let track = match rp_mp4_video_track(ps_rec_master_size().to_int64(), ps_rec_master_read) {
+  let track = match rp_mp4_video_track(unsafe { ps_rec_master_size() }.to_int64(), ps_rec_master_read) {
     Some(t) => t
     None => return false
   }

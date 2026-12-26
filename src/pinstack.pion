@@ -255,7 +255,7 @@ fn restore_pin() -> Unit {
     let png = ps_read_file(file)
     guard png.length() > 0 && pixels::image_size(png) is Some((w, h)) else { continue }
     // (where it was, or under the pointer where that screen is gone)
-    let (x, y) = if ps_rect_shown(s.x, s.y, s.w, s.h) == 1 {
+    let (x, y) = if (unsafe { ps_rect_shown(s.x, s.y, s.w, s.h) }) == 1 {
       (s.x, s.y)
     } else {
       let q = numbers_of(ps_pointer())
@@ -282,14 +282,14 @@ fn restore_pin() -> Unit {
       Some(p) => {
         if !plain {
           orient_pin(p, s.turns, s.flipped, s.zx, s.zy)
-          ps_place(p.wid.v, x, y, s.w, s.h, 0, 0)
+          unsafe { ps_place(p.wid.v, x, y, s.w, s.h, 0, 0) }
         }
         if s.alpha != p.alpha.untracked() {
           set_alpha(p, s.alpha)
         }
         if s.top != p.top.untracked() {
           p.top.set(s.top)
-          ps_topmost(p.wid.v, if s.top { 1 } else { 0 }, 0)
+          unsafe { ps_topmost(p.wid.v, if s.top { 1 } else { 0 }, 0) }
         }
       }
       None => ()

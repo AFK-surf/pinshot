@@ -1584,13 +1584,13 @@ fn tr_wave_start(p : Pin) -> Unit {
       None => ()
     }
   } else {
-    ps_pin_frames(p.wid.v, 100000)
+    unsafe { ps_pin_frames(p.wid.v, 100000) }
   }
 }
 
 fn tr_wave_stop(p : Pin) -> Unit {
   if !is_mac() && p.wid.v > 0 {
-    ps_pin_frames(p.wid.v, 2)
+    unsafe { ps_pin_frames(p.wid.v, 2) }
   }
 }
 

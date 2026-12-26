@@ -103,8 +103,8 @@ fn picture_of_part(done : (Option[Bytes]) -> Unit, framed~ : Bool = true) -> Uni
 fn restore_capture_overlay() -> Unit {
   if capturing.untracked() {
     let m = mon.v
-    ps_place(0, m.x, m.y, m.w, m.h, 1, 1)
-    ps_cloak(0, 0)
+    unsafe { ps_place(0, m.x, m.y, m.w, m.h, 1, 1) }
+    unsafe { ps_cloak(0, 0) }
   }
 }
 
@@ -114,7 +114,7 @@ fn copy_out() -> Unit {
   let t0 = ps_now_ms()
   let generation = frozen_n.v
   let active = fn() { capturing.untracked() && frozen_n.v == generation && exporting.v == "copy" }
-  ps_cloak(0, 1)
+  unsafe { ps_cloak(0, 1) }
   picture_of_part(fn(png) {
     if !active() {
       if exporting.v == "copy" {
@@ -186,7 +186,7 @@ fn save_out() -> Unit {
     return
   }
   exporting.v = "save"
-  ps_cloak(0, 1)
+  unsafe { ps_cloak(0, 1) }
   let generation = frozen_n.v
   let active = fn() { capturing.untracked() && frozen_n.v == generation && exporting.v == "save" }
   let save = fn(png : Option[Bytes]) {
@@ -199,7 +199,7 @@ fn save_out() -> Unit {
           // Win32 message loop can drain mb_post (WM_MB_POSTED) instead of wedging the queue.
           ui::after_frame(fn() {
             if !active() { return }
-            ps_hide(0)
+            unsafe { ps_hide(0) }
             let path = ps_save_dialog(-1, s.save_dir, file_name())
             if !active() { return }
             exporting.v = ""
@@ -253,7 +253,7 @@ fn pin_out() -> Unit {
   exporting.v = "pin"
   let generation = frozen_n.v
   let active = fn() { capturing.untracked() && frozen_n.v == generation && exporting.v == "pin" }
-  ps_cloak(0, 1)
+  unsafe { ps_cloak(0, 1) }
   let m = mon.v
   picture_of_part(fn(png) {
     if !active() {
@@ -282,6 +282,6 @@ fn pin_out() -> Unit {
 
 fn shutter() -> Unit {
   if settings.untracked().sound {
-    ps_shutter()
+    unsafe { ps_shutter() }
   }
 }

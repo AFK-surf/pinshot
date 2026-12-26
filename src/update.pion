@@ -104,7 +104,7 @@ let install_kind : signals::Ref[Int] = signals::ref_new(-1)
 
 fn update_kind() -> Int {
   if install_kind.v < 0 {
-    install_kind.v = ps_install_kind()
+    install_kind.v = unsafe { ps_install_kind() }
   }
   install_kind.v
 }
@@ -178,7 +178,7 @@ fn start_updates(updated : Bool, installed~ : Bool = false) -> Unit {
   if !updates_here() || (test_run() && ui::env("PINSHOT_UPDATE_URL") == "") {
     return
   }
-  ps_update_cleanup()
+  unsafe { ps_update_cleanup() }
   if updated {
     log("update: now \{app_version}")
     ps_tray_note(tr("PinShot 已更新到 ") + app_version, tr("点这里打开设置。"))
@@ -191,7 +191,7 @@ fn update_ticks_now() -> Unit {
     return
   }
   let (first, every) = update_ticks_for(settings.untracked().auto_update, update_now_test())
-  ps_update_ticks(first, every)
+  unsafe { ps_update_ticks(first, every) }
 }
 
 /// The update ticks (first, then every, ms) while automatic updates are `auto`: none while they are off.
@@ -377,12 +377,12 @@ fn update_windows_closed() -> Bool {
 
 fn install_when_idle() -> Unit {
   guard update.untracked() is Ready(v) else { return }
-  if update_windows_closed() && (update_now_test() || ps_idle_ms() >= 120 * 1000) {
+  if update_windows_closed() && (update_now_test() || unsafe { ps_idle_ms() } >= 120 * 1000) {
     install_update()
     return
   }
   log(
-    "update: \{v} waits (capture \{capturing.untracked()}, pins \{pins.length()}, settings \{settings_wid.v}, idle \{ps_idle_ms()} ms)",
+    "update: \{v} waits (capture \{capturing.untracked()}, pins \{pins.length()}, settings \{settings_wid.v}, idle \{unsafe { ps_idle_ms() }} ms)",
   )
   if !ready_noted.v && ps_epoch_s() - ready_at.v >= day_s {
     ready_noted.v = true

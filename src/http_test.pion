@@ -106,8 +106,7 @@ test "http: over loopback, a redirect is the answer, a body past 4 MiB is large"
   let l = tcp_listen(w, "127.0.0.1", 0)
   debug_assert(l >= 0, "listen")
   let base = "http://127.0.0.1:" + tcp_local_port(w, l).to_string()
-  let empty : Array[String] = []
-  let seen_m : Mutex[Array[String]] = Mutex::new(empty)
+  let seen_m : Mutex[Array[String]] = Mutex::new([])
   let answers : Array[HttpAnswer] = []
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {

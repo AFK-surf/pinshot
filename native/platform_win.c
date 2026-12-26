@@ -1095,6 +1095,19 @@ static void inset_dwm_border(HWND h, RECT *r) {
   r->bottom -= b;
 }
 
+// The pin API and capture snapping use the image rectangle in physical pixels.
+static int pin_pad_px(HWND h) {
+  int points = (int)(INT_PTR)GetPropW(h, L"PinShot.Pin");
+  return points ? MulDiv(points, GetDpiForWindow(h), 96) : 0;
+}
+
+static BOOL content_rect(HWND h, RECT *r) {
+  if (!GetWindowRect(h, r)) return FALSE;
+  int pad = pin_pad_px(h);
+  if (pad) InflateRect(r, -pad, -pad);
+  return TRUE;
+}
+
 static BOOL CALLBACK child_found(HWND h, LPARAM lp) {
   WinList *l = (WinList *)lp;
   if (!IsWindowVisible(h)) return TRUE;
@@ -1131,7 +1144,7 @@ static BOOL CALLBACK window_found(HWND h, LPARAM lp) {
   }
   RECT r;
   if (is_pin) {
-    if (!GetWindowRect(h, &r)) return TRUE;
+    if (!content_rect(h, &r)) return TRUE;
   } else if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r))) {
     inset_dwm_border(h, &r);
   } else if (!GetWindowRect(h, &r)) {
@@ -1834,14 +1847,13 @@ uint8_t *ps_key_name(int32_t vk) {
 
 // A window kept beside another (a pin's text bar beside the pin): below it, its right edge on the other's; above
 // it where the screen ends below; inside its foot where neither has room. Moved, shown and hidden with it.
-void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b);
 
 static void follow_place(HWND child) {
   HWND parent = (HWND)GetPropW(child, L"PinShot.FollowOf");
   if (!parent || !IsWindow(parent)) return;
   int w = (int)(INT_PTR)GetPropW(child, L"PinShot.FollowW"), hh = (int)(INT_PTR)GetPropW(child, L"PinShot.FollowH");
   RECT pr;
-  if (!GetWindowRect(parent, &pr)) return;
+  if (!content_rect(parent, &pr)) return;
   UINT dpi = GetDpiForWindow(parent);
   if (!dpi) dpi = 96;
   int cw = MulDiv(w, (int)dpi, 96), ch = MulDiv(hh, (int)dpi, 96), gap = MulDiv(2, (int)dpi, 96);
@@ -1857,7 +1869,6 @@ static void follow_place(HWND child) {
   if (y < a.top) y = pr.bottom - ch;
   BOOL shown = IsWindowVisible(parent);
   int pad = MulDiv((int)(INT_PTR)GetPropW(child, L"PinShot.FollowHalo"), (int)dpi, 96);
-  ps_hit_inset((int32_t)(INT_PTR)GetPropW(child, L"PinShot.Wid"), pad, pad, pad, pad);
   SetWindowPos(child, NULL, x - pad, y - pad, cw + 2 * pad, ch + 2 * pad, SWP_NOACTIVATE | SWP_NOZORDER | (shown ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
 }
 
@@ -1901,59 +1912,7 @@ void ps_follow(int32_t child_wid, int32_t parent_wid, int32_t w, int32_t h, int3
   follow_place(child);
 }
 
-static void ps_hit_inset_sync(HWND h) {
-  if (!h || !IsWindow(h)) return;
-  UINT_PTR packed = (UINT_PTR)GetPropW(h, L"PinShot.HitInset");
-  LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-  if (!packed || ps_test_run()) {
-    RemovePropW(h, L"PinShot.HitHeld");
-    LONG_PTR next = ex & ~WS_EX_TRANSPARENT;
-    if (GetPropW(h, L"PinShot.HitLayered") != NULL) {
-      RemovePropW(h, L"PinShot.HitLayered");
-      if (!GetPropW(h, L"PinShot.Opacity")) next &= ~WS_EX_LAYERED;
-    }
-    if (next != ex) {
-      SetWindowLongPtrW(h, GWL_EXSTYLE, next);
-      SetWindowPos(h, NULL, 0, 0, 0, 0,
-                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-    }
-    return;
-  }
-  int il = (int)(packed & 0xFFFF);
-  int it = (int)((packed >> 16) & 0xFFFF);
-  int ir = (int)((packed >> 32) & 0xFFFF);
-  int ib = (int)((packed >> 48) & 0xFFFF);
-  RECT wr;
-  POINT pt;
-  if (!GetWindowRect(h, &wr) || !GetCursorPos(&pt)) return;
-  int px = pt.x - wr.left;
-  int py = pt.y - wr.top;
-  BOOL inside = px >= il && py >= it && px < (wr.right - wr.left) - ir && py < (wr.bottom - wr.top) - ib;
-  BOOL btn_down = ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & 0x8000) != 0;
-  if (!btn_down) {
-    RemovePropW(h, L"PinShot.HitHeld");
-  } else if ((inside && !(ex & WS_EX_TRANSPARENT)) || GetCapture() == h) {
-    SetPropW(h, L"PinShot.HitHeld", (HANDLE)1);
-  }
-  BOOL keep_solid = inside || GetCapture() == h || (btn_down && GetPropW(h, L"PinShot.HitHeld") != NULL);
-  BOOL want_pass = !keep_solid;
-  if (!(ex & WS_EX_LAYERED)) {
-    SetPropW(h, L"PinShot.HitLayered", (HANDLE)1);
-    ex |= WS_EX_LAYERED;
-    SetWindowLongPtrW(h, GWL_EXSTYLE, want_pass ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT));
-    SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
-    SetWindowPos(h, NULL, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-    return;
-  }
-  BOOL is_pass = (ex & WS_EX_TRANSPARENT) != 0;
-  if (want_pass != is_pass) {
-    SetWindowLongPtrW(h, GWL_EXSTYLE, want_pass ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT));
-    SetWindowPos(h, NULL, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-  }
-}
-
+// The recording frame uses this inset to decide when to yield a drag to its controls.
 int ps_hwnd_hit_solid(HWND h, int sx, int sy) {
   if (!h || !IsWindow(h) || !IsWindowVisible(h)) return 0;
   if (GetPropW(h, L"PinShot.Closing")) return 0;
@@ -1970,10 +1929,6 @@ int ps_hwnd_hit_solid(HWND h, int sx, int sy) {
   return (sx >= wr.left + il && sy >= wr.top + it && sx < wr.right - ir && sy < wr.bottom - ib) ? 1 : 0;
 }
 
-void ps_hwnd_hit_sync(HWND h) {
-  ps_hit_inset_sync(h);
-}
-
 static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR wid) {
   (void)id;
   switch (msg) {
@@ -1982,10 +1937,6 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
       if (f && IsWindow(f) && (HWND)GetPropW(f, L"PinShot.FollowOf") == h) follow_place(f);
       break;
     }
-    case WM_MOUSEMOVE:
-    case WM_NCMOUSEMOVE:
-      if (GetPropW(h, L"PinShot.HitInset")) ps_hit_inset_sync(h);
-      break;
     case WM_QUERYENDSESSION:
       return TRUE;
     case WM_ENDSESSION:
@@ -2045,10 +1996,6 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
         sync_pin_timer(h);
         return 0;
       }
-      if (wp == 0x5054) {
-        ps_hit_inset_sync(h);
-        return 0;
-      }
       break;
     case WM_USER + 0x51: {
       if (ps_test_run()) {
@@ -2063,26 +2010,8 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
       }
       break;
     }
-    case WM_NCHITTEST: {
-      UINT_PTR packed = (UINT_PTR)GetPropW(h, L"PinShot.HitInset");
-      if (packed) {
-        int il = (int)(packed & 0xFFFF);
-        int it = (int)((packed >> 16) & 0xFFFF);
-        int ir = (int)((packed >> 32) & 0xFFFF);
-        int ib = (int)((packed >> 48) & 0xFFFF);
-        RECT wr;
-        GetWindowRect(h, &wr);
-        int px = (int)(short)LOWORD(lp) - wr.left;
-        int py = (int)(short)HIWORD(lp) - wr.top;
-        if (px < il || py < it || px >= (wr.right - wr.left) - ir || py >= (wr.bottom - wr.top) - ib) {
-          return HTTRANSPARENT;
-        }
-      }
-      break;
-    }
     case WM_NCDESTROY:
       KillTimer(h, 0x5053);
-      KillTimer(h, 0x5054);
       RemovePropW(h, L"PinShot.TrFrames");
       RemovePropW(h, L"PinShot.ActFrames");
       RemovePropW(h, L"PinShot.Closing");
@@ -2093,9 +2022,6 @@ static LRESULT CALLBACK own_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
       RemovePropW(h, L"PinShot.Own");
       RemovePropW(h, L"PinShot.Pin");
       RemovePropW(h, L"PinShot.HitInset");
-      RemovePropW(h, L"PinShot.HitHeld");
-      RemovePropW(h, L"PinShot.HitLayered");
-      RemovePropW(h, L"PinShot.Opacity");
       RemoveWindowSubclass(h, own_proc, 1);
       break;
   }
@@ -2113,7 +2039,6 @@ void ps_let_close(int32_t wid) {
   HWND h = own_window(wid);
   if (!h) return;
   SetPropW(h, L"PinShot.Closing", (HANDLE)1);
-  KillTimer(h, 0x5054);
   RemovePropW(h, L"PinShot.HitInset");
   LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
   if (ex & WS_EX_LAYERED) {
@@ -2128,9 +2053,7 @@ void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b) {
   HWND h = own_window(wid);
   if (!h) return;
   if (l <= 0 && t <= 0 && r <= 0 && b <= 0) {
-    KillTimer(h, 0x5054);
     RemovePropW(h, L"PinShot.HitInset");
-    ps_hit_inset_sync(h);
     return;
   }
   UINT_PTR packed = ((UINT_PTR)(l & 0xFFFF)) |
@@ -2138,8 +2061,6 @@ void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b) {
                     (((UINT_PTR)(r & 0xFFFF)) << 32) |
                     (((UINT_PTR)(b & 0xFFFF)) << 48);
   SetPropW(h, L"PinShot.HitInset", (HANDLE)packed);
-  ps_hit_inset_sync(h);
-  if (!ps_test_run()) SetTimer(h, 0x5054, 10, NULL);
 }
 
 extern void mb_app_window_keep_cloaked(int wid, int on);
@@ -2182,16 +2103,9 @@ int32_t ps_own(int32_t wid, int32_t topmost) {
   return 1;
 }
 
-// Window `wid` given DWM's shadow round it (a pin: it stands off what is under it). A popup has none of its own; DWM
-// draws one round a window whose frame it renders and that reaches into the client by a pixel.
-void ps_shadow(int32_t wid) {
+void ps_mark_pin(int32_t wid, int32_t pad) {
   HWND h = own_window(wid);
-  if (!h) return;
-  SetPropW(h, L"PinShot.Pin", (HANDLE)1);
-  enum DWMNCRENDERINGPOLICY p = DWMNCRP_ENABLED;
-  DwmSetWindowAttribute(h, DWMWA_NCRENDERING_POLICY, &p, sizeof p);
-  MARGINS m = {1, 1, 1, 1};
-  DwmExtendFrameIntoClientArea(h, &m);
+  if (h) SetPropW(h, L"PinShot.Pin", (HANDLE)(INT_PTR)pad);
 }
 
 void ps_toast_place(int32_t wid, int32_t w, int32_t h) {
@@ -2248,7 +2162,8 @@ void ps_place(int32_t wid, int32_t x, int32_t y, int32_t w, int32_t h, int32_t s
   if (show) test_cloak(hw, wid);
   UINT f = SWP_NOACTIVATE | (show ? SWP_SHOWWINDOW : SWP_NOZORDER);
   HWND after = show && (GetWindowLongPtrW(hw, GWL_EXSTYLE) & WS_EX_TOPMOST) ? HWND_TOPMOST : (show ? HWND_TOP : NULL);
-  SetWindowPos(hw, after, x, y, w, h, f);
+  int pad = pin_pad_px(hw);
+  SetWindowPos(hw, after, x - pad, y - pad, w + pad * 2, h + pad * 2, f);
   if (show && focus) {
     force_foreground(hw);
   }
@@ -2357,16 +2272,11 @@ void ps_opacity(int32_t wid, int32_t alpha) {
   if (!h) return;
   LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
   if (alpha >= 255) {
-    RemovePropW(h, L"PinShot.Opacity");
-    if (GetPropW(h, L"PinShot.HitInset") && !ps_test_run()) {
-      SetPropW(h, L"PinShot.HitLayered", (HANDLE)1);
-      SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
-    } else if (ex & WS_EX_LAYERED) {
+    if (ex & WS_EX_LAYERED) {
       SetWindowLongPtrW(h, GWL_EXSTYLE, ex & ~(LONG_PTR)WS_EX_LAYERED);
     }
     return;
   }
-  SetPropW(h, L"PinShot.Opacity", (HANDLE)1);
   if (!(ex & WS_EX_LAYERED)) SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED);
   SetLayeredWindowAttributes(h, 0, (BYTE)(alpha < 20 ? 20 : alpha), LWA_ALPHA);
 }
@@ -2419,7 +2329,7 @@ uint8_t *ps_window_label(int32_t x, int32_t y) {
 uint8_t *ps_window_rect(int32_t wid) {
   HWND h = own_window(wid);
   RECT r = {0};
-  if (!h || !GetWindowRect(h, &r)) return ps_buf_empty();
+  if (!h || !content_rect(h, &r)) return ps_buf_empty();
   char s[96];
   snprintf(s, sizeof s, "%ld,%ld,%ld,%ld,%u", r.left, r.top, r.right - r.left, r.bottom - r.top, GetDpiForWindow(h));
   return ps_text(s);

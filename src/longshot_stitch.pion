@@ -33,15 +33,15 @@ struct Stitch {
 
 fn Stitch::room(self : Stitch, first : Int, end : Int) -> Bool {
   first >= 0 && end <= row_limit * 2 && end - first <= row_limit &&
-  commit_rows(self.host, first, end) != 0
+  unsafe { commit_rows(self.host, first, end) } != 0
 }
 
 fn Stitch::output(self : Stitch, row : Int) -> Ptr {
-  ptr_offset(self.base, (self.first + row).to_int64() * self.stride)
+  unsafe { ptr_offset(self.base, (self.first + row).to_int64() * self.stride) }
 }
 
 fn Stitch::source(self : Stitch, row : Int) -> Ptr {
-  ptr_offset(self.now.pixels, row.to_int64() * self.stride)
+  unsafe { ptr_offset(self.now.pixels, row.to_int64() * self.stride) }
 }
 
 fn Stitch::append(self : Stitch, from : Int, to : Int) -> Unit {
@@ -53,7 +53,7 @@ fn Stitch::append(self : Stitch, from : Int, to : Int) -> Unit {
     self.full = true
     return
   }
-  let _ = copy_pixels(self.output(self.out_height), self.source(from), rows.to_int64() * self.stride)
+  let _ = unsafe { copy_pixels(self.output(self.out_height), self.source(from), rows.to_int64() * self.stride) }
   self.out_height = self.out_height + rows
 }
 
@@ -68,9 +68,9 @@ fn Stitch::prepend(self : Stitch, at : Int, from : Int, to : Int) -> Int {
   let old = self.output(0)
   self.first = self.first - rows
   if at > 0 {
-    let _ = move_pixels(self.output(0), old, at.to_int64() * self.stride)
+    let _ = unsafe { move_pixels(self.output(0), old, at.to_int64() * self.stride) }
   }
-  let _ = copy_pixels(self.output(at), self.source(to - rows), rows.to_int64() * self.stride)
+  let _ = unsafe { copy_pixels(self.output(at), self.source(to - rows), rows.to_int64() * self.stride) }
   self.out_height = self.out_height + rows
   rows
 }
@@ -79,11 +79,11 @@ fn Stitch::refresh_edge(self : Stitch, dst : Int, src : Int, band : Int, shift :
   let rows = ((band - shift) / 2).min(band / 5)
   if rows <= 0 { return }
   let back = if up { 0 } else { rows }
-  let _ = copy_pixels(self.output(dst - back), self.source(src - back), rows.to_int64() * self.stride)
+  let _ = unsafe { copy_pixels(self.output(dst - back), self.source(src - back), rows.to_int64() * self.stride) }
 }
 
 fn Stitch::note(self : Stitch, event : Int, a : Int, b : Int, c : Int, d : Int) -> Unit {
-  note_step(self.host, event, self.out_height, a, b, c, d)
+  unsafe { note_step(self.host, event, self.out_height, a, b, c, d) }
 }
 
 fn Stitch::match_frame(self : Stitch) -> (Int, Bool, Alignment) {
@@ -93,11 +93,11 @@ fn Stitch::match_frame(self : Stitch) -> (Int, Bool, Alignment) {
   let mut loose = false
   if alignment.distance == 0 && moving != 0 {
     if !self.now_profile_ok {
-      ps_profile_of(self.w, self.h, self.hw, self.now.pixels, self.now.profile)
+      unsafe { ps_profile_of(self.w, self.h, self.hw, self.now.pixels, self.now.profile) }
       self.now_profile_ok = true
     }
     if !self.ref_profile_ok {
-      ps_profile_of(self.w, self.h, self.hw, self.ref.pixels, self.ref.profile)
+      unsafe { ps_profile_of(self.w, self.h, self.hw, self.ref.pixels, self.ref.profile) }
       self.ref_profile_ok = true
     }
     let (loose_up, loose_alignment) = find_loose(self.ref, self.now, self.h)
@@ -132,10 +132,10 @@ fn Stitch::match_edges(self : Stitch, head : Int, foot : Int) -> Unit {
 
 fn Stitch::step(self : Stitch) -> (Int, Bool) {
   if self.full || (self.pictures > 0 &&
-    compare_pixels(self.now.pixels, self.ref.pixels, self.stride * self.h.to_int64()) == 0) {
+    unsafe { compare_pixels(self.now.pixels, self.ref.pixels, self.stride * self.h.to_int64()) } == 0) {
     return (0, false)
   }
-  ps_hash_rows(self.w, self.h, self.hw, self.strips, self.now.pixels, self.now.hashes, self.now.flat)
+  unsafe { ps_hash_rows(self.w, self.h, self.hw, self.strips, self.now.pixels, self.now.hashes, self.now.flat) }
   self.now_profile_ok = false
   if self.pictures == 0 {
     self.note(0, 0, 0, 0, 0)
@@ -220,28 +220,28 @@ extern "C" fn ps_stitch_step(
   let now = Frame::{ pixels: now_pixels, hashes: now_hashes, flat: now_flat, profile: now_profile }
   let stitch = Stitch::{
     host, base, w, h, hw, strips, stride: w.to_int64() * 4L, ref, now,
-    first: ptr_read_i32(state, 0L), out_height: ptr_read_i32(state, 4L),
-    head: ptr_read_i32(state, 8L), foot: ptr_read_i32(state, 12L),
-    grew_top: ptr_read_i32(state, 16L) != 0, position: ptr_read_i32(state, 20L),
-    pictures: ptr_read_i32(state, 24L), lost: ptr_read_i32(state, 28L) != 0,
-    full: ptr_read_i32(state, 32L) != 0, last_direction: ptr_read_i32(state, 36L),
-    pending_top: ptr_read_i32(state, 40L),
-    ref_profile_ok: ptr_read_i32(state, 44L) != 0, now_profile_ok: ptr_read_i32(state, 48L) != 0,
+    first: unsafe { ptr_read_i32(state, 0L) }, out_height: unsafe { ptr_read_i32(state, 4L) },
+    head: unsafe { ptr_read_i32(state, 8L) }, foot: unsafe { ptr_read_i32(state, 12L) },
+    grew_top: unsafe { ptr_read_i32(state, 16L) } != 0, position: unsafe { ptr_read_i32(state, 20L) },
+    pictures: unsafe { ptr_read_i32(state, 24L) }, lost: unsafe { ptr_read_i32(state, 28L) } != 0,
+    full: unsafe { ptr_read_i32(state, 32L) } != 0, last_direction: unsafe { ptr_read_i32(state, 36L) },
+    pending_top: unsafe { ptr_read_i32(state, 40L) },
+    ref_profile_ok: unsafe { ptr_read_i32(state, 44L) } != 0, now_profile_ok: unsafe { ptr_read_i32(state, 48L) } != 0,
   }
   let (changed, swap) = stitch.step()
-  ptr_write_i32(state, 0L, stitch.first)
-  ptr_write_i32(state, 4L, stitch.out_height)
-  ptr_write_i32(state, 8L, stitch.head)
-  ptr_write_i32(state, 12L, stitch.foot)
-  ptr_write_i32(state, 16L, if stitch.grew_top { 1 } else { 0 })
-  ptr_write_i32(state, 20L, stitch.position)
-  ptr_write_i32(state, 24L, stitch.pictures)
-  ptr_write_i32(state, 28L, if stitch.lost { 1 } else { 0 })
-  ptr_write_i32(state, 32L, if stitch.full { 1 } else { 0 })
-  ptr_write_i32(state, 36L, stitch.last_direction)
-  ptr_write_i32(state, 40L, stitch.pending_top)
-  ptr_write_i32(state, 44L, if stitch.ref_profile_ok { 1 } else { 0 })
-  ptr_write_i32(state, 48L, if stitch.now_profile_ok { 1 } else { 0 })
-  ptr_write_i32(state, 52L, if swap { 1 } else { 0 })
+  unsafe { ptr_write_i32(state, 0L, stitch.first) }
+  unsafe { ptr_write_i32(state, 4L, stitch.out_height) }
+  unsafe { ptr_write_i32(state, 8L, stitch.head) }
+  unsafe { ptr_write_i32(state, 12L, stitch.foot) }
+  unsafe { ptr_write_i32(state, 16L, if stitch.grew_top { 1 } else { 0 }) }
+  unsafe { ptr_write_i32(state, 20L, stitch.position) }
+  unsafe { ptr_write_i32(state, 24L, stitch.pictures) }
+  unsafe { ptr_write_i32(state, 28L, if stitch.lost { 1 } else { 0 }) }
+  unsafe { ptr_write_i32(state, 32L, if stitch.full { 1 } else { 0 }) }
+  unsafe { ptr_write_i32(state, 36L, stitch.last_direction) }
+  unsafe { ptr_write_i32(state, 40L, stitch.pending_top) }
+  unsafe { ptr_write_i32(state, 44L, if stitch.ref_profile_ok { 1 } else { 0 }) }
+  unsafe { ptr_write_i32(state, 48L, if stitch.now_profile_ok { 1 } else { 0 }) }
+  unsafe { ptr_write_i32(state, 52L, if swap { 1 } else { 0 }) }
   changed
 }

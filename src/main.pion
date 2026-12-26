@@ -13,12 +13,12 @@ pub fn main(world : World) -> Int {
   let args = ps_args().split("\n")
   if args.length() > 0 && args[0] == "--bench" {
     bench()
-    ps_quit()
+    unsafe { ps_quit() }
     return 0
   }
   if args.length() > 1 && args[0] == "--ocr" {
     println(ps_ocr_now(ps_read_file(args[1])))
-    ps_quit()
+    unsafe { ps_quit() }
     return 0
   }
   let again = if args.length() > 0 && args[0] == "--settings" {
@@ -30,13 +30,13 @@ pub fn main(world : World) -> Int {
   } else {
     0
   }
-  if ps_start(again) == 0 || again == 2 {
+  if (unsafe { ps_start(again) }) == 0 || again == 2 {
     return 0
   }
   load_settings()
   let updated = args.length() > 0 && args[0] == "--updated"
   let installed = args.length() > 0 && args[0] == "--installed"
-  log("started \{app_version}: icon \{if ps_tray_on() == 1 { "shown" } else { "not shown" }}")
+  log("started \{app_version}: icon \{if (unsafe { ps_tray_on() }) == 1 { "shown" } else { "not shown" }}")
   listen_platform("ps", told)
   ui::set_window_tree(fn(wid, what) {
     let build = if what == "settings" || what.starts_with("{\"role\":\"settings\"") {
@@ -162,7 +162,7 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
       if capturing.untracked() {
         capture_taken()
       } else {
-        ps_capture_release()
+        unsafe { ps_capture_release() }
       }
     "windows" =>
       if capturing.untracked() {
@@ -275,7 +275,7 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
     }
     "menu" =>
       match jstr(o, "item", "") {
-        "capture" => ps_capture_ask()
+        "capture" => unsafe { ps_capture_ask() }
         "capture-translate" => capture_to_translate()
         "capture-record" => capture_to_record()
         "pin-clip" => pin_clipboard()
@@ -287,7 +287,7 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
           open_settings(tab=tray_menu_tab("check-update"))
           check_update(true)
         }
-        "quit" => ps_quit()
+        "quit" => unsafe { ps_quit() }
         _ => ()
       }
     _ => ()
@@ -298,14 +298,14 @@ fn bench() -> Unit {
   let times : Array[Double] = []
   for _ in 0..<10 {
     let t0 = ps_now_ms()
-    let _ = ps_capture_now()
+    let _ = unsafe { ps_capture_now() }
     let b = ps_capture_take()
     times.push(ps_now_ms() - t0)
     println("bench: \{ps_capture_info()}")
     let _ = b
-    ps_capture_release()
+    unsafe { ps_capture_release() }
   }
-  let _ = ps_capture_now()
+  let _ = unsafe { ps_capture_now() }
   let t1 = ps_now_ms()
   let mut n = 0
   for _ in 0..<10 {
@@ -331,4 +331,4 @@ let app_theme : () -> ui::Theme = fn() { theme_kept }
 
 let theme_kept : ui::Theme = ui::Theme::{ ..ui::Theme::dark(), bg: 0x000000FFL, tabular: true }
 
-let app_version : String = "1.0.66"
+let app_version : String = "1.0.67"

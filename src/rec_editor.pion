@@ -1106,7 +1106,7 @@ fn rec_export_bar(ed : view::View, stage_w : () -> Double, idle_alpha : (view::V
       .on_press(fn() {
         pri_done.set(pri_done.untracked() + 1)
         match rec.phase.untracked() {
-          Exporting => ps_rec_export_cancel()
+          Exporting => unsafe { ps_rec_export_cancel() }
           Saved => rec_copy_current_file(close_after=true)
           _ => rec_run_export()
         }
@@ -1315,14 +1315,14 @@ fn rec_resize_handles(ed : view::View) -> Unit {
             vid_h.set(nh)
             signals::end_batch()
             rec_ui.placed_size = (win_w, win_h)
-            ps_place(rec_ui.wid, nx, ny, win_w, win_h, 1, 0)
-            ps_hit_inset(
+            unsafe { ps_place(rec_ui.wid, nx, ny, win_w, win_h, 1, 0) }
+            unsafe { ps_hit_inset(
               rec_ui.wid,
               (rec_pad_l * k).round().to_int(),
               (rec_pad_t * k).round().to_int(),
               (rec_pad_r * k).round().to_int(),
               (rec_pad_b * k).round().to_int(),
-            )
+            ) }
           }
           view::DragIs::Up | view::DragIs::Off => rsz_active.v = false
         }

@@ -1,0 +1,104 @@
+import "hostapi"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+let pin_pad : Double = 32.0
+
+fn open_floating_window(what : String) -> Int {
+  if !is_win() { return ui::window_open_here(what) }
+  ui::window_open_spec(ui::WindowSpec::new(what~, clear=true, borderless=true))
+}
+
+fn floating_hits(x : Double, y : Double, w : Double, h : Double, radius : Double) -> Array[(Double, Double, Double, Double)] {
+  let r = dmin(radius, dmin(w, h) / 2.0)
+  if r <= 0.0 { return [(x, y, w, h)] }
+  let hits : Array[(Double, Double, Double, Double)] = []
+  for i in 0..=6 {
+    let dy = r * i.to_double() / 6.0
+    let dx = r - (dy * (2.0 * r - dy)).sqrt()
+    if w > 2.0 * dx && h > 2.0 * dy {
+      hits.push((x + dx, y + dy, w - 2.0 * dx, h - 2.0 * dy))
+    }
+  }
+  hits
+}
+
+fn floating_shadow(v : view::View, blur : Double, dy : Double) -> Unit {
+  v.shadows(fn() {
+    [
+      paint::drop_shadow(color=0x00000052L, dy~, blur~),
+      paint::drop_shadow(color=0x00000030L, dy=1.0, blur=4.0),
+    ]
+  }).shadow_outside(true) |> ignore
+}
+
+fn pin_surface(canvas : view::View, wid : Int) -> view::View {
+  if !is_win() { return canvas }
+  canvas.pad(view::Live::Is(pin_pad)) |> ignore
+  canvas.box(fn(card) {
+    card.grow(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0))) |> ignore
+    floating_shadow(card, 16.0, 6.0)
+    card.on_layout(fn(x, y, w, h) {
+      ui::window_set_hit_rects(wid, [(x, y, w, h)])
+    }) |> ignore
+  })
+}
+
+// A window has one clipped material. A second detached card (the OCR
+// error) contributes its own hit regions but never fills the gap.
+fn floating_panel(
+  v : view::View,
+  radius : () -> Double,
+  ground~ : () -> Int64 = fn() { ps_panel_bg },
+  shadow~ : (Double, Double, Int64) = ps_panel_shadow,
+  interactive~ : Bool = true,
+  extra~ : () -> Array[(Double, Double, Double, Double)] = fn() { [] },
+) -> Unit {
+  if !is_win() {
+    v.ground(view::Live::By(ground)).shadow(view::Live::Is(shadow)) |> ignore
+    return
+  }
+  floating_shadow(v, shadow.0, shadow.1)
+  let wid = ui::current_window_id()
+  let applied = signals::ref_new(false)
+  let attempted = signals::ref_new(false)
+  let live = signals::signal(false)
+  let bounds = signals::signal((0.0, 0.0, 0.0, 0.0))
+  let sync = fn() {
+    if wid <= 0 || ui::current_window_id() != wid || hostapi::window_current() != wid { return }
+    let (x, y, w, h) = bounds.untracked()
+    if w <= 0.0 || h <= 0.0 { return }
+    let supported = hostapi::window_backdrop_supported()
+    if !supported { attempted.v = false }
+    if supported && !applied.v && !attempted.v {
+      attempted.v = true
+      applied.v = hostapi::set_window_backdrop_rect(x, y, w, h, signals::untracked(radius))
+    }
+    live.set(supported && applied.v)
+  }
+  let hook = ui::on_before_frame(sync)
+  v.owns(fn() { ui::remove_before_frame(hook) }) |> ignore
+  v.on_layout(fn(x, y, w, h) {
+    applied.v = false
+    attempted.v = false
+    bounds.set((x, y, w, h))
+    sync()
+  }) |> ignore
+  if !interactive {
+    hostapi::window_set_ignores_mouse(wid, true)
+  } else {
+    v.reacts(fn() { (bounds.get(), radius(), extra()) }, fn(state) {
+      let (x, y, w, h) = state.0
+      if w <= 0.0 || h <= 0.0 { return }
+      let hits = floating_hits(x, y, w, h, state.1)
+      for rect in state.2 { hits.push(rect) }
+      ui::window_set_hit_rects(wid, hits)
+    })
+  }
+  v.ground(view::Live::By(fn() {
+    let alpha = if live.get() && !ui::glass_solid() && !ui::more_contrast() { 0xCFL } else { 0xFFL }
+    (ground() & 0xFFFFFF00L) | alpha
+  })) |> ignore
+}

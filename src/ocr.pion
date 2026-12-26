@@ -1,3 +1,4 @@
+import "invar_icons"
 import "desktop_tokens"
 import "desktop_ui"
 import "hostapi"
@@ -864,13 +865,13 @@ fn ocr_bar_sync(p : Pin, what : String, w : Double) -> Unit {
     if p.bar_wid.v > 0 {
       let wid = p.bar_wid.v
       p.bar_wid.v = 0
-      ps_follow(wid, 0, 0, 0, 0)
+      unsafe { ps_follow(wid, 0, 0, 0, 0) }
       close_window(wid)
     }
     return
   }
   if p.bar_wid.v == 0 {
-    ps_next_win_clear()
+    unsafe { ps_next_win_clear() }
     let wid = ui::window_open_spec(ui::WindowSpec::new(
       what="bar:" + what,
       clear=true,
@@ -881,11 +882,11 @@ fn ocr_bar_sync(p : Pin, what : String, w : Double) -> Unit {
       return
     }
     p.bar_wid.v = wid
-    let _ = ps_own(wid, 2)
+    let _ = unsafe { ps_own(wid, 2) }
   }
   let why = signals::untracked(fn() { ocr_bar_error(p) })
   let full = if why == "" { w } else { dmax(w, ocr_err_w) }
-  ps_follow(p.bar_wid.v, p.wid.v, full.ceil().to_int(), (ocr_bar_height + ocr_err_height(why, full)).ceil().to_int(), ocr_bar_pad.to_int())
+  unsafe { ps_follow(p.bar_wid.v, p.wid.v, full.ceil().to_int(), (ocr_bar_height + ocr_err_height(why, full)).ceil().to_int(), ocr_bar_pad.to_int()) }
 }
 
 fn ocr_bar_window(what : String) -> (view::View) -> Unit {
@@ -911,17 +912,22 @@ fn ocr_floating_bar(root : view::View, p : Pin, pad~ : Double = 6.0) -> Unit {
     .padding(view::Live::Is((pad, pad, pad, pad)))
     .gap(view::Live::Is(6.0))
     .laid_nowhere(view::Live::By(fn() { !p.ocr_on.get() }))
-    ocr_error_box(o, p, fn() { dmax(ocr_bar_width(p), ocr_err_w) }, fn() { open_settings(tab=3) })
+    let error_rect = signals::signal((0.0, 0.0, 0.0, 0.0))
+    ocr_error_box(o, p, fn() { dmax(ocr_bar_width(p), ocr_err_w) }, fn() { open_settings(tab=3) },
+      placed=fn(x, y, w, h) { error_rect.set((x, y, w, h)) })
     let _ = o.box(fn(bar) {
+      floating_panel(bar, fn() { 11.0 }, extra=fn() {
+        if ocr_bar_error(p) == "" { return [] }
+        let (x, y, w, h) = error_rect.get()
+        floating_hits(x, y, w, h, ps_panel_r)
+      })
       let _ = bar
       .row(view::Live::Is(true))
       .height(view::Live::Is(Some(ocr_bar_height)))
       .padding(view::Live::Is((4.0, 0.0, 4.0, 0.0)))
       .gap(view::Live::Is(4.0))
       .radius(view::Live::Is(11.0))
-      .ground(view::Live::Is(ps_panel_bg))
       .edge(view::Live::Is((1.0, ps_panel_edge)))
-      .shadow(view::Live::Is(ps_panel_shadow))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .presses(view::Live::Is(true))
       .cursor(view::Live::Is(Some(view::Cursor::Arrow)))
@@ -1073,8 +1079,11 @@ fn ocr_floating_bar(root : view::View, p : Pin, pad~ : Double = 6.0) -> Unit {
   let _ = tips.mount(root)
 }
 
-fn ocr_error_box(parent : view::View, p : Pin, wide : () -> Double, to_settings : () -> Unit) -> Unit {
+fn ocr_error_box(parent : view::View, p : Pin, wide : () -> Double, to_settings : () -> Unit,
+  placed? : (Double, Double, Double, Double) -> Unit,
+) -> Unit {
   let _ = parent.box(fn(eb) {
+    if placed is Some(report) { eb.on_layout(report) |> ignore }
     let _ = eb
     .width(view::Live::By(fn() { Some(wide()) }))
     .padding(view::Live::Is((14.0, 11.0, 12.0, 11.0)))
@@ -1082,7 +1091,7 @@ fn ocr_error_box(parent : view::View, p : Pin, wide : () -> Double, to_settings 
     .radius(view::Live::Is(ps_panel_r))
     .ground(view::Live::Is(ps_panel_bg))
     .edge(view::Live::Is((1.0, ps_panel_edge)))
-    .shadow(view::Live::Is(ps_panel_shadow))
+    .shadow(view::Live::Is(ps_panel_shadow)).shadow_outside(is_win())
     .presses(view::Live::Is(true))
     .cursor(view::Live::Is(Some(view::Cursor::Arrow)))
     .laid_nowhere(view::Live::By(fn() { ocr_bar_error(p) == "" }))
@@ -1351,7 +1360,7 @@ fn tr_button(row : view::View, p : Pin, h : Double, tips : kit::TipLayer, captur
         if busy {
           let _ = desktop_ui::AnimatedGlyph(
             g,
-            name="progress-ring",
+            name=invar_icons::progress_ring(),
             size=16.0,
             active=working,
             ink_by=fn() { set_ink },

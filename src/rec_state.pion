@@ -290,7 +290,7 @@ fn rec_trim_request_frame(ms : Int, force~ : Bool = false) -> Unit {
   let req = rec.trim_frame_req
   rec.trim_frame_in_flight = true
   rec.trim_frame_want = -1
-  ps_rec_frame(req, ms, pw, ph)
+  unsafe { ps_rec_frame(req, ms, pw, ph) }
 }
 
 fn rec_trim_set_playing(on : Bool) -> Unit {
@@ -599,7 +599,7 @@ fn rec_start_now() -> Unit {
   if rec_ui.closing_overlay {
     rec_ui.closing_overlay = false
     close_capture()
-    ps_capture_open(1)
+    unsafe { ps_capture_open(1) }
   }
   if rec_ui.morph_in.untracked() {
     rec_ui.morph_in.set(false)
@@ -616,8 +616,8 @@ fn rec_start_now() -> Unit {
   rec.phase.set(RecPhase::Recording)
   signals::end_batch()
   rec_size_sync()
-  ps_rec_input_show(if rec.input.untracked() { 1 } else { 0 })
-  if ps_rec_start(fps, cur, aud) == 0 {
+  unsafe { ps_rec_input_show(if rec.input.untracked() { 1 } else { 0 }) }
+  if (unsafe { ps_rec_start(fps, cur, aud) }) == 0 {
     rec_fail_capture(tr("启动录屏失败"))
     log("rec: failed to start")
     return
@@ -637,10 +637,10 @@ fn rec_toggle_pause() -> Unit {
   let ph = rec.phase.untracked()
   if ph == RecPhase::Recording {
     rec.phase.set(RecPhase::Paused)
-    ps_rec_pause(1)
+    unsafe { ps_rec_pause(1) }
   } else if ph == RecPhase::Paused {
     rec.phase.set(RecPhase::Recording)
-    ps_rec_pause(0)
+    unsafe { ps_rec_pause(0) }
   }
 }
 
@@ -651,7 +651,7 @@ fn rec_finish_capture() -> Unit {
     return
   }
   rec.phase.set(RecPhase::Finishing)
-  ps_rec_stop(0)
+  unsafe { ps_rec_stop(0) }
 }
 
 fn rec_export_dest() -> String {
@@ -825,7 +825,7 @@ fn rec_cancel() -> Unit {
   let ph = rec.phase.untracked()
   if ph == RecPhase::Exporting {
     rec_disarm_discard()
-    ps_rec_export_cancel()
+    unsafe { ps_rec_export_cancel() }
     return
   }
   if ph == RecPhase::Finishing {
@@ -840,7 +840,7 @@ fn rec_cancel() -> Unit {
   rec_disarm_discard()
   if ph == RecPhase::Recording || ph == RecPhase::Paused {
     rec.phase.set(RecPhase::Finishing)
-    ps_rec_stop(1)
+    unsafe { ps_rec_stop(1) }
   } else {
     rec_close()
   }
@@ -852,8 +852,8 @@ fn rec_close() -> Unit {
   }
   rec_fps_close_window()
   rec_size_close_window()
-  ps_rec_end()
-  ps_capture_open(0)
+  unsafe { ps_rec_end() }
+  unsafe { ps_capture_open(0) }
   let wid = rec_ui.wid
   rec_ui.wid = 0
   close_window(wid)
@@ -867,8 +867,8 @@ fn rec_gone() -> Unit {
   rec_size_close_window()
   if rec_ui.wid != 0 {
     rec_ui.wid = 0
-    ps_rec_end()
-    ps_capture_open(0)
+    unsafe { ps_rec_end() }
+    unsafe { ps_capture_open(0) }
   }
   (rec_ui.shrink_cancel)()
   rec_ui.shrink_cancel = fn() {}
@@ -944,7 +944,7 @@ fn rec_told(
       rec_close()
     }
     "recorded" => {
-      ps_capture_open(0)
+      unsafe { ps_capture_open(0) }
       rec_load_preview()
       (rec_ui.shrink_cancel)()
       rec_ui.shrink_cancel = fn() {}
@@ -959,14 +959,14 @@ fn rec_told(
       let ny = rec_clamp_y(wk.y + (wk.h - win_h) / 2, win_h)
       rec_ui.placed_size = (win_w, win_h)
       let do_focus = ui::env("PINSHOT_TEST_CLOAKED") == ""
-      ps_place(rec_ui.wid, nx, ny, win_w, win_h, 1, if do_focus { 1 } else { 0 })
-      ps_hit_inset(
+      unsafe { ps_place(rec_ui.wid, nx, ny, win_w, win_h, 1, if do_focus { 1 } else { 0 }) }
+      unsafe { ps_hit_inset(
         rec_ui.wid,
         (rec_pad_l * k).round().to_int(),
         (rec_pad_t * k).round().to_int(),
         (rec_pad_r * k).round().to_int(),
         (rec_pad_b * k).round().to_int(),
-      )
+      ) }
       signals::start_batch()
       timeline.ms.set(ms)
       rec.master_bytes.set(bytes)
@@ -986,13 +986,13 @@ fn rec_told(
         let count = 10
         let tw = clampi(((stage_w - 60.0) / count.to_double() * k).round().to_int(), 32, 128)
         let th = clampi((34.0 * k).round().to_int(), 32, 96)
-        ps_rec_strip(rec.trim_strip_gen, count, tw, th)
+        unsafe { ps_rec_strip(rec.trim_strip_gen, count, tw, th) }
         if !has_stream {
           rec_trim_request_frame(0, force=true)
         }
       }
       rec_schedule_fit(true)
-      rec_av1_told(ps_rec_has_av1())
+      rec_av1_told(unsafe { ps_rec_has_av1() })
       log("rec: master ready \{codec} audio=\{audio} \{frames}f \{ms}ms \{bytes}B")
     }
     "export-cancelled" => {
@@ -1048,8 +1048,8 @@ fn rec_told(
       log("rec: export-error \{err}")
     }
     "error" => {
-      ps_rec_stop(1)
-      ps_capture_open(0)
+      unsafe { ps_rec_stop(1) }
+      unsafe { ps_capture_open(0) }
       let msg = if err != "" { tr(err) } else { tr("录屏失败") }
       if !rec.phase.untracked().has_master() {
         rec_fail_capture(msg)
