@@ -60,7 +60,7 @@ phrase. The Microsoft Store handles updates. This build has no self-updater.
 
 **Keywords:** screenshot, screen capture, snipping, pin, annotate, screen recording, OCR, scrolling screenshot
 
-**What's new in this version:** Removed the brief "Reading…" label when switching from capture to OCR mode and kept the Translate button in place (softly dimmed while reading and clickable right away) so the capture toolbar no longer flashes or jumps in width.
+**What's new in this version:** Unified the regular capture frame to crisp white so it no longer jumps between blue and white on selection, and gave OCR text extraction (mint-teal) and translation (violet) distinct frame, highlight, loading-wave, and pinned-window border colors.
 
 ## 中文商店介绍
 
@@ -89,4 +89,4 @@ Enter 复制、Ctrl+S 保存、Ctrl+T 贴图——贴图会一直浮在其他窗
 
 **关键词：** 截图、截屏、贴图、标注、长截图、录屏、文字识别
 
-**新版本说明：** 从截图切换到取字状态时不再闪现「识别中…」提示，翻译按钮直接占位（识别期间轻度置灰且可直接点击排队翻译），避免工具栏闪烁和二次宽度跳动。
+**新版本说明：** 普通截图框体统一为纯白，不再在悬停与定框间蓝白跳色；为取字（青绿）和翻译（紫罗兰）区分框体、划词高亮、翻译扫描波浪与贴图边框颜色，一眼辨识当前模式。
