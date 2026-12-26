@@ -1038,17 +1038,21 @@ fn pin_window(wid : Int, what : String) -> (view::View) -> Unit {
         if f <= 0.0 {
           0L
         } else {
-          0x2F9BFF00L | (f * 70.0).round().to_int64()
+          (pin_border_color(pin_frame_tone(p)) & 0xFFFFFF00L) | (f * 70.0).round().to_int64()
         }
       }))
       .edge(view::Live::By(fn() {
+        let tone = pin_frame_tone(p)
+        let color = pin_border_color(tone)
         let f = pin_flash(e, p)
         if f > 0.001 {
-          (3.0 + 7.0 * f, accent)
+          (3.0 + 7.0 * f, color)
         } else if p.active.get() {
-          (3.0, accent)
+          (3.0, color)
         } else if root.pointed() {
-          (2.0, accent)
+          (2.0, color)
+        } else if tone != FrameTone::Normal {
+          (2.0, (color & 0xFFFFFF00L) | 0xCCL)
         } else {
           (1.0, 0x8C919966L)
         }

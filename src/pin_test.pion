@@ -135,3 +135,51 @@ test "pin: bmp_rgba refuses a BMP whose header points outside it or whose size o
     None => assert_true(false)
   }
 }
+
+test "pin: border follows normal, OCR and translate tones" {
+  let what = "pin:tone-test"
+  let wid = 987321
+  let p = new_pin(tiny_png(), 200, 120)
+  pins[what] = p
+  let t = ui::Tester::tree(pin_window(wid, what), w=200.0, h=120.0)
+  t.motion_unjudged(true)
+  let edge_of = fn() -> (Double, Int64) {
+    t.frame()
+    for b in t.boxes_held() {
+      if b.border_w > 0.0 && b.w == 200.0 && b.h == 120.0 {
+        return (b.border_w, b.border_c)
+      }
+    }
+    (0.0, 0L)
+  }
+  assert_eq(edge_of(), (1.0, 0x8C919966L))
+  p.active.set(true)
+  assert_eq(edge_of(), (3.0, accent))
+
+  p.active.set(false)
+  p.ocr_on.set(true)
+  assert_eq(edge_of(), (2.0, (ps_ocr & 0xFFFFFF00L) | 0xCCL))
+  p.active.set(true)
+  assert_eq(edge_of(), (3.0, ps_ocr))
+
+  p.active.set(false)
+  p.tr_wanted.set(true)
+  assert_eq(edge_of(), (2.0, (ps_translate & 0xFFFFFF00L) | 0xCCL))
+  p.tr_wanted.set(false)
+  p.tr.set(TrReady(TrShown::{ key: "tr:pin-tone", pic: tiny_png(), words: [], full: "ok" }))
+  p.tr_on.set(true)
+  p.active.set(true)
+  assert_eq(edge_of(), (3.0, ps_translate))
+
+  p.tr_on.set(false)
+  assert_eq(edge_of(), (3.0, ps_ocr))
+
+  p.ocr_on.set(false)
+  p.active.set(false)
+  assert_eq(edge_of(), (1.0, 0x8C919966L))
+
+  t.dispose()
+  pins.remove(what)
+  pin_roots.remove(wid)
+  ui::forget_image(p.key_first)
+}

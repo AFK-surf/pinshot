@@ -717,6 +717,7 @@ fn ocr_overlay_picture(p : Pin, pointed : Bool) -> Option[pixels::Vector] {
     }
     None => None
   }
+  let hl_rgb = (if pin_translating(p) { ps_translate } else { ps_ocr }) & 0xFFFFFF00L
   if hover >= 0 && hover < words.length() {
     let in_sel = match sel_bounds {
       Some((lo, hi)) => hover >= lo && hover <= hi
@@ -726,7 +727,7 @@ fn ocr_overlay_picture(p : Pin, pointed : Bool) -> Option[pixels::Vector] {
       let (l0, l1) = ocr_line_range(words, hover)
       let lp = ocr_span_path(words, l0, l1, vw, vh, 0.10, 0.08, 0.22)
       if lp != "" {
-        layers.push(fill_layer(lp, 0x2F9BFF18L))
+        layers.push(fill_layer(lp, hl_rgb | 0x1CL))
       }
       let hw = words[hover]
       let wp = if hw.angle.abs() <= 0.25 {
@@ -740,7 +741,7 @@ fn ocr_overlay_picture(p : Pin, pointed : Bool) -> Option[pixels::Vector] {
         rotated_rect_path((hw.x + hw.w * 0.5) * vw, (hw.y + hw.h * 0.5) * vh, hw.w * vw + 3.0, hw.h * vh + 2.0, hw.angle)
       }
       if wp != "" {
-        layers.push(fill_layer(wp, 0x2F9BFF2EL))
+        layers.push(fill_layer(wp, hl_rgb | 0x33L))
       }
     }
   }
@@ -758,7 +759,7 @@ fn ocr_overlay_picture(p : Pin, pointed : Bool) -> Option[pixels::Vector] {
       }
       let d = sb.to_string()
       if d != "" {
-        layers.push(fill_layer(d, 0x2F9BFF5EL))
+        layers.push(fill_layer(d, hl_rgb | 0x58L))
       }
     }
     None => ()
@@ -1190,10 +1191,11 @@ fn tr_wave_picture(p : Pin) -> Option[pixels::Vector] {
     tr_wave_lines.v = (p.key_first, vw, vh, made)
     made
   }
+  let wave_rgb = ps_translate & 0xFFFFFF00L
   let layers : Array[pixels::VectorPath] = []
   for l in lines {
     let a = (0.08 + 0.30 * tr_wave(t, l.0, n)) * 255.0
-    layers.push(fill_layer(l.1, 0x2F9BFF00L | a.round().to_int64()))
+    layers.push(fill_layer(l.1, wave_rgb | a.round().to_int64()))
   }
   if layers.length() == 0 { None } else { Some({ w: vw, h: vh, layers }) }
 }

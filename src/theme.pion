@@ -29,6 +29,11 @@ let ps_badge_shadow : (Double, Double, Int64) = (10.0, 3.0, 0x00000060L)
 
 let ps_focus : Int64 = 0x2F9BFFFFL
 let ps_highlight : Int64 = 0x8EC2FFFFL
+let ps_ocr : Int64 = 0x2DD4BFFFL
+let ps_ocr_grip : Int64 = 0x8FF3E7FFL
+let ps_translate : Int64 = 0xA78BFAFFL
+let ps_translate_grip : Int64 = 0xD2C2FFFFL
+let ps_translate_icon : Int64 = 0xB9A0FFFFL
 let ps_success : Int64 = 0x4CC38AFFL
 let ps_success_fill : Int64 = 0x1D8F52FFL
 let ps_warning : Int64 = 0xF5A524FFL
