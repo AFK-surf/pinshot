@@ -7,18 +7,18 @@ extern "C" fn ps_hash_rows(
     let left = strip * content_width / strips
     let right = ((strip + 1) * content_width / strips).max(left + 1)
     for y in 0..<height {
-      let row = ptr_offset(pixels, y.to_int64() * stride)
-      let first = ptr_read_i32(row, left.to_int64() * 4L) & 0xffffff
+      let row = unsafe { ptr_offset(pixels, y.to_int64() * stride) }
+      let first = unsafe { ptr_read_i32(row, left.to_int64() * 4L) } & 0xffffff
       let mut fingerprint = 1469598103934665603L
       let mut flat = 1
       for x in left..<right {
-        let rgb = ptr_read_i32(row, x.to_int64() * 4L) & 0xffffff
+        let rgb = unsafe { ptr_read_i32(row, x.to_int64() * 4L) } & 0xffffff
         if rgb != first { flat = 0 }
         fingerprint = (fingerprint ^ rgb.to_int64()) * 1099511628211L
       }
       let index = (strip * height + y).to_int64()
-      ptr_write_i64(hashes, index * 8L, fingerprint)
-      ptr_write_u8(flat_rows, index, flat)
+      unsafe { ptr_write_i64(hashes, index * 8L, fingerprint) }
+      unsafe { ptr_write_u8(flat_rows, index, flat) }
     }
   }
 }
@@ -28,7 +28,7 @@ extern "C" fn ps_profile_of(
 ) -> Unit {
   let stride = width.to_int64() * 4L
   for y in 0..<height {
-    let row = ptr_offset(pixels, y.to_int64() * stride)
+    let row = unsafe { ptr_offset(pixels, y.to_int64() * stride) }
     for col in 0..<64 {
       let left = col * content_width / 64
       let right = ((col + 1) * content_width / 64).max(left + 1).min(content_width)
@@ -37,14 +37,14 @@ extern "C" fn ps_profile_of(
       let mut x = left
       while x < right {
         let pos = x.to_int64() * 4L
-        let b = ptr_read_u8(row, pos)
-        let g = ptr_read_u8(row, pos + 1L)
-        let r = ptr_read_u8(row, pos + 2L)
+        let b = unsafe { ptr_read_u8(row, pos) }
+        let g = unsafe { ptr_read_u8(row, pos + 1L) }
+        let r = unsafe { ptr_read_u8(row, pos + 2L) }
         sum = sum + ((b + g * 5 + r * 2) >> 3)
         count = count + 1
         x = x + 2
       }
-      ptr_write_u8(profile, (y * 64 + col).to_int64(), if count == 0 { 0 } else { sum / count })
+      unsafe { ptr_write_u8(profile, (y * 64 + col).to_int64(), if count == 0 { 0 } else { sum / count }) }
     }
   }
 }
@@ -71,8 +71,8 @@ extern "C" fn ps_preview_render(
       let target = y.to_int64() * stride
       for x in 0..<width {
         let offset = x.to_int64() * 4L
-        let rgb = ptr_read_i32(pixels, start + offset)
-        ptr_write_i32(preview, target + offset, rgb | 0xff000000)
+        let rgb = unsafe { ptr_read_i32(pixels, start + offset) }
+        unsafe { ptr_write_i32(preview, target + offset, rgb | 0xff000000) }
       }
     }
     return
@@ -95,11 +95,11 @@ extern "C" fn ps_preview_render(
       let xb = right[x]
       for channel in 0..<3 {
         let c = channel.to_int64()
-        let sum = ptr_read_u8(pixels, r0 + xa + c) + ptr_read_u8(pixels, r0 + xb + c) +
-        ptr_read_u8(pixels, r1 + xa + c) + ptr_read_u8(pixels, r1 + xb + c)
-        ptr_write_u8(preview, target + c, (sum + 2) >> 2)
+        let sum = unsafe { ptr_read_u8(pixels, r0 + xa + c) } + unsafe { ptr_read_u8(pixels, r0 + xb + c) } +
+        unsafe { ptr_read_u8(pixels, r1 + xa + c) } + unsafe { ptr_read_u8(pixels, r1 + xb + c) }
+        unsafe { ptr_write_u8(preview, target + c, (sum + 2) >> 2) }
       }
-      ptr_write_u8(preview, target + 3L, 255)
+      unsafe { ptr_write_u8(preview, target + 3L, 255) }
     }
   }
 }
@@ -123,9 +123,9 @@ extern "C" fn ps_longshot_preview_dims(
   let source_height = (height - from).min(visible)
   let preview_width = (width.to_double() * scale + 0.5).to_int().max(1)
   let preview_height = (source_height.to_double() * scale + 0.5).to_int().clamp(1, box_height)
-  ptr_write_i32(first_out, 0L, from)
-  ptr_write_i32(source_height_out, 0L, source_height)
-  ptr_write_i32(width_out, 0L, preview_width)
-  ptr_write_i32(height_out, 0L, preview_height)
+  unsafe { ptr_write_i32(first_out, 0L, from) }
+  unsafe { ptr_write_i32(source_height_out, 0L, source_height) }
+  unsafe { ptr_write_i32(width_out, 0L, preview_width) }
+  unsafe { ptr_write_i32(height_out, 0L, preview_height) }
   1
 }

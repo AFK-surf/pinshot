@@ -1,0 +1,42 @@
+import "ui"
+
+test "clear windows keep the image pixel-aligned and the material inside the panel" {
+  let t = ui::Tester::tree(fn(_) { () }, windows_beside=true, platform=3)
+  ui::set_window_tree(fn(wid, what) {
+    fn(root) {
+      if what == "pin" {
+        pin_surface(root, wid) |> ignore
+      } else {
+        rec_fps_window(root)
+      }
+    }
+  })
+  t.set_window_backdrop_supported(true)
+  let pin = ui::window_open_spec(ui::WindowSpec::new(what="pin", clear=true, borderless=true))
+  let fps = ui::window_open_spec(ui::WindowSpec::new(what="fps", clear=true, borderless=true))
+  t.set_window_beside_size(fps, rec_fps_card_w + 2.0 * rec_fps_pad_x, rec_fps_card_h + rec_fps_pad_t + rec_fps_pad_b)
+  for w in [230.0, 405.0] {
+    t.set_window_beside_size(pin, w + 2.0 * pin_pad, 120.0 + 2.0 * pin_pad)
+    t.frame(ms=16.0)
+    debug_assert(t.window_hit_rects(pin) == [(pin_pad, pin_pad, w, 120.0)], "image bounds")
+    debug_assert(t.window_backdrop_rect(wid=pin).is_none() && t.window_backdrop_rect().is_none(), "no image or overlay blur")
+    let rect = (rec_fps_pad_x, rec_fps_pad_t, rec_fps_card_w, rec_fps_card_h, ps_panel_r)
+    debug_assert(t.window_backdrop_rect(wid=fps) == Some(rect), "FPS material")
+    let hits = t.window_hit_rects(fps)
+    debug_assert(hits == floating_hits(rect.0, rect.1, rect.2, rect.3, rect.4), "rounded hits")
+    for hit in hits {
+      debug_assert(hit.0 >= rect.0 && hit.1 >= rect.1 && (hit.0 > rect.0 + 0.5 || hit.1 > rect.1 + 0.5), "corner excluded")
+    }
+    for wid in [pin, fps] {
+      t.in_window(wid, fn() {
+        let mut layers = 0
+        for inst in t.drawn_instances() {
+          if inst[5] == 2.0 && inst[12] == 1.0 { layers += 1 }
+        }
+        debug_assert(layers == 2, "outside layers: \{layers}")
+        t.assert_shadow_clip(sigma=3.0, include_viewport=true, label="floating surface")
+      })
+    }
+  }
+  t.dispose()
+}

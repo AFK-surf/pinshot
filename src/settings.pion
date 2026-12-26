@@ -381,9 +381,9 @@ fn load_settings() -> Unit {
     save_settings()
   }
   apply_language(s.language)
-  ps_set_capture_keep(if s.capture_keep { 1 } else { 0 })
-  ps_set_tray(if s.show_tray { 1 } else { 0 })
-  autostart.set(ps_autostart() == 1)
+  unsafe { ps_set_capture_keep(if s.capture_keep { 1 } else { 0 }) }
+  unsafe { ps_set_tray(if s.show_tray { 1 } else { 0 }) }
+  autostart.set(unsafe { ps_autostart() } == 1)
 }
 
 fn settings_text(s : Settings) -> String {
@@ -449,10 +449,10 @@ fn change_settings(f : (Settings) -> Settings) -> Unit {
   settings.set(s)
   save_settings()
   if s.capture_keep != was.capture_keep {
-    ps_set_capture_keep(if s.capture_keep { 1 } else { 0 })
+    unsafe { ps_set_capture_keep(if s.capture_keep { 1 } else { 0 }) }
   }
   if s.show_tray != was.show_tray {
-    ps_set_tray(if s.show_tray { 1 } else { 0 })
+    unsafe { ps_set_tray(if s.show_tray { 1 } else { 0 }) }
   }
   if s.language != was.language {
     apply_language(s.language)
@@ -467,13 +467,13 @@ fn apply_keys() -> Unit {
   let cw = key_words(s.capture_key, key_choices)
   let pw = key_words(s.pin_key, pin_choices)
   let pv = s.pin_key.vk
-  capture_key_ok.set(ps_hotkey(1, s.capture_key.mods, s.capture_key.vk) == 1)
-  pin_key_ok.set(ps_hotkey(2, s.pin_key.mods, pv) == 1)
-  restore_key_ok.set(ps_hotkey(4, s.restore_key.mods, s.restore_key.vk) == 1)
-  translate_key_ok.set(ps_hotkey(5, s.translate_key.mods, s.translate_key.vk) == 1)
+  capture_key_ok.set(unsafe { ps_hotkey(1, s.capture_key.mods, s.capture_key.vk) } == 1)
+  pin_key_ok.set(unsafe { ps_hotkey(2, s.pin_key.mods, pv) } == 1)
+  restore_key_ok.set(unsafe { ps_hotkey(4, s.restore_key.mods, s.restore_key.vk) } == 1)
+  translate_key_ok.set(unsafe { ps_hotkey(5, s.translate_key.mods, s.translate_key.vk) } == 1)
   let rmods = if rec_here() { s.record_key.mods } else { 0 }
   let rvk = if rec_here() { s.record_key.vk } else { 0 }
-  record_key_ok.set(ps_hotkey(6, rmods, rvk) == 1)
+  record_key_ok.set(unsafe { ps_hotkey(6, rmods, rvk) } == 1)
   log("keys: capture \{cw} \{if capture_key_ok.untracked() { "ok" } else { "taken by another program" }}, pin \{pw} \{if pin_key_ok.untracked() { "ok" } else { "taken by another program" }}, reopen \{key_words(s.restore_key, restore_choices)} \{if restore_key_ok.untracked() { "ok" } else { "taken by another program" }}, translate \{key_words(s.translate_key, translate_choices)} \{if translate_key_ok.untracked() { "ok" } else { "taken by another program" }}, record \{key_words(s.record_key, record_choices)} \{if record_key_ok.untracked() { "ok" } else { "taken by another program" }}")
   if !capture_key_ok.untracked() {
     ps_tray_note(
@@ -528,7 +528,7 @@ fn open_settings(tab~ : Int = -1) -> Unit {
     settings_tab.set(tab)
   }
   if settings_wid.v > 0 && ui::window_front_here(settings_wid.v) {
-    ps_front(settings_wid.v)
+    unsafe { ps_front(settings_wid.v) }
     return
   }
   if ui::env("PINSHOT_TEST") != "" {
@@ -546,7 +546,7 @@ fn open_settings(tab~ : Int = -1) -> Unit {
     return
   }
   settings_wid.v = wid
-  ps_center(wid, 680, 472)
+  unsafe { ps_center(wid, 680, 472) }
   let _ = ui::window_front_here(wid)
 }
 
@@ -562,12 +562,12 @@ fn record_key(which : Int) -> Unit {
     apply_keys()
     return
   }
-  let _ = ps_hotkey(1, 0, 0)
-  let _ = ps_hotkey(2, 0, 0)
-  let _ = ps_hotkey(4, 0, 0)
-  let _ = ps_hotkey(5, 0, 0)
-  let _ = ps_hotkey(6, 0, 0)
-  if ps_key_record(1) == 1 {
+  let _ = unsafe { ps_hotkey(1, 0, 0) }
+  let _ = unsafe { ps_hotkey(2, 0, 0) }
+  let _ = unsafe { ps_hotkey(4, 0, 0) }
+  let _ = unsafe { ps_hotkey(5, 0, 0) }
+  let _ = unsafe { ps_hotkey(6, 0, 0) }
+  if (unsafe { ps_key_record(1) }) == 1 {
     capturing_hotkey.set(which)
   } else {
     apply_keys()
@@ -603,7 +603,7 @@ fn keys_set_again(before : Settings) -> Unit {
 
 fn stop_recording() -> Unit {
   if capturing_hotkey.untracked() != 0 {
-    let _ = ps_key_record(0)
+    let _ = unsafe { ps_key_record(0) }
     capturing_hotkey.set(0)
   }
 }
@@ -672,7 +672,7 @@ fn key_pressed(how : String, mods : Int, vk : Int) -> Unit {
     trouble(tr("和「录屏」的快捷键相同"))
     return
   }
-  if ps_hotkey(which, mods, vk) != 1 {
+  if (unsafe { ps_hotkey(which, mods, vk) }) != 1 {
     trouble(key_words(h, []) + tr(" 已被其他程序占用，换一个"))
     return
   }
@@ -723,7 +723,7 @@ fn settings_window(root : view::View) -> Unit {
       return false
     }
     tr_settings_flush()
-    ps_quit()
+    unsafe { ps_quit() }
     true
   })
   let _ = root.on_action("close", fn(_) {
@@ -862,7 +862,7 @@ fn settings_window(root : view::View) -> Unit {
           .on_press(fn() {
             quit_done.set(quit_done.untracked() + 1)
             tr_settings_flush()
-            ps_quit()
+            unsafe { ps_quit() }
           })
           .ground(view::Live::By(fn() { if q.pressed() { 0xFF5A5F2EL } else { mix_rgba(0L, 0xFF5A5F1FL, hov()) } }))
           ps_glyph(q, "quit", 15.0, fn() { mix_rgba(set_muted, ps_danger, hov()) }, done=fn() { quit_done.get() })
@@ -946,7 +946,7 @@ fn general_page(p : view::View) -> Unit {
     })
     set_row(g, startup_label(), fn(r) {
       switch(r, startup_label(), fn() { autostart.get() }, fn(on) {
-        if ps_set_autostart(if on { 1 } else { 0 }) == 1 {
+        if (unsafe { ps_set_autostart(if on { 1 } else { 0 }) }) == 1 {
           autostart.set(on)
         }
       })
@@ -972,7 +972,7 @@ fn general_page(p : view::View) -> Unit {
       switch(r, "快门音效", fn() { settings.get().sound }, fn(on) {
         change_settings(fn(s) { Settings::{ ..s, sound: on } })
         if on {
-          ps_shutter()
+          unsafe { ps_shutter() }
         }
       })
     }, note=fn() { tr("复制、保存、贴图时播放") }, note_ink=fn() { set_muted })

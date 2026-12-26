@@ -40,16 +40,16 @@ fn toast(text : String, kind~ : ToastKind = ToastKind::Info) -> Unit {
   toast_kind.set(kind)
   toast_generation.set(toast_generation.untracked() + 1)
   if toast_wid.v == 0 {
-    ps_next_win_clear()
+    unsafe { ps_next_win_clear() }
     let wid = ui::window_open_here("toast")
     if wid <= 0 {
       log("toast: no window")
       return
     }
     toast_wid.v = wid
-    let _ = ps_own(wid, 1)
+    let _ = unsafe { ps_own(wid, 1) }
   }
-  ps_toast_place(toast_wid.v, toast_w.to_int(), toast_h.to_int())
+  unsafe { ps_toast_place(toast_wid.v, toast_w.to_int(), toast_h.to_int()) }
   log("toast \{toast_wid.v}: \{text}")
 }
 
@@ -73,6 +73,7 @@ fn toast_window(root : view::View) -> Unit {
     .lies_along(view::Live::Is(view::Lies::Start))
     let _ = g.box(fn(pill) {
       enter_reveal(pill, ms=120.0, dy=4.0, from_scale=0.98)
+      floating_panel(pill, fn() { ps_panel_r }, interactive=false)
       let _ = pill
       .row(view::Live::Is(true))
       .gap(view::Live::Is(8.0))
@@ -80,9 +81,7 @@ fn toast_window(root : view::View) -> Unit {
       .max_width(view::Live::Is(Some(toast_w - 2.0 * toast_pad_x)))
       .padding(view::Live::Is((12.0, 8.0, 16.0, 8.0)))
       .radius(view::Live::Is(ps_panel_r))
-      .ground(view::Live::Is(ps_panel_bg))
       .edge(view::Live::Is((1.0, ps_panel_edge)))
-      .shadow(view::Live::Is(ps_panel_shadow))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Middle))
       ps_glyph_by(

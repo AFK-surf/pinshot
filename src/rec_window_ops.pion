@@ -51,31 +51,31 @@ fn rec_size_place() -> Unit {
   let py = m.y + ((by - rec_size_pad_t) * k).round().to_int()
   let mut opened = false
   if rec_ui.size_wid == 0 {
-    ps_next_win_clear()
+    unsafe { ps_next_win_clear() }
     let wid = ui::window_open_here("rec_size")
     if wid <= 0 {
       return
     }
     rec_ui.size_wid = wid
     opened = true
-    let _ = ps_own(wid, 2)
-    ps_rec_exclude(wid)
+    let _ = unsafe { ps_own(wid, 2) }
+    unsafe { ps_rec_exclude(wid) }
     if ui::env("PINSHOT_TEST_CLOAKED") != "" {
-      ps_cloak(wid, 1)
+      unsafe { ps_cloak(wid, 1) }
     }
   }
   let right_inset = ((dmax(0.0, max_w - cur_w) + rec_size_pad_r) * k).round().to_int()
-  ps_hit_inset(
+  unsafe { ps_hit_inset(
     rec_ui.size_wid,
     (rec_size_pad_l * k).round().to_int(),
     (rec_size_pad_t * k).round().to_int(),
     right_inset,
     (rec_size_pad_b * k).round().to_int(),
-  )
+  ) }
   let next_box = (px, py, pw, ph)
   if opened || next_box != rec_ui.size_placed {
     rec_ui.size_placed = next_box
-    ps_place(rec_ui.size_wid, px, py, pw, ph, 1, 0)
+    unsafe { ps_place(rec_ui.size_wid, px, py, pw, ph, 1, 0) }
   }
 }
 
@@ -84,7 +84,7 @@ fn rec_size_sync() -> Unit {
     rec_size_place()
   } else if rec_ui.size_wid != 0 {
     rec_ui.size_placed = (0, 0, 0, 0)
-    ps_hide(rec_ui.size_wid)
+    unsafe { ps_hide(rec_ui.size_wid) }
   }
 }
 
@@ -102,7 +102,7 @@ fn rec_aspect_pick(idx : Int) -> Unit {
     return
   }
   let (rw, rh) = aspect_dims(idx)
-  ps_rec_set_aspect(rw, rh)
+  unsafe { ps_rec_set_aspect(rw, rh) }
   signals::start_batch()
   aspect_idx.set(idx)
   rec_ui.aspect_open.set(false)
@@ -114,7 +114,7 @@ fn rec_aspect_pick(idx : Int) -> Unit {
     let p = rec.part.untracked()
     let rel = Rect::{ x: p.x - m.x, y: p.y - m.y, w: p.w, h: p.h }
     let fit = aspect_fit_rect(rel, rw, rh, m.w, m.h, min_side=64, even=true)
-    ps_rec_set_rect(m.x + fit.x, m.y + fit.y, fit.w, fit.h)
+    unsafe { ps_rec_set_rect(m.x + fit.x, m.y + fit.y, fit.w, fit.h) }
     let nums = numbers_of(ps_rec_rect())
     let next = if nums.length() >= 4 {
       Rect::{ x: nums[0].to_int(), y: nums[1].to_int(), w: nums[2].to_int(), h: nums[3].to_int() }
@@ -189,26 +189,26 @@ fn rec_fps_place() -> Unit {
     clampi(card_top - (rec_fps_pad_t * k).round().to_int(), m.y, m.bottom() - ph)
   }
   if rec_ui.fps_wid == 0 {
-    ps_next_win_clear()
+    unsafe { ps_next_win_clear() }
     let wid = ui::window_open_here("rec_fps")
     if wid <= 0 {
       return
     }
     rec_ui.fps_wid = wid
-    let _ = ps_own(wid, 2)
-    ps_rec_exclude(wid)
+    let _ = unsafe { ps_own(wid, 2) }
+    unsafe { ps_rec_exclude(wid) }
     if ui::env("PINSHOT_TEST_CLOAKED") != "" {
-      ps_cloak(wid, 1)
+      unsafe { ps_cloak(wid, 1) }
     }
   }
-  ps_hit_inset(
+  unsafe { ps_hit_inset(
     rec_ui.fps_wid,
     (rec_fps_pad_x * k).round().to_int(),
     (rec_fps_pad_t * k).round().to_int(),
     (rec_fps_pad_x * k).round().to_int(),
     (rec_fps_pad_b * k).round().to_int(),
-  )
-  ps_place(rec_ui.fps_wid, px, py, pw, ph, 1, 0)
+  ) }
+  unsafe { ps_place(rec_ui.fps_wid, px, py, pw, ph, 1, 0) }
 }
 
 fn rec_fps_sync() -> Unit {
@@ -218,7 +218,7 @@ fn rec_fps_sync() -> Unit {
     }
     rec_fps_place()
   } else if rec_ui.fps_wid != 0 {
-    ps_hide(rec_ui.fps_wid)
+    unsafe { ps_hide(rec_ui.fps_wid) }
   }
 }
 
@@ -306,7 +306,7 @@ fn capture_to_record() -> Unit {
     }
     return
   }
-  ps_capture_mode(2)
+  unsafe { ps_capture_mode(2) }
 }
 
 fn capture_record_picked() -> Unit {
@@ -336,13 +336,13 @@ fn rec_out() -> Unit {
   let rx = m.x + r.x
   let ry = m.y + r.y
   let from_bar = toolbar_main_rect()
-  if ps_rec_prepare(rx, ry, r.w, r.h) == 0 {
+  if (unsafe { ps_rec_prepare(rx, ry, r.w, r.h) }) == 0 {
     close_capture()
     toast(tr("选区太小，不能录屏"), kind=ToastKind::Error)
     return
   }
   let (arw, arh) = aspect_dims(aspect_idx.untracked())
-  ps_rec_set_aspect(arw, arh)
+  unsafe { ps_rec_set_aspect(arw, arh) }
   let nums = numbers_of(ps_rec_rect())
   let part : Rect = if nums.length() >= 4 {
     Rect::{ x: nums[0].to_int(), y: nums[1].to_int(), w: nums[2].to_int(), h: nums[3].to_int() }
@@ -381,34 +381,34 @@ fn rec_out() -> Unit {
   timeline.end.set(0)
   timeline.at.set(0)
   signals::end_batch()
-  ps_rec_input_show(if rec.input.untracked() { 1 } else { 0 })
-  ps_next_win_clear_active()
+  unsafe { ps_rec_input_show(if rec.input.untracked() { 1 } else { 0 }) }
+  unsafe { ps_next_win_clear_active() }
   let wid = ui::window_open_here("rec")
   if wid <= 0 {
     log("rec: no window")
     rec_ui.closing_overlay = false
     close_capture()
-    ps_rec_end()
-    ps_capture_open(0)
+    unsafe { ps_rec_end() }
+    unsafe { ps_capture_open(0) }
     return
   }
   rec_ui.wid = wid
-  let _ = ps_own(wid, 1)
-  ps_rec_exclude(wid)
-  ps_hit_inset(
+  let _ = unsafe { ps_own(wid, 1) }
+  unsafe { ps_rec_exclude(wid) }
+  unsafe { ps_hit_inset(
     wid,
     (rec_pad_l * k).round().to_int(),
     (rec_pad_t * k).round().to_int(),
     (rec_pad_r * k).round().to_int(),
     (rec_pad_b * k).round().to_int(),
-  )
+  ) }
   let cloaked = ui::env("PINSHOT_TEST_CLOAKED") != ""
   if cloaked {
-    ps_cloak(wid, 1)
+    unsafe { ps_cloak(wid, 1) }
   }
   let est_w = 300.0
   rec_place_initial(est_w + rec_pad_l + rec_pad_r, bar_height + rec_pad_t + rec_pad_b, false)
-  rec_av1_told(ps_rec_has_av1())
+  rec_av1_told(unsafe { ps_rec_has_av1() })
   log("rec: ready \{part.w}x\{part.h} at \{part.x},\{part.y}")
 }
 
@@ -505,7 +505,7 @@ fn rec_bar_place() -> Unit {
     r[3].round().to_int() == win_h
   if !same {
     rec_ui.placed_size = (win_w, win_h)
-    ps_place(rec_ui.wid, nx, ny, win_w, win_h, 1, 0)
+    unsafe { ps_place(rec_ui.wid, nx, ny, win_w, win_h, 1, 0) }
   }
 }
 
@@ -513,7 +513,7 @@ fn rec_place_initial(pt_w : Double, pt_h : Double, focus : Bool) -> Unit {
   let (x, y, w, h) = rec_initial_rect(pt_w, pt_h)
   rec_ui.placed_size = (w, h)
   let do_focus = focus && ui::env("PINSHOT_TEST_CLOAKED") == ""
-  ps_place(rec_ui.wid, x, y, w, h, 1, if do_focus { 1 } else { 0 })
+  unsafe { ps_place(rec_ui.wid, x, y, w, h, 1, if do_focus { 1 } else { 0 }) }
 }
 
 fn rec_sync_hit_inset(win_w : Int, win_h : Int, cw : Double, ch : Double) -> Unit {
@@ -528,13 +528,13 @@ fn rec_sync_hit_inset(win_w : Int, win_h : Int, cw : Double, ch : Double) -> Uni
     (extra_x, 0.0)
   }
   let extra_b = if win_h > 0 && ch > 20.0 { dmax(0.0, win_h.to_double() - ch * k) } else { 0.0 }
-  ps_hit_inset(
+  unsafe { ps_hit_inset(
     rec_ui.wid,
     (extra_l + rec_pad_l * k).round().to_int(),
     (rec_pad_t * k).round().to_int(),
     (extra_r + rec_pad_r * k).round().to_int(),
     (extra_b + rec_pad_b * k).round().to_int(),
-  )
+  ) }
 }
 
 fn rec_fit_window(focus : Bool, allow_shrink~ : Bool = false) -> Unit {
@@ -560,7 +560,7 @@ fn rec_fit_window(focus : Bool, allow_shrink~ : Bool = false) -> Unit {
     if focus && ui::env("PINSHOT_TEST_CLOAKED") == "" {
       let r = numbers_of(ps_window_rect(rec_ui.wid))
       if r.length() >= 4 {
-        ps_place(rec_ui.wid, r[0].round().to_int(), r[1].round().to_int(), pw, ph, 1, 1)
+        unsafe { ps_place(rec_ui.wid, r[0].round().to_int(), r[1].round().to_int(), pw, ph, 1, 1) }
       }
     }
     return
@@ -571,7 +571,7 @@ fn rec_fit_window(focus : Bool, allow_shrink~ : Bool = false) -> Unit {
     if focus && ui::env("PINSHOT_TEST_CLOAKED") == "" {
       let r = numbers_of(ps_window_rect(rec_ui.wid))
       if r.length() >= 4 {
-        ps_place(rec_ui.wid, r[0].round().to_int(), r[1].round().to_int(), pw, ph, 1, 1)
+        unsafe { ps_place(rec_ui.wid, r[0].round().to_int(), r[1].round().to_int(), pw, ph, 1, 1) }
       }
     }
     (rec_ui.shrink_cancel)()
@@ -617,7 +617,7 @@ fn rec_fit_window(focus : Bool, allow_shrink~ : Bool = false) -> Unit {
   }
   rec_ui.placed_size = (target_w, target_h)
   let do_focus = focus && ui::env("PINSHOT_TEST_CLOAKED") == ""
-  ps_place(rec_ui.wid, x, y, target_w, target_h, 1, if do_focus { 1 } else { 0 })
+  unsafe { ps_place(rec_ui.wid, x, y, target_w, target_h, 1, if do_focus { 1 } else { 0 }) }
   rec_sync_hit_inset(target_w, target_h, cw, ch)
 }
 
@@ -680,7 +680,7 @@ fn rec_move_drag(d : view::Drag, on_tap : () -> Unit) -> Unit {
           let (pw, ph) = rec_ui.placed_size
           if q.length() >= 2 && pw > 0 && ph > 0 {
             let (nx, ny) = rec_moved_to(win, from, (q[0], q[1]), pw, ph)
-            ps_place(rec_ui.wid, nx, ny, pw, ph, 1, 0)
+            unsafe { ps_place(rec_ui.wid, nx, ny, pw, ph, 1, 0) }
           }
         }
         _ => ()
@@ -923,7 +923,7 @@ fn rec_handoff(root : view::View, shell : view::View) -> Unit {
         if tries.v == 0 { root.cause_at() + 1.0 } else { dmax(root.cause_at(), hostapi::now()) + 1.0 },
         fn() {
           rec_ui.handoff_cancel = fn() {}
-          if (!shell.was_placed() || ps_win_revealed(rec_ui.wid) == 0) && tries.v < 120 {
+          if (!shell.was_placed() || unsafe { ps_win_revealed(rec_ui.wid) } == 0) && tries.v < 120 {
             tries.v = tries.v + 1
             (hand_off.v)()
             return
@@ -938,7 +938,7 @@ fn rec_handoff(root : view::View, shell : view::View) -> Unit {
           if rec_ui.closing_overlay {
             rec_ui.closing_overlay = false
             close_capture()
-            ps_capture_open(1)
+            unsafe { ps_capture_open(1) }
             rec_size_sync()
           }
           if rec_ui.morph_in.untracked() {
@@ -997,6 +997,13 @@ fn rec_window(root : view::View) -> Unit {
         if rec_ui.from_bar.is_none() {
           enter_reveal(shell, ms=145.0, dy=4.0, from_scale=0.975)
         }
+        let fill = fn() { mix_rgba(0x18191DF7L, 0x141519F8L, exp_p.shown(shell)) }
+        if is_win() {
+          floating_panel(shell, fn() { if is_exp() { 18.0 } else { bar_corner } }, ground=fill, shadow=(11.0, 4.0, 0x0000007AL))
+        } else {
+          shell.ground(view::Live::By(fill))
+            .shadow(view::Live::By(fn() { if is_exp() { (11.0, 4.0, 0x0000007AL) } else { (9.0, 3.0, 0x00000058L) } })) |> ignore
+        }
         let _ = shell
         .shrink(view::Live::Is(0.0))
         .min_width(view::Live::By(fn() {
@@ -1010,9 +1017,7 @@ fn rec_window(root : view::View) -> Unit {
           }
         }))
         .radius(view::Live::By(fn() { if is_exp() { 18.0 } else { bar_corner } }))
-        .ground(view::Live::By(fn() { mix_rgba(0x18191DF7L, 0x141519F8L, exp_p.shown(shell)) }))
         .edge(view::Live::By(fn() { (1.0, mix_rgba(0xFFFFFF2EL, 0xFFFFFF28L, exp_p.shown(shell))) }))
-        .shadow(view::Live::By(fn() { if is_exp() { (11.0, 4.0, 0x0000007AL) } else { (9.0, 3.0, 0x00000058L) } }))
         .presses(view::Live::Is(true))
         .on_press(fn() {
           if rec_ui.fps_open.untracked() {

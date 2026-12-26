@@ -89,7 +89,7 @@ fn overlay_cursor() -> Option[view::Cursor] {
       match handle_at(r, x, y) {
         Some((0, 0)) =>
           if t == Highlighter {
-            if ps_alt_down() == 0 && hl_hover_word_rect(hl_ocr_words.get(), r, x, y, mon_scale.get()).is_some() {
+            if (unsafe { ps_alt_down() }) == 0 && hl_hover_word_rect(hl_ocr_words.get(), r, x, y, mon_scale.get()).is_some() {
               Some(view::Cursor::IBeam)
             } else {
               Some(view::Cursor::Crosshair)
@@ -370,9 +370,9 @@ fn overlay_first_frame() -> Unit {
     return
   }
   overlay_owned.v = true
-  let _ = ps_own(0, 1)
+  let _ = unsafe { ps_own(0, 1) }
   if !capturing.untracked() {
-    ps_hide(0)
+    unsafe { ps_hide(0) }
   }
   if started_with_settings.v {
     open_settings()
@@ -381,7 +381,7 @@ fn overlay_first_frame() -> Unit {
   } else if !is_mac() && !capturing.untracked() && settings.untracked().capture_keep {
     warming.v = true
     log("warm-up: asked")
-    ps_capture_ask()
+    unsafe { ps_capture_ask() }
     match overlay_root.v {
       Some(r) => {
         let _ = r.at_moment(now() + 2500.0, fn() {
@@ -469,7 +469,7 @@ fn overlay_window(root : view::View) -> Unit {
           return
         }
         if ui::env("PINSHOT_TEST_CLOAKED") == "" {
-          ps_cloak(0, 0)
+          unsafe { ps_cloak(0, 0) }
         }
         overlay_seen.set(true)
         said_shown()
@@ -483,9 +483,9 @@ fn overlay_window(root : view::View) -> Unit {
         }
         if capturing.untracked() && !overlay_seen.untracked() {
           if ui::env("PINSHOT_TEST_CLOAKED") == "" {
-            ps_cloak(0, 0)
+            unsafe { ps_cloak(0, 0) }
             if settings.untracked().sound && !capture_recording.untracked() && !capture_translating.untracked() && !test_run() {
-              ps_shutter_prepare(1)
+              unsafe { ps_shutter_prepare(1) }
             }
           }
           overlay_seen.set(true)
@@ -573,7 +573,7 @@ fn marks_layer(parent : view::View, editing~ : Bool) -> Unit {
         .over(view::Live::Is(true))
         .presses(view::Live::Is(false))
         .picture(view::Live::By(fn() {
-          if tool.get() != Highlighter || ps_alt_down() != 0 {
+          if tool.get() != Highlighter || (unsafe { ps_alt_down() }) != 0 {
             return None
           }
           match hand.get() {
@@ -907,7 +907,7 @@ fn held_to(m : Mark, hx : Int, hy : Int, x0 : Double, y0 : Double, x : Double, y
   if hx < 0 {
     return dragged(m, x - x0, y - y0)
   }
-  let (x, y) = if (m.tool == Line || m.tool == Arrow) && ps_shift_down() == 1 {
+  let (x, y) = if (m.tool == Line || m.tool == Arrow) && (unsafe { ps_shift_down() }) == 1 {
     let (ox, oy) = m.pts[if hx == 0 { m.pts.length() - 1 } else { 0 }]
     snap45(ox, oy, x, y)
   } else {
@@ -972,7 +972,7 @@ fn press_down(x : Double, y : Double) -> Unit {
             if cur_tool == Highlighter {
               hl_ocr_ensure()
               hl_drag_anchor.v = (x, y)
-              if ps_alt_down() == 0 {
+              if (unsafe { ps_alt_down() }) == 0 {
                 match hl_snap_rects(hl_ocr_words.untracked(), r, x, y, x, y, mon_scale.untracked()) {
                   Some(snapped) => draft.set(Some(Mark::{ ..new_mark(Highlighter, snapped), n: 1 }))
                   None => draft.set(Some(new_mark(Highlighter, [(x, y), (x, y)])))
@@ -1032,7 +1032,7 @@ fn press_moved(x : Double, y : Double) -> Unit {
       if moved {
         let (rw, rh) = if aspect_idx.untracked() > 0 {
           aspect_dims(aspect_idx.untracked())
-        } else if ps_shift_down() == 1 {
+        } else if (unsafe { ps_shift_down() }) == 1 {
           (1, 1)
         } else {
           (0, 0)
@@ -1050,7 +1050,7 @@ fn press_moved(x : Double, y : Double) -> Unit {
       let yi = y.round().to_int()
       let (rw, rh) = if aspect_idx.untracked() > 0 {
         aspect_dims(aspect_idx.untracked())
-      } else if ps_shift_down() == 1 && r.w > 0 && r.h > 0 {
+      } else if (unsafe { ps_shift_down() }) == 1 && r.w > 0 && r.h > 0 {
         (r.w, r.h)
       } else {
         (0, 0)
@@ -1101,13 +1101,13 @@ fn press_moved(x : Double, y : Double) -> Unit {
             }
             return
           }
-          let (cx, cy) = if (m.tool == Line || m.tool == Arrow || (m.tool == Highlighter && m.n == 0)) && ps_shift_down() == 1 {
+          let (cx, cy) = if (m.tool == Line || m.tool == Arrow || (m.tool == Highlighter && m.n == 0)) && (unsafe { ps_shift_down() }) == 1 {
             let (sx, sy) = snap45(m.pts[0].0, m.pts[0].1, cx, cy)
             clamp_to_sel(sx, sy)
           } else {
             (cx, cy)
           }
-          let pts = if (m.tool == Pen || m.tool == MosaicBrush || (m.tool == Highlighter && m.n == 0 && ps_shift_down() == 0)) {
+          let pts = if (m.tool == Pen || m.tool == MosaicBrush || (m.tool == Highlighter && m.n == 0 && unsafe { ps_shift_down() } == 0)) {
             let (lx, ly) = m.pts[m.pts.length() - 1]
             let dx = cx - lx
             let dy = cy - ly

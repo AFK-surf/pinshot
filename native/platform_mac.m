@@ -472,7 +472,8 @@ int ps_own(int wid, int top) {
   }
   return 1;
 }
-void ps_shadow(int wid) {
+void ps_mark_pin(int wid, int pad) {
+  (void)pad;
   NSWindow *w = mb_app_window_of(wid);
   if (!w) return;
   w.hasShadow = YES;

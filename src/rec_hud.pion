@@ -262,7 +262,7 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
             if rec_ui.fps_open.untracked() {
               rec_ui.fps_open.set(false)
             }
-            ps_move_window(rec_ui.wid)
+            unsafe { ps_move_window(rec_ui.wid) }
           }
         }, whole=true)
         let _ = drag.box(fn(dot) {
@@ -403,7 +403,7 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
             rec_ui.fps_open.set(false)
             let next = !rec.input.untracked()
             rec.input.set(next)
-            ps_rec_input_show(if next { 1 } else { 0 })
+            unsafe { ps_rec_input_show(if next { 1 } else { 0 }) }
             save_settings()
           },
         )
@@ -574,15 +574,14 @@ fn rec_size_window(root : view::View) -> Unit {
     .padding(view::Live::Is((rec_size_pad_l, rec_size_pad_t, rec_size_pad_r, rec_size_pad_b)))
     .lines_up(view::Live::Is(Some(view::Along::Start)))
     let _ = page.box(fn(l) {
+      floating_panel(l, fn() { ps_control_r }, ground=fn() { ps_badge_bg }, shadow=ps_badge_shadow)
       let _ = l
       .row(view::Live::Is(true))
       .gap(view::Live::Is(5.0))
       .height(view::Live::Is(Some(24.0)))
       .padding(view::Live::Is((7.0, 0.0, 5.0, 0.0)))
       .radius(view::Live::Is(ps_control_r))
-      .ground(view::Live::Is(ps_badge_bg))
       .edge(view::Live::Is((1.0, ps_badge_edge)))
-      .shadow(view::Live::Is(ps_badge_shadow))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .presses(view::Live::Is(true))
       .cursor(view::Live::Is(Some(view::Cursor::Arrow)))
@@ -636,7 +635,7 @@ fn rec_size_window(root : view::View) -> Unit {
               let cur = rec.part.untracked()
               if nx != cur.x || ny != cur.y {
                 let next = Rect::{ x: nx, y: ny, w: base.w, h: base.h }
-                ps_rec_set_rect(next.x, next.y, next.w, next.h)
+                unsafe { ps_rec_set_rect(next.x, next.y, next.w, next.h) }
                 rec.part.set(next)
                 rec_bar_place()
                 rec_size_sync()
@@ -668,14 +667,13 @@ fn rec_size_window(root : view::View) -> Unit {
 
 fn rec_fps_menu_view(dd_wrap : view::View) -> Unit {
   let _ = dd_wrap.box(fn(menu) {
+    floating_panel(menu, fn() { ps_panel_r })
     let _ = menu
     .width(view::Live::Is(Some(rec_fps_card_w)))
     .padding(view::Live::Is((4.0, 4.0, 4.0, 4.0)))
     .gap(view::Live::Is(2.0))
     .radius(view::Live::Is(ps_panel_r))
-    .ground(view::Live::Is(ps_panel_bg))
     .edge(view::Live::Is((1.0, ps_panel_edge)))
-    .shadow(view::Live::Is(ps_panel_shadow))
     .presses(view::Live::Is(true))
     for f in [30, 60, 90, 120] {
       let _ = menu.box(fn(item) {

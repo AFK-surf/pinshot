@@ -161,12 +161,12 @@ fn long_out() -> Unit {
     return
   }
   close_capture()
-  let begun = ps_long_begin(part.x, part.y, part.w, part.h)
+  let begun = unsafe { ps_long_begin(part.x, part.y, part.w, part.h) }
   if begun <= 0 {
     toast(if begun == -1 { tr("没有录屏权限，无法长截图") } else { tr("选区太小，不能长截图") }, kind=ToastKind::Error)
     return
   }
-  ps_capture_open(1)
+  unsafe { ps_capture_open(1) }
   long_part.v = part
   long_scale.v = k
   long_mon.v = work
@@ -192,24 +192,24 @@ fn long_out() -> Unit {
   long_preview_dirty.v = false
   let mh = work.h.to_double() / k
   long_box_h.v = long_box_height(mh)
-  ps_next_win_clear_active()
+  unsafe { ps_next_win_clear_active() }
   let wid = ui::window_open_here("long")
   if wid <= 0 {
     log("long: no window")
-    ps_long_end()
-    ps_capture_open(0)
+    unsafe { ps_long_end() }
+    unsafe { ps_capture_open(0) }
     return
   }
   long_wid.v = wid
-  let _ = ps_own(wid, 1)
-  ps_long_exclude(wid)
-  ps_hit_inset(
+  let _ = unsafe { ps_own(wid, 1) }
+  unsafe { ps_long_exclude(wid) }
+  unsafe { ps_hit_inset(
     wid,
     (long_halo_x * k).round().to_int(),
     (long_halo_t * k).round().to_int(),
     (long_halo_x * k).round().to_int(),
     (long_halo_b * k).round().to_int(),
-  )
+  ) }
   long_place(work)
   log("long: begun \{part.w}x\{part.h} at \{part.x},\{part.y}")
 }
@@ -234,7 +234,7 @@ fn long_place(m : Rect) -> Unit {
   let cy = clampi(p.y, m.y + gap, m.bottom() - gap - ch)
   let x = clampi(cx - hx, m.x, m.right() - win_w)
   let y = clampi(cy - ht, m.y, m.bottom() - win_h)
-  ps_place(long_wid.v, x, y, win_w, win_h, 1, 0)
+  unsafe { ps_place(long_wid.v, x, y, win_w, win_h, 1, 0) }
 }
 
 fn long_told(
@@ -337,7 +337,7 @@ fn long_toggle_pause() -> Unit {
     return
   }
   let next = !long_paused.untracked()
-  ps_long_pause(if next { 1 } else { 0 })
+  unsafe { ps_long_pause(if next { 1 } else { 0 }) }
 }
 
 fn long_disarm_confirm() -> Unit {
@@ -401,7 +401,7 @@ fn long_reset() -> Unit {
   long_scroll.set(0)
   long_follow.set(true)
   signals::end_batch()
-  ps_long_reset()
+  unsafe { ps_long_reset() }
 }
 
 fn long_preview_soon(min_ms : Double) -> Unit {
@@ -512,7 +512,7 @@ fn long_start_export(kind : LongExport) -> Unit {
   long_exporting.set(true)
   long_stopped.set(true)
   signals::end_batch()
-  if ps_long_export(req) == 0 {
+  if (unsafe { ps_long_export(req) }) == 0 {
     long_export_kind.v = LongExport::None
     signals::start_batch()
     long_exporting.set(false)
@@ -602,7 +602,7 @@ fn long_save() -> Unit {
   let was_paused = long_paused.untracked()
   let was_stopped = long_stopped.untracked()
   if !was_paused && !was_stopped {
-    ps_long_pause(1)
+    unsafe { ps_long_pause(1) }
   }
   let s = settings.untracked()
   let path = if s.ask_where {
@@ -612,7 +612,7 @@ fn long_save() -> Unit {
   }
   if path == "" {
     if !was_paused && !was_stopped && long_wid.v != 0 {
-      ps_long_pause(0)
+      unsafe { ps_long_pause(0) }
     }
     return
   }
@@ -630,8 +630,8 @@ fn long_close() -> Unit {
   long_export_req.v += 1
   long_export_kind.v = LongExport::None
   long_exporting.set(false)
-  ps_long_end()
-  ps_capture_open(0)
+  unsafe { ps_long_end() }
+  unsafe { ps_capture_open(0) }
   let wid = long_wid.v
   long_wid.v = 0
   close_window(wid)
@@ -644,8 +644,8 @@ fn long_gone() -> Unit {
   long_exporting.set(false)
   if long_wid.v != 0 {
     long_wid.v = 0
-    ps_long_end()
-    ps_capture_open(0)
+    unsafe { ps_long_end() }
+    unsafe { ps_capture_open(0) }
   }
   long_disarm_confirm()
   long_tips.dismiss()
@@ -729,13 +729,12 @@ fn long_window(root : view::View) -> Unit {
     .padding(view::Live::Is((long_halo_x, long_halo_t, long_halo_x, long_halo_b)))
     .lines_up(view::Live::Is(Some(view::Along::Start)))
     let _ = outer.box(fn(page) {
+      floating_panel(page, fn() { ps_panel_r })
       let _ = page
       .width(view::Live::Is(Some(long_panel_w)))
       .height(view::Live::Is(Some(long_panel_h())))
       .radius(view::Live::Is(ps_panel_r))
-      .ground(view::Live::Is(ps_panel_bg))
       .edge(view::Live::Is((1.0, ps_panel_edge)))
-      .shadow(view::Live::Is(ps_panel_shadow))
       .padding(view::Live::Is((long_pad, long_pad, long_pad, long_pad)))
       .lines_up(view::Live::Is(Some(view::Along::Start)))
 
@@ -749,7 +748,7 @@ fn long_window(root : view::View) -> Unit {
       .presses(view::Live::Is(true))
       .on_drag(fn(d) {
         if d.kind == view::DragIs::Down && long_wid.v != 0 {
-          ps_move_window(long_wid.v)
+          unsafe { ps_move_window(long_wid.v) }
         }
       }, whole=true)
       let _ = head.box(fn(d) {

@@ -16,7 +16,7 @@ fn set_app_world(w : World) -> Unit {
 extern "C" fn c_ps_buf_len(p : Ptr) -> Int64 = "ps_buf_len"
 extern "C" fn c_ps_buf_free(p : Ptr) -> Unit = "ps_buf_free"
 
-fn take_ps_buf(p : Ptr) -> Bytes {
+unsafe fn take_ps_buf(p : Ptr) -> Bytes {
   if ptr_is_null(p) {
     return "".to_bytes()
   }
@@ -98,7 +98,7 @@ fn chars_to_string(cs : Array[Char], lo : Int, hi : Int) -> String {
 extern "C" fn ps_start(again : Int) -> Int = "ps_start"
 extern "C" fn ps_shutter_prepare(on : Int) -> Unit = "ps_shutter_prepare"
 extern "C" fn ps_shutter() -> Unit = "ps_shutter"
-extern "C" fn ps_shadow(wid : Int) -> Unit = "ps_shadow"
+extern "C" fn ps_mark_pin(wid : Int, pad : Int) -> Unit = "ps_mark_pin"
 extern "C" fn ps_move_window(wid : Int) -> Unit = "ps_move_window"
 extern "C" fn ps_toast_place(wid : Int, w : Int, h : Int) -> Unit = "ps_toast_place"
 extern "C" fn ps_tray_on() -> Int = "ps_tray_on"
@@ -211,40 +211,40 @@ fn is_win() -> Bool { hostapi::platform() == 3 }
 fn ps_now_ms() -> Double { clock_monotonic_us().to_double() / 1000.0 }
 fn ps_epoch_s() -> Double { hostapi::wall_ms() / 1000.0 }
 
-fn ps_args() -> String { take_ps_buf(c_ps_args()).to_string() }
-fn ps_key_name(vk : Int) -> String { take_ps_buf(c_ps_key_name(vk)).to_string() }
-fn ps_capture_info() -> String { take_ps_buf(c_ps_capture_info()).to_string() }
+fn ps_args() -> String { unsafe { take_ps_buf(c_ps_args()) }.to_string() }
+fn ps_key_name(vk : Int) -> String { unsafe { take_ps_buf(c_ps_key_name(vk)) }.to_string() }
+fn ps_capture_info() -> String { unsafe { take_ps_buf(c_ps_capture_info()) }.to_string() }
 fn ps_capture_take() -> Bytes {
-  let n = c_ps_capture_bmp_len()
+  let n = unsafe { c_ps_capture_bmp_len() }
   if n > 0 {
-    return bytes_from_ptr(c_ps_capture_bmp_ptr(), n)
+    return unsafe { bytes_from_ptr(c_ps_capture_bmp_ptr(), n) }
   }
-  take_ps_buf(c_ps_capture_take())
+  unsafe { take_ps_buf(c_ps_capture_take()) }
 }
-fn ps_capture_crop_rgba(x : Int, y : Int, w : Int, h : Int) -> Bytes { take_ps_buf(c_ps_capture_crop_rgba(x, y, w, h)) }
-fn ps_windows() -> String { take_ps_buf(c_ps_windows()).to_string() }
-fn ps_window_rect(wid : Int) -> String { take_ps_buf(c_ps_window_rect(wid)).to_string() }
-fn ps_window_label(x : Int, y : Int) -> String { take_ps_buf(c_ps_window_label(x, y)).to_string() }
-fn ps_pointer() -> String { take_ps_buf(c_ps_pointer()).to_string() }
-fn ps_memory() -> String { take_ps_buf(c_ps_memory()).to_string() }
-fn ps_data_dir() -> String { take_ps_buf(c_ps_data_dir()).to_string() }
-fn ps_pictures_dir() -> String { take_ps_buf(c_ps_pictures_dir()).to_string() }
-fn ps_wallpaper() -> String { take_ps_buf(c_ps_wallpaper()).to_string() }
-fn ps_stamp() -> String { take_ps_buf(c_ps_stamp()).to_string() }
-fn ps_clipboard_image() -> Bytes { take_ps_buf(c_ps_clipboard_image()) }
-fn ps_long_preview(w : Int, h : Int, from_row : Int) -> Bytes { take_ps_buf(c_ps_long_preview(w, h, from_row)) }
-fn ps_rec_rect() -> String { take_ps_buf(c_ps_rec_rect()).to_string() }
-fn ps_rec_preview() -> Bytes { take_ps_buf(c_ps_rec_preview()) }
-fn ps_rec_master_read(offset : Double, length : Int) -> Bytes { take_ps_buf(c_ps_rec_master_read(offset, length)) }
+fn ps_capture_crop_rgba(x : Int, y : Int, w : Int, h : Int) -> Bytes { unsafe { take_ps_buf(c_ps_capture_crop_rgba(x, y, w, h)) } }
+fn ps_windows() -> String { unsafe { take_ps_buf(c_ps_windows()) }.to_string() }
+fn ps_window_rect(wid : Int) -> String { unsafe { take_ps_buf(c_ps_window_rect(wid)) }.to_string() }
+fn ps_window_label(x : Int, y : Int) -> String { unsafe { take_ps_buf(c_ps_window_label(x, y)) }.to_string() }
+fn ps_pointer() -> String { unsafe { take_ps_buf(c_ps_pointer()) }.to_string() }
+fn ps_memory() -> String { unsafe { take_ps_buf(c_ps_memory()) }.to_string() }
+fn ps_data_dir() -> String { unsafe { take_ps_buf(c_ps_data_dir()) }.to_string() }
+fn ps_pictures_dir() -> String { unsafe { take_ps_buf(c_ps_pictures_dir()) }.to_string() }
+fn ps_wallpaper() -> String { unsafe { take_ps_buf(c_ps_wallpaper()) }.to_string() }
+fn ps_stamp() -> String { unsafe { take_ps_buf(c_ps_stamp()) }.to_string() }
+fn ps_clipboard_image() -> Bytes { unsafe { take_ps_buf(c_ps_clipboard_image()) } }
+fn ps_long_preview(w : Int, h : Int, from_row : Int) -> Bytes { unsafe { take_ps_buf(c_ps_long_preview(w, h, from_row)) } }
+fn ps_rec_rect() -> String { unsafe { take_ps_buf(c_ps_rec_rect()) }.to_string() }
+fn ps_rec_preview() -> Bytes { unsafe { take_ps_buf(c_ps_rec_preview()) } }
+fn ps_rec_master_read(offset : Double, length : Int) -> Bytes { unsafe { take_ps_buf(c_ps_rec_master_read(offset, length)) } }
 
 fn ps_tray_note(title : String, text : String) -> Unit {
-  c_ps_tray_note(str_data_ptr(title), title.length().to_int64(), str_data_ptr(text), text.length().to_int64())
+  unsafe { c_ps_tray_note(str_data_ptr(title), title.length().to_int64(), str_data_ptr(text), text.length().to_int64()) }
 }
 fn ps_set_menu(lines : String) -> Unit {
-  c_ps_set_menu(str_data_ptr(lines), lines.length().to_int64())
+  unsafe { c_ps_set_menu(str_data_ptr(lines), lines.length().to_int64()) }
 }
 fn log(line : String) -> Unit {
-  c_ps_log(str_data_ptr(line), line.length().to_int64())
+  unsafe { c_ps_log(str_data_ptr(line), line.length().to_int64()) }
 }
 fn ps_read_file(p : String) -> Bytes {
   if p == "" {
@@ -265,10 +265,10 @@ fn ps_read_file(p : String) -> Bytes {
   }
 }
 fn ps_picture_jpeg(pic : Bytes, quality : Int) -> Bytes {
-  take_ps_buf(c_ps_picture_jpeg(bytes_data_ptr(pic), pic.length().to_int64(), quality))
+  unsafe { take_ps_buf(c_ps_picture_jpeg(bytes_data_ptr(pic), pic.length().to_int64(), quality)) }
 }
 fn ps_picture_oriented(pic : Bytes, turns : Int, flipped : Int, shown : Int) -> Bytes {
-  take_ps_buf(c_ps_picture_oriented(bytes_data_ptr(pic), pic.length().to_int64(), turns, flipped, shown))
+  unsafe { take_ps_buf(c_ps_picture_oriented(bytes_data_ptr(pic), pic.length().to_int64(), turns, flipped, shown)) }
 }
 fn ps_write_file(p : String, data : Bytes) -> Int {
   if p == "" {
@@ -289,10 +289,10 @@ fn ps_write_file(p : String, data : Bytes) -> Int {
   }
 }
 fn ps_save_dialog(wid : Int, dir : String, name : String) -> String {
-  take_ps_buf(c_ps_save_dialog(wid, str_data_ptr(dir), dir.length().to_int64(), str_data_ptr(name), name.length().to_int64())).to_string()
+  unsafe { take_ps_buf(c_ps_save_dialog(wid, str_data_ptr(dir), dir.length().to_int64(), str_data_ptr(name), name.length().to_int64())) }.to_string()
 }
 fn ps_pick_folder(wid : Int, dir : String) -> String {
-  take_ps_buf(c_ps_pick_folder(wid, str_data_ptr(dir), dir.length().to_int64())).to_string()
+  unsafe { take_ps_buf(c_ps_pick_folder(wid, str_data_ptr(dir), dir.length().to_int64())) }.to_string()
 }
 fn ps_delete_file(p : String) -> Unit {
   if p == "" {
@@ -324,7 +324,7 @@ fn ps_reveal(path : String) -> Unit {
     parent_dir(path)
   }
   if folder != "" {
-    c_ps_open_folder(str_data_ptr(folder), folder.length().to_int64())
+    unsafe { c_ps_open_folder(str_data_ptr(folder), folder.length().to_int64()) }
   }
 }
 
@@ -397,47 +397,47 @@ fn ps_rec_copy_file_then(path : String, done : (Int) -> Unit) -> Int {
   1
 }
 fn ps_popup_menu(wid : Int, lines : String) -> String {
-  take_ps_buf(c_ps_popup_menu(wid, str_data_ptr(lines), lines.length().to_int64())).to_string()
+  unsafe { take_ps_buf(c_ps_popup_menu(wid, str_data_ptr(lines), lines.length().to_int64())) }.to_string()
 }
 fn ps_ocr(id : Int, png : Bytes) -> Int {
-  c_ps_ocr(id, bytes_data_ptr(png), png.length().to_int64())
+  unsafe { c_ps_ocr(id, bytes_data_ptr(png), png.length().to_int64()) }
 }
 fn ps_ocr_now(png : Bytes) -> String {
-  take_ps_buf(c_ps_ocr_now(bytes_data_ptr(png), png.length().to_int64())).to_string()
+  unsafe { take_ps_buf(c_ps_ocr_now(bytes_data_ptr(png), png.length().to_int64())) }.to_string()
 }
 fn ps_rec_export(dest_path : String, fmt : Int, quality : Int, max_side : Int, gif_fps : Int, start_ms : Int, end_ms : Int) -> Int {
-  c_ps_rec_export(str_data_ptr(dest_path), dest_path.length().to_int64(), fmt, quality, max_side, gif_fps, start_ms, end_ms)
+  unsafe { c_ps_rec_export(str_data_ptr(dest_path), dest_path.length().to_int64(), fmt, quality, max_side, gif_fps, start_ms, end_ms) }
 }
 fn ps_rec_reuse(src_path : String, dst_path : String) -> Int {
-  c_ps_rec_reuse(str_data_ptr(src_path), src_path.length().to_int64(), str_data_ptr(dst_path), dst_path.length().to_int64())
+  unsafe { c_ps_rec_reuse(str_data_ptr(src_path), src_path.length().to_int64(), str_data_ptr(dst_path), dst_path.length().to_int64()) }
 }
 fn ps_update_path(name : String) -> String {
-  take_ps_buf(c_ps_update_path(str_data_ptr(name), name.length().to_int64())).to_string()
+  unsafe { take_ps_buf(c_ps_update_path(str_data_ptr(name), name.length().to_int64())) }.to_string()
 }
 fn ps_fetch(url : String, path : String, sha256 : String, agent : String) -> Int {
-  c_ps_fetch(
+  unsafe { c_ps_fetch(
     str_data_ptr(url), url.length().to_int64(),
     str_data_ptr(path), path.length().to_int64(),
     str_data_ptr(sha256), sha256.length().to_int64(),
     str_data_ptr(agent), agent.length().to_int64(),
-  )
+  ) }
 }
 fn ps_release_signed(version : String, setup_sha : String, exe_sha : String, sig : String) -> Int {
-  c_ps_release_signed(
+  unsafe { c_ps_release_signed(
     str_data_ptr(version), version.length().to_int64(),
     str_data_ptr(setup_sha), setup_sha.length().to_int64(),
     str_data_ptr(exe_sha), exe_sha.length().to_int64(),
     str_data_ptr(sig), sig.length().to_int64(),
-  )
+  ) }
 }
 fn ps_install_cli(version : String) -> Int {
-  c_ps_install_cli(str_data_ptr(version), version.length().to_int64())
+  unsafe { c_ps_install_cli(str_data_ptr(version), version.length().to_int64()) }
 }
 fn ps_install_sync_meta(version : String) -> Unit {
-  c_ps_install_sync_meta(str_data_ptr(version), version.length().to_int64())
+  unsafe { c_ps_install_sync_meta(str_data_ptr(version), version.length().to_int64()) }
 }
 fn ps_swap_exe(path : String, sha256 : String) -> Int {
-  c_ps_swap_exe(str_data_ptr(path), path.length().to_int64(), str_data_ptr(sha256), sha256.length().to_int64())
+  unsafe { c_ps_swap_exe(str_data_ptr(path), path.length().to_int64(), str_data_ptr(sha256), sha256.length().to_int64()) }
 }
 fn ps_open_url(s : String) -> Unit {
   if s.starts_with("https://") {
@@ -445,7 +445,7 @@ fn ps_open_url(s : String) -> Unit {
   }
 }
 fn ps_tr_render(id : Int, pic : Bytes, spec : String, zh : Int) -> Int {
-  c_ps_tr_render(id, bytes_data_ptr(pic), pic.length().to_int64(), str_data_ptr(spec), spec.length().to_int64(), zh)
+  unsafe { c_ps_tr_render(id, bytes_data_ptr(pic), pic.length().to_int64(), str_data_ptr(spec), spec.length().to_int64(), zh) }
 }
 
 let ps_secret_service : String = "org.motion-space.pinshot"
@@ -484,7 +484,7 @@ fn ps_secret_get(slot : String) -> String {
   }
 }
 fn close_window(wid : Int) -> Unit {
-  ps_let_close(wid)
+  unsafe { ps_let_close(wid) }
   ui::window_close_here(wid)
 }
 
@@ -584,11 +584,11 @@ fn str_replace_all(s : String, old : String, rep : String) -> String {
 }
 
 fn bytes_from_arr(arr : Array[Byte]) -> Bytes {
-  bytes_from_ptr(array_data_ptr(arr), arr.length())
+  unsafe { bytes_from_ptr(array_data_ptr(arr), arr.length()) }
 }
 
 fn bytes_from_fixed(arr : FixedArray[Byte]) -> Bytes {
-  bytes_from_ptr(fixed_array_data_ptr(arr), arr.length())
+  unsafe { bytes_from_ptr(fixed_array_data_ptr(arr), arr.length()) }
 }
 
 fn numbers_of(s : String) -> Array[Double] {

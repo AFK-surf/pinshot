@@ -17,11 +17,11 @@ fn empty_alignment() -> Alignment {
   Alignment::{ distance: 0, top: 0, bottom: 0, votes: 0, score: 0.0 }
 }
 
-fn hash_at(rows : Ptr, y : Int) -> Int64 {
+unsafe fn hash_at(rows : Ptr, y : Int) -> Int64 {
   ptr_read_i64(rows, y.to_int64() * 8L)
 }
 
-fn shift_of(a : Ptr, b : Ptr, flat : Ptr, h : Int, top : Int, bottom : Int) -> Alignment {
+unsafe fn shift_of(a : Ptr, b : Ptr, flat : Ptr, h : Int, top : Int, bottom : Int) -> Alignment {
   let band = h - top - bottom
   let mut best = empty_alignment()
   if band < 48 { return best }
@@ -49,22 +49,22 @@ fn shift_of(a : Ptr, b : Ptr, flat : Ptr, h : Int, top : Int, bottom : Int) -> A
 
 fn strip_matches(ref : Frame, now : Frame, h : Int, strip : Int) -> (Bool, Alignment, Alignment) {
   let base = strip.to_int64() * h.to_int64()
-  let a = ptr_offset(now.hashes, base * 8L)
-  let b = ptr_offset(ref.hashes, base * 8L)
+  let a = unsafe { ptr_offset(now.hashes, base * 8L) }
+  let b = unsafe { ptr_offset(ref.hashes, base * 8L) }
   let mut differ = 0
   for y in 0..<h {
-    if hash_at(a, y) != hash_at(b, y) { differ = differ + 1 }
+    if (unsafe { hash_at(a, y) }) != (unsafe { hash_at(b, y) }) { differ = differ + 1 }
   }
   if differ * 20 <= h { return (true, empty_alignment(), empty_alignment()) }
   let most = h / 3
   let mut top = 0
   let mut bottom = 0
-  while top < most && hash_at(a, top) == hash_at(b, top) { top = top + 1 }
-  while bottom < most && hash_at(a, h - 1 - bottom) == hash_at(b, h - 1 - bottom) {
+  while top < most && (unsafe { hash_at(a, top) }) == (unsafe { hash_at(b, top) }) { top = top + 1 }
+  while bottom < most && (unsafe { hash_at(a, h - 1 - bottom) }) == (unsafe { hash_at(b, h - 1 - bottom) }) {
     bottom = bottom + 1
   }
-  (false, shift_of(a, b, ptr_offset(now.flat, base), h, top, bottom),
-    shift_of(b, a, ptr_offset(ref.flat, base), h, top, bottom))
+  (false, unsafe { shift_of(a, b, ptr_offset(now.flat, base), h, top, bottom) },
+    unsafe { shift_of(b, a, ptr_offset(ref.flat, base), h, top, bottom) })
 }
 
 fn agreed(matches : FixedArray[Alignment], moving : Int, height : Int) -> Alignment {
@@ -129,7 +129,7 @@ fn find_exact(ref : Frame, now : Frame, height : Int, strips : Int) -> (Int, Boo
 }
 
 fn rgb_at(frame : Frame, width : Int, x : Int, y : Int) -> Int {
-  ptr_read_i32(frame.pixels, (y.to_int64() * width.to_int64() + x.to_int64()) * 4L) & 0xffffff
+  unsafe { ptr_read_i32(frame.pixels, (y.to_int64() * width.to_int64() + x.to_int64()) * 4L) } & 0xffffff
 }
 
 fn near(a : Int, b : Int, limit : Int) -> Bool {
@@ -204,7 +204,7 @@ fn trim_edge(ref : Frame, now : Frame, w : Int, hw : Int, h : Int,
 }
 
 fn profile_value(frame : Frame, y : Int, column : Int) -> Int {
-  ptr_read_u8(frame.profile, (y.to_int64() * 64L) + column.to_int64())
+  unsafe { ptr_read_u8(frame.profile, (y.to_int64() * 64L) + column.to_int64()) }
 }
 
 fn still_profile_row(ref : Frame, now : Frame, y : Int) -> Bool {

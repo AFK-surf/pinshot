@@ -162,7 +162,6 @@ static void rec_post(const char *state, int64_t ms, int frames, uint64_t bytes, 
 
 extern "C" void ps_update_region_frame(HWND hwnd, int rx, int ry, int rw, int rh, COLORREF color, int dashed, int handles);
 extern "C" int ps_hwnd_hit_solid(HWND h, int sx, int sy);
-extern "C" void ps_hwnd_hit_sync(HWND h);
 
 static struct {
   int prepared;
@@ -368,7 +367,6 @@ static bool rec_point_over_ui(int sx, int sy) {
       continue;
     }
     if (ps_hwnd_hit_solid(u, sx, sy)) {
-      ps_hwnd_hit_sync(u);
       hit = true;
     }
     i++;

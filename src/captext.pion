@@ -564,7 +564,7 @@ fn capture_to_translate() -> Unit {
     }
     return
   }
-  ps_capture_mode(1)
+  unsafe { ps_capture_mode(1) }
 }
 
 fn capture_translate_picked() -> Unit {

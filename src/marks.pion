@@ -511,7 +511,7 @@ fn mosaic_brush_layers(m : Mark, k : Double) -> Array[pixels::VectorPath] {
 }
 
 fn mean_color(x : Int, y : Int, cell : Int) -> Int {
-  ps_mean(x, y, cell)
+  unsafe { ps_mean(x, y, cell) }
 }
 
 struct MeanGrid {
