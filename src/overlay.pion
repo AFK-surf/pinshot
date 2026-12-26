@@ -171,8 +171,48 @@ fn chrome_corner(x : Double, y : Double, dx : Double, dy : Double, rr : Double, 
   }
 }
 
-fn chrome_frame(parent : view::View, k : Double, r : Rect, picked : Bool, pretty : Bool, handles : Bool) -> Unit {
-  let line = dmax(1.5, (1.5 * k).round())
+#derive(Eq)
+enum FrameTone {
+  Normal
+  Ocr
+  Translate
+}
+
+fn pin_translating(p : Pin) -> Bool {
+  p.tr_wanted.get() || p.tr.get() is TrWorking || tr_shown(p)
+}
+
+fn capture_frame_tone() -> FrameTone {
+  match cap_text.get() {
+    Some(p) => if pin_translating(p) { FrameTone::Translate } else { FrameTone::Ocr }
+    None => if capture_translating.get() { FrameTone::Translate } else { FrameTone::Normal }
+  }
+}
+
+fn pin_frame_tone(p : Pin) -> FrameTone {
+  if pin_translating(p) {
+    FrameTone::Translate
+  } else if p.ocr_on.get() {
+    FrameTone::Ocr
+  } else {
+    FrameTone::Normal
+  }
+}
+
+fn pin_border_color(tone : FrameTone) -> Int64 {
+  match tone {
+    FrameTone::Ocr => ps_ocr
+    FrameTone::Translate => ps_translate
+    FrameTone::Normal => accent
+  }
+}
+
+fn chrome_frame(parent : view::View, k : Double, r : Rect, picked : Bool, pretty : Bool, handles : Bool, tone : FrameTone) -> Unit {
+  let line = if tone != FrameTone::Normal && picked {
+    dmax(2.0, (2.0 * k).round())
+  } else {
+    dmax(1.5, (1.5 * k).round())
+  }
   let half = line / 2.0
   let x0 = dmax(half, r.x.to_double() - half)
   let y0 = dmax(half, r.y.to_double() - half)
@@ -185,7 +225,16 @@ fn chrome_frame(parent : view::View, k : Double, r : Rect, picked : Bool, pretty
   let (rr, cc) = if cr > 0.5 { superellipse_params(fw, fh, cr) } else { (0.0, 0.0) }
   let casing = line + dmax(2.0, (2.0 * k).round())
   let back = if picked { 0x00000078L } else { 0x00000066L }
-  let ink = if picked { 0xFFFFFFF2L } else { 0x3DA6FFFFL }
+  let ink = match tone {
+    FrameTone::Ocr => ps_ocr
+    FrameTone::Translate => ps_translate
+    FrameTone::Normal => if picked { 0xFFFFFFF2L } else { 0xFFFFFFDBL }
+  }
+  let grip_ink = match tone {
+    FrameTone::Ocr => ps_ocr_grip
+    FrameTone::Translate => ps_translate_grip
+    FrameTone::Normal => if picked { 0xFFFFFFFFL } else { 0xFFFFFFEBL }
+  }
   let mx = (x0 + x1) / 2.0
   let my = (y0 + y1) / 2.0
   let corners = [(x0, y0, 1.0, 1.0), (x1, y0, -1.0, 1.0), (x0, y1, 1.0, -1.0), (x1, y1, -1.0, -1.0)]
@@ -251,11 +300,11 @@ fn chrome_frame(parent : view::View, k : Double, r : Rect, picked : Bool, pretty
     }
     let layers = [
       stroke_layer(d, if picked { 0x00000080L } else { 0x00000066L }, b_case),
-      stroke_layer(d, if picked { 0xFFFFFFFFL } else { ps_highlight }, bw),
+      stroke_layer(d, grip_ink, bw),
     ]
     let _ = chrome_box(parent, k, ax, ay, w, h).picture(Some(pixels::Vector::{ w, h, layers }))
   }
-  if !picked { return }
+  if !picked || tone != FrameTone::Normal { return }
   let plen = (14.0 * k).round()
   let pthk = dmax(3.0, (3.4 * k).round())
   let pcase = dmax(1.0, (1.2 * k).round())
@@ -293,9 +342,10 @@ fn chrome_layer(stage : view::View) -> Unit {
       if !capturing.get() { return None }
       let picked = sel.get().is_some()
       let handles = !picked || (!(hand.get() is Marking) && !cap_text_on())
-      Some((mon_scale.get(), shown_part(c), shown_frame(c), picked, picked && beauty_on.get(), handles))
+      let tone = capture_frame_tone()
+      Some((mon_scale.get(), shown_part(c), shown_frame(c), picked, picked && beauty_on.get(), (handles, tone)))
     }, fn(b, state) {
-      guard state is Some((k, part, frame, picked, pretty, handles)) else { return }
+      guard state is Some((k, part, frame, picked, pretty, (handles, tone))) else { return }
       let _ = b.over(true)
       let mask = if fade {
         b.box(fn(m) {
@@ -306,7 +356,7 @@ fn chrome_layer(stage : view::View) -> Unit {
         None => { let _ = mask.ground(0x00000072L) }
         Some(r) => {
           chrome_mask(mask, k, mon.v.w.to_double(), mon.v.h.to_double(), frame.unwrap_or(r))
-          chrome_frame(b, k, r, picked, pretty, handles)
+          chrome_frame(b, k, r, picked, pretty, handles, tone)
         }
       }
     }, at_once=true)
@@ -1527,7 +1577,7 @@ fn capture_hint(stage : view::View) -> Unit {
         pill,
         fn() { if capture_recording.get() { "record" } else { "translate" } },
         16.0,
-        fn() { if capture_recording.get() { ps_danger } else { set_ink } },
+        fn() { if capture_recording.get() { ps_danger } else { ps_translate_icon } },
       )
       let _ = pill.box(fn(t) {
         let _ = t

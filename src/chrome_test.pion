@@ -104,3 +104,135 @@ test "capture: 4K chrome keeps the hole on pixels and only rasterizes local corn
   hand.set(saved.6)
   shown_had.v = false
 }
+
+fn frame_border_colors(t : ui::Tester) -> Array[(Double, Int64)] {
+  let out : Array[(Double, Int64)] = []
+  for b in t.boxes_held() {
+    if b.border_w > 0.0 && (b.border_c & 0xFFL) != 0L {
+      out.push((b.border_w, b.border_c))
+    }
+  }
+  out
+}
+
+fn has_border(borders : Array[(Double, Int64)], color : Int64) -> Bool {
+  for b in borders {
+    if b.1 == color { return true }
+  }
+  false
+}
+
+test "capture: chrome uses white for normal capture, teal for OCR and violet for translate" {
+  let saved = (
+    mon.v,
+    mon_scale.untracked(),
+    capturing.untracked(),
+    beauty_on.untracked(),
+    windows_on.untracked(),
+    sel.untracked(),
+    hand.untracked(),
+    capture_translating.untracked(),
+  )
+  let screen = Rect::{ x: 0, y: 0, w: 1920, h: 1080 }
+  let part = Rect::{ x: 200, y: 120, w: 800, h: 480 }
+  mon.v = screen
+  mon_scale.set(1.0)
+  windows_on.set([])
+  capturing.set(true)
+  beauty_on.set(false)
+  hand.set(Free)
+  sel.set(None)
+  capture_translating.set(false)
+  shown_had.v = false
+
+  let t = ui::Tester::tree(fn(root) {
+    shown_follow(root)
+    chrome_layer(root)
+  }, w=1920.0, h=1080.0, scale=1.0, transitions_only=false)
+  t.motion_unjudged(true)
+
+  t.run_shown(200.0)
+  assert_eq(ps_ocr, 0x2DD4BFFFL)
+  assert_eq(ps_ocr_grip, 0x8FF3E7FFL)
+  assert_eq(ps_translate, 0xA78BFAFFL)
+  assert_eq(ps_translate_grip, 0xD2C2FFFFL)
+  assert_eq(ps_translate_icon, 0xB9A0FFFFL)
+  let unpicked = frame_border_colors(t)
+  assert_true(has_border(unpicked, 0xFFFFFFDBL))
+  assert_false(has_border(unpicked, 0x3DA6FFFFL))
+
+  sel.set(Some(part))
+  t.run_shown(200.0)
+  assert_true(has_border(frame_border_colors(t), 0xFFFFFFF2L))
+
+  sel.set(None)
+  capture_translating.set(true)
+  t.run_shown(200.0)
+  assert_true(has_border(frame_border_colors(t), ps_translate))
+  assert_eq(t.shape_boxes().length(), 4)
+
+  sel.set(Some(part))
+  t.run_shown(200.0)
+  assert_true(has_border(frame_border_colors(t), ps_translate))
+  let mut white_pills = 0
+  for b in t.boxes_held() {
+    if b.bg == 0xFFFFFFFFL && b.radius > 0.0 { white_pills += 1 }
+  }
+  assert_eq(white_pills, 0)
+
+  let p = new_pin(tiny_png(), part.w, part.h)
+  p.ocr_on.set(true)
+  p.ocr.set(PinOcr::Ready([ow(0, 0, false, 0.1, 0.1, 0.2, 0.1, "hello")], "hello"))
+  capture_translating.set(false)
+  cap_text.set(Some(p))
+  t.run_shown(200.0)
+  assert_true(has_border(frame_border_colors(t), ps_ocr))
+  assert_eq(t.shape_boxes().length(), 0)
+
+  p.ocr_sel.set(Some((0, 0)))
+  match ocr_overlay_picture(p, false) {
+    Some(v) => assert_eq(v.layers[0].fill, (ps_ocr & 0xFFFFFF00L) | 0x58L)
+    None => panic("expected OCR selection overlay")
+  }
+
+  p.tr_wanted.set(true)
+  t.run_shown(200.0)
+  assert_true(has_border(frame_border_colors(t), ps_translate))
+
+  p.tr_wanted.set(false)
+  p.tr.set(TrWorking)
+  p.tr_on.set(true)
+  t.run_shown(200.0)
+  assert_true(has_border(frame_border_colors(t), ps_translate))
+  match tr_wave_picture(p) {
+    Some(v) => assert_eq(v.layers[0].fill & 0xFFFFFF00L, ps_translate & 0xFFFFFF00L)
+    None => panic("expected translate wave overlay")
+  }
+
+  p.tr.set(TrReady(TrShown::{ key: "tr:tone", pic: tiny_png(), words: [ow(0, 0, false, 0.1, 0.1, 0.2, 0.1, "你好")], full: "你好" }))
+  t.run_shown(200.0)
+  assert_true(has_border(frame_border_colors(t), ps_translate))
+  match ocr_overlay_picture(p, false) {
+    Some(v) => assert_eq(v.layers[0].fill, (ps_translate & 0xFFFFFF00L) | 0x58L)
+    None => panic("expected translated selection overlay")
+  }
+
+  p.tr_on.set(false)
+  t.run_shown(200.0)
+  assert_true(has_border(frame_border_colors(t), ps_ocr))
+
+  cap_text_back()
+  t.run_shown(200.0)
+  assert_true(has_border(frame_border_colors(t), 0xFFFFFFF2L))
+  t.dispose()
+
+  mon.v = saved.0
+  mon_scale.set(saved.1)
+  capturing.set(saved.2)
+  beauty_on.set(saved.3)
+  windows_on.set(saved.4)
+  sel.set(saved.5)
+  hand.set(saved.6)
+  capture_translating.set(saved.7)
+  shown_had.v = false
+}
