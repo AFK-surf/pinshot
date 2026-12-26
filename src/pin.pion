@@ -212,9 +212,7 @@ fn show_pin(p : Pin, x : Int, y : Int, zoom~ : Double = 1.0, keep_on_fail~ : Boo
   let (w, h) = (p.w, p.h)
   let s = settings.untracked()
   pins[what] = p
-  let wid = if is_win() {
-    ui::window_open_spec(ui::WindowSpec::new(what~, clear=true, borderless=true))
-  } else { ui::window_open_here(what) }
+  let wid = open_floating_window(what)
   if wid <= 0 {
     println("pin: no window (\{pins.length()} open)")
     pins.remove(what)

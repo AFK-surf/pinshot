@@ -1,5 +1,4 @@
 import "signals"
-import "ui"
 import "view"
 
 enum ToastKind {
@@ -41,7 +40,7 @@ fn toast(text : String, kind~ : ToastKind = ToastKind::Info) -> Unit {
   toast_generation.set(toast_generation.untracked() + 1)
   if toast_wid.v == 0 {
     unsafe { ps_next_win_clear() }
-    let wid = ui::window_open_here("toast")
+    let wid = open_floating_window("toast")
     if wid <= 0 {
       log("toast: no window")
       return

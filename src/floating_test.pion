@@ -12,8 +12,8 @@ test "clear windows keep the image pixel-aligned and the material inside the pan
     }
   })
   t.set_window_backdrop_supported(true)
-  let pin = ui::window_open_spec(ui::WindowSpec::new(what="pin", clear=true, borderless=true))
-  let fps = ui::window_open_spec(ui::WindowSpec::new(what="fps", clear=true, borderless=true))
+  let pin = open_floating_window("pin")
+  let fps = open_floating_window("rec_fps")
   t.set_window_beside_size(fps, rec_fps_card_w + 2.0 * rec_fps_pad_x, rec_fps_card_h + rec_fps_pad_t + rec_fps_pad_b)
   for w in [230.0, 405.0] {
     t.set_window_beside_size(pin, w + 2.0 * pin_pad, 120.0 + 2.0 * pin_pad)

@@ -6,6 +6,11 @@ import "view"
 
 let pin_pad : Double = 32.0
 
+fn open_floating_window(what : String) -> Int {
+  if !is_win() { return ui::window_open_here(what) }
+  ui::window_open_spec(ui::WindowSpec::new(what~, clear=true, borderless=true))
+}
+
 fn floating_hits(x : Double, y : Double, w : Double, h : Double, radius : Double) -> Array[(Double, Double, Double, Double)] {
   let r = dmin(radius, dmin(w, h) / 2.0)
   if r <= 0.0 { return [(x, y, w, h)] }

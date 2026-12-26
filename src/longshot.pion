@@ -193,7 +193,7 @@ fn long_out() -> Unit {
   let mh = work.h.to_double() / k
   long_box_h.v = long_box_height(mh)
   unsafe { ps_next_win_clear_active() }
-  let wid = ui::window_open_here("long")
+  let wid = open_floating_window("long")
   if wid <= 0 {
     log("long: no window")
     unsafe { ps_long_end() }

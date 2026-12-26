@@ -52,7 +52,7 @@ fn rec_size_place() -> Unit {
   let mut opened = false
   if rec_ui.size_wid == 0 {
     unsafe { ps_next_win_clear() }
-    let wid = ui::window_open_here("rec_size")
+    let wid = open_floating_window("rec_size")
     if wid <= 0 {
       return
     }
@@ -190,7 +190,7 @@ fn rec_fps_place() -> Unit {
   }
   if rec_ui.fps_wid == 0 {
     unsafe { ps_next_win_clear() }
-    let wid = ui::window_open_here("rec_fps")
+    let wid = open_floating_window("rec_fps")
     if wid <= 0 {
       return
     }
@@ -383,7 +383,7 @@ fn rec_out() -> Unit {
   signals::end_batch()
   unsafe { ps_rec_input_show(if rec.input.untracked() { 1 } else { 0 }) }
   unsafe { ps_next_win_clear_active() }
-  let wid = ui::window_open_here("rec")
+  let wid = open_floating_window("rec")
   if wid <= 0 {
     log("rec: no window")
     rec_ui.closing_overlay = false
