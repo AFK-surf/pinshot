@@ -197,7 +197,10 @@ fn ps_invar_icon(name : String) -> Option[invar_icons::Icon] {
   match name {
     "select" => Some(invar_icons::mouse_pointer())
     "box" => Some(invar_icons::square())
+    "box-filled" => Some(invar_icons::square_filled())
     "oval" => Some(invar_icons::circle())
+    "oval-filled" => Some(invar_icons::circle_filled())
+    "opacity" => Some(invar_icons::opacity())
     "arrow" => Some(invar_icons::arrow_up_right())
     "line" => Some(invar_icons::minus())
     "minus" => Some(invar_icons::minus())

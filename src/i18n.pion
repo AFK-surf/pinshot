@@ -29,6 +29,8 @@ fn make_en_words() -> Map[String, String] {
   m["选择（V）"] = "Select (V)"
   m["矩形"] = "Rectangle"
   m["椭圆"] = "Ellipse"
+  m["描边"] = "Outline"
+  m["填充"] = "Fill"
   m["箭头 · Shift 锁定角度"] = "Arrow · Shift to snap"
   m["直线 · Shift 锁定角度"] = "Line · Shift to snap"
   m["画笔"] = "Pen"

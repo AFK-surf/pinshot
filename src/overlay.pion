@@ -551,7 +551,7 @@ impl Eq for Mark {
 }
 
 fn same_mark(a : Mark, b : Mark) -> Bool {
-  if a.id != b.id || a.tool != b.tool || a.color != b.color || a.size != b.size || a.n != b.n || a.words != b.words || a.pts.length() != b.pts.length() {
+  if a.id != b.id || a.tool != b.tool || a.color != b.color || a.size != b.size || a.n != b.n || a.words != b.words || a.filled != b.filled || a.opacity != b.opacity || a.pts.length() != b.pts.length() {
     return false
   }
   for i, p in a.pts {
@@ -1208,6 +1208,10 @@ fn press_up(x : Double, y : Double) -> Unit {
       } else {
         color_now.set(m.color)
         size_now.set(m.size)
+        if is_shape_fill_tool(m.tool) {
+          shape_filled_now.set(m.filled)
+          shape_opacity_now.set(clampi(m.opacity, 10, 100))
+        }
       }
       hand.set(Free)
       signals::end_batch()
