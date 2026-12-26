@@ -1,4 +1,5 @@
 import "desktop_tokens"
+import "desktop_ui"
 import "kit"
 import "motion"
 import "pixels"
@@ -681,6 +682,18 @@ fn sub_tool_strip(left_slot : view::View, shown_grp : signals::Signal[Int]) -> U
   })
 }
 
+let style_fill_w : Double = 2.0 * 28.0 + bar_gap + bar_gap + bar_rule + bar_gap
+
+let style_sz_w : Double = 3.0 * 28.0 + 2.0 * bar_gap
+
+let style_col_rule_w : Double = bar_gap + bar_rule + bar_gap
+
+let style_col_swatches_w : Double = colors.length().to_double() * 28.0 + (colors.length() - 1).to_double() * bar_gap
+
+let style_slider_w : Double = 68.0
+
+let style_opacity_w : Double = bar_gap + bar_rule + 4.0 + 14.0 + 4.0 + style_slider_w + 4.0 + 32.0 + 4.0
+
 fn style_left_width(grp : Int) -> Double {
   match grp {
     1 | 3 | 4 => 3.0 * 28.0 + 2.0 * bar_gap + bar_gap + bar_rule + bar_gap
@@ -689,14 +702,220 @@ fn style_left_width(grp : Int) -> Double {
   }
 }
 
-fn style_pill_width(grp : Int, has_col : Bool) -> Double {
-  let sz_w = 3.0 * 28.0 + 2.0 * bar_gap
-  let col_w = if has_col {
-    bar_gap + bar_rule + bar_gap + colors.length().to_double() * 28.0 + (colors.length() - 1).to_double() * bar_gap
-  } else {
+fn style_col_width(has_sz : Bool, has_col : Bool) -> Double {
+  if !has_col {
     0.0
+  } else {
+    (if has_sz { style_col_rule_w } else { 0.0 }) + style_col_swatches_w
   }
-  bar_pad * 2.0 + style_left_width(grp) + sz_w + col_w
+}
+
+fn style_pill_width(grp : Int, has_fill : Bool, has_sz : Bool, has_col : Bool) -> Double {
+  bar_pad * 2.0 +
+  style_left_width(grp) +
+  (if has_fill { style_fill_w } else { 0.0 }) +
+  (if has_sz { style_sz_w } else { 0.0 }) +
+  style_col_width(has_sz, has_col) +
+  (if has_fill { style_opacity_w } else { 0.0 })
+}
+
+fn active_shape_mark() -> Option[Mark] {
+  if tool.get() != Move {
+    return None
+  }
+  match selected.get() {
+    Some(id) =>
+      match mark_index(id) {
+        Some(i) => {
+          let m = marks.get()[i]
+          if is_shape_fill_tool(m.tool) { Some(m) } else { None }
+        }
+        None =>
+          match draft.get() {
+            Some(d) if d.id == id && is_shape_fill_tool(d.tool) => Some(d)
+            _ => None
+          }
+      }
+    None => None
+  }
+}
+
+fn style_has_fill() -> Bool {
+  if is_shape_fill_tool(tool.get()) {
+    true
+  } else {
+    active_shape_mark().is_some()
+  }
+}
+
+fn active_shape_kind() -> Tool {
+  match active_shape_mark() {
+    Some(m) => m.tool
+    None => if tool.get() == Oval { Oval } else { Box }
+  }
+}
+
+fn active_shape_filled() -> Bool {
+  match active_shape_mark() {
+    Some(m) => m.filled
+    None => shape_filled_now.get()
+  }
+}
+
+fn active_shape_opacity() -> Int {
+  clampi(
+    match active_shape_mark() {
+      Some(m) => m.opacity
+      None => shape_opacity_now.get()
+    },
+    10,
+    100,
+  )
+}
+
+fn style_has_size() -> Bool {
+  !(style_has_fill() && active_shape_filled())
+}
+
+fn fill_mode_strip(slot : view::View, shown_fill : signals::Signal[Bool]) -> Unit {
+  let live = fn() { shown_fill.get() }
+  let _ = slot.box(fn(btns) {
+    let _ = btns.row(view::Live::Is(true)).gap(view::Live::Is(bar_gap)).height(view::Live::Is(Some(28.0))).lines_up(view::Live::Is(Some(view::Along::Middle)))
+    let views : Map[Int, view::View] = Map::new()
+    sliding_thumb(
+      btns,
+      fn() { if active_shape_filled() { 1 } else { 0 } },
+      views,
+      style_btn_corner,
+      fn() { 0xFFFFFF3DL },
+      snap_watch=fn() { (if shown_fill.get() { 2 } else { 0 }) + (if bar_shown() { 1 } else { 0 }) },
+    )
+    for idx in 0..<2 {
+      let want_fill = idx == 1
+      let label_zh = if want_fill { "填充" } else { "描边" }
+      let _ = btns.box(fn(b) {
+        views[idx] = b
+        let is_on = fn() { active_shape_filled() == want_fill }
+        let hov = smooth_hover(b, live=live, ms=100.0)
+        let done = signals::signal(0)
+        tactile_press(b, live=live, sink_px=0.9)
+        let _ = b
+        .width(view::Live::Is(Some(28.0)))
+        .height(view::Live::Is(Some(28.0)))
+        .radius(view::Live::Is(style_btn_corner))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .presses(view::Live::By(live))
+        .cursor(view::Live::By(fn() { if live() { Some(view::Cursor::Hand) } else { None } }))
+        .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr(label_zh), selected=is_on())) }))
+        .on_press(fn() {
+          if !shown_fill.untracked() {
+            return
+          }
+          tip_off()
+          done.set(done.untracked() + 1)
+          shape_filled_now.set(want_fill)
+          restyle_selected(filled=want_fill)
+        })
+        .ground(view::Live::By(fn() {
+          if b.pressed() && live() {
+            0xFFFFFF2CL
+          } else if is_on() {
+            0L
+          } else {
+            mix_rgba(0L, 0xFFFFFF20L, hov())
+          }
+        }))
+        bar_tip_follow(bar_tips, b, fn() { label_zh }, sub=true)
+        ps_glyph_by(
+          b,
+          fn() {
+            let oval = active_shape_kind() == Oval
+            if want_fill {
+              if oval { "oval-filled" } else { "box-filled" }
+            } else {
+              if oval { "oval" } else { "box" }
+            }
+          },
+          15.0,
+          fn() {
+            if is_on() {
+              0xFFFFFFFFL
+            } else {
+              mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, hov() * 0.6)
+            }
+          },
+          done=fn() { done.get() },
+          filled=fn() { want_fill },
+          optical=desktop_tokens::Optical::Auto,
+        )
+      })
+    }
+  })
+  let _ = slot.box(fn(d) {
+    let _ = d
+    .over_at(view::Live::Is((None, Some(4.0), Some(bar_gap), None)))
+    .width(view::Live::Is(Some(bar_rule)))
+    .height(view::Live::Is(Some(20.0)))
+    .lies_along(view::Live::Is(view::Lies::Middle))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .laid_nowhere(view::Live::By(fn() { !shown_fill.get() }))
+    let _ = d.box(fn(l) { let _ = l.width(view::Live::Is(Some(1.0))).height(view::Live::Is(Some(16.0))).ground(view::Live::Is(0xFFFFFF2EL)) })
+  })
+}
+
+fn opacity_slot(op_s : view::View, shown_fill : signals::Signal[Bool]) -> Unit {
+  let live = fn() { shown_fill.get() }
+  bar_rule_node(op_s, shown=live)
+  let _ = op_s.box(fn(ic) {
+    let _ = ic
+    .width(view::Live::Is(Some(14.0)))
+    .height(view::Live::Is(Some(28.0)))
+    .shrink(view::Live::Is(0.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .lies_along(view::Live::Is(view::Lies::Middle))
+    bar_tip_follow(bar_tips, ic, fn() { "不透明度" }, sub=true)
+    ps_glyph(ic, "opacity", 14.0, fn() { 0xEAECEFFFL }, optical=desktop_tokens::Optical::Auto)
+  })
+  let _ = op_s.box(fn(sw) {
+    let _ = sw
+    .width(view::Live::Is(Some(style_slider_w)))
+    .height(view::Live::Is(Some(28.0)))
+    .shrink(view::Live::Is(0.0))
+    .lies_along(view::Live::Is(view::Lies::Middle))
+    let _ = desktop_ui::Slider(
+      sw,
+      value=fn() { active_shape_opacity().to_double() },
+      on_change=fn(v) {
+        if !shown_fill.untracked() {
+          return
+        }
+        let op = clampi(v.round().to_int(), 10, 100)
+        shape_opacity_now.set(op)
+        restyle_selected(opacity=op, coalesce_opacity=true)
+      },
+      min=10.0,
+      max=100.0,
+      step=1.0,
+      label=fn() { tr("不透明度") },
+      disabled=fn() { !live() },
+    )
+  })
+  let _ = op_s.box(fn(lbl) {
+    let _ = lbl
+    .width(view::Live::Is(Some(32.0)))
+    .height(view::Live::Is(Some(28.0)))
+    .shrink(view::Live::Is(0.0))
+    .row(view::Live::Is(true))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .lies_along(view::Live::Is(view::Lies::End))
+    let _ = lbl.box(fn(t) {
+      let _ = t
+      .words(view::Live::By(fn() { "\{active_shape_opacity()}%" }), look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 500, line: 14.0, wrap: false })
+      .words_trim(view::Live::Is(true))
+      .ink(view::Live::Is(0xEAECEFFFL))
+    })
+  })
 }
 
 fn style_has_color() -> Bool {
@@ -739,6 +958,8 @@ fn style_row(row : view::View) -> Unit {
     }
   }
   let has_color = style_has_color
+  let has_fill = style_has_fill
+  let has_size = style_has_size
   let is_hl_palette = fn() -> Bool {
     let t = tool.get()
     if t == Highlighter {
@@ -761,18 +982,32 @@ fn style_row(row : view::View) -> Unit {
     }
   }
   let init_grp = signals::untracked(active_grp)
+  let init_fill = signals::untracked(has_fill)
+  let init_sz = signals::untracked(has_size)
   let init_col = signals::untracked(has_color)
   let shown_grp : signals::Signal[Int] = signals::signal(init_grp)
+  let shown_fill : signals::Signal[Bool] = signals::signal(init_fill)
+  let shown_size : signals::Signal[Bool] = signals::signal(init_sz)
   let shown_col : signals::Signal[Bool] = signals::signal(init_col)
   let shown_hl : signals::Signal[Bool] = signals::signal(signals::untracked(is_hl_palette))
 
-  let pill_w = motion::NodeWay::new(style_pill_width(init_grp, init_col))
+  let pill_w = motion::NodeWay::new(style_pill_width(init_grp, init_fill, init_sz, init_col))
   let left_w = motion::NodeWay::new(style_left_width(init_grp))
+  let fill_w = motion::NodeWay::new(if init_fill { style_fill_w } else { 0.0 })
+  let fill_a = motion::NodeWay::new(if init_fill { 1.0 } else { 0.0 })
+  let sz_w = motion::NodeWay::new(if init_sz { style_sz_w } else { 0.0 })
+  let sz_a = motion::NodeWay::new(if init_sz { 1.0 } else { 0.0 })
+  let csec_w = motion::NodeWay::new(style_col_width(init_sz, init_col))
   let color_a = motion::NodeWay::new(if init_col { 1.0 } else { 0.0 })
+  let op_w = motion::NodeWay::new(if init_fill { style_opacity_w } else { 0.0 })
+  let op_a = motion::NodeWay::new(if init_fill { 1.0 } else { 0.0 })
 
   let shell_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
   let left_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let fill_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let sz_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
   let csec_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let op_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
 
   let _ = row.box(fn(shell) {
     shell_ref.v = Some(shell)
@@ -804,12 +1039,28 @@ fn style_row(row : view::View) -> Unit {
         sub_tool_strip(left_slot, shown_grp)
       })
 
-      let sz_w = 3.0 * 28.0 + 2.0 * bar_gap
-      let _ = clip.box(fn(sz_grp) {
-        let _ = sz_grp
-        .width(view::Live::Is(Some(sz_w)))
+      let _ = clip.box(fn(fill_slot) {
+        fill_ref.v = Some(fill_slot)
+        let _ = fill_slot
+        .width(view::Live::By(fn() { Some(fill_w.shown(fill_slot)) }))
         .height(view::Live::Is(Some(28.0)))
         .shrink(view::Live::Is(0.0))
+        .clips(view::Live::Is(true))
+        .alpha(view::Live::By(fn() { fill_a.shown(fill_slot) }))
+        .presses(view::Live::By(fn() { shown_fill.get() }))
+        fill_mode_strip(fill_slot, shown_fill)
+      })
+
+      let _ = clip.box(fn(sz_grp) {
+        sz_ref.v = Some(sz_grp)
+        let live_sz = fn() { shown_size.get() }
+        let _ = sz_grp
+        .width(view::Live::By(fn() { Some(sz_w.shown(sz_grp)) }))
+        .height(view::Live::Is(Some(28.0)))
+        .shrink(view::Live::Is(0.0))
+        .clips(view::Live::Is(true))
+        .alpha(view::Live::By(fn() { sz_a.shown(sz_grp) }))
+        .presses(view::Live::By(live_sz))
         .row(view::Live::Is(true))
         .gap(view::Live::Is(bar_gap))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -820,23 +1071,26 @@ fn style_row(row : view::View) -> Unit {
           sz_views,
           style_btn_corner,
           fn() { 0xFFFFFF3DL },
-          snap_watch=fn() { if bar_shown() { 1 } else { 0 } },
+          snap_watch=fn() { (if shown_size.get() { 2 } else { 0 }) + (if bar_shown() { 1 } else { 0 }) },
         )
         for s in 0..<3 {
           let _ = sz_grp.box(fn(b) {
             sz_views[s] = b
-            let hov = smooth_hover(b, ms=100.0)
-            tactile_press(b, sink_px=0.9)
+            let hov = smooth_hover(b, live=live_sz, ms=100.0)
+            tactile_press(b, live=live_sz, sink_px=0.9)
             let _ = b
             .width(view::Live::Is(Some(28.0)))
             .height(view::Live::Is(Some(28.0)))
             .radius(view::Live::Is(style_btn_corner))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .lies_along(view::Live::Is(view::Lies::Middle))
-            .presses(view::Live::Is(true))
-            .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+            .presses(view::Live::By(live_sz))
+            .cursor(view::Live::By(fn() { if live_sz() { Some(view::Cursor::Hand) } else { None } }))
             .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr(["细", "中", "粗"][s]))) }))
             .on_press(fn() {
+              if !shown_size.untracked() {
+                return
+              }
               tip_off()
               size_now.set(s)
               restyle_selected(s=s)
@@ -851,20 +1105,20 @@ fn style_row(row : view::View) -> Unit {
         }
       })
 
-      let col_w = bar_gap + bar_rule + bar_gap + colors.length().to_double() * 28.0 + (colors.length() - 1).to_double() * bar_gap
       let _ = clip.box(fn(csec) {
         csec_ref.v = Some(csec)
         let _ = csec
-        .width(view::Live::Is(Some(col_w)))
+        .width(view::Live::By(fn() { Some(csec_w.shown(csec)) }))
         .height(view::Live::Is(Some(28.0)))
         .shrink(view::Live::Is(0.0))
-        .padding(view::Live::Is((bar_gap, 0.0, 0.0, 0.0)))
+        .clips(view::Live::Is(true))
+        .padding(view::Live::By(fn() { if shown_size.get() { (bar_gap, 0.0, 0.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }))
         .row(view::Live::Is(true))
         .gap(view::Live::Is(bar_gap))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .alpha(view::Live::By(fn() { color_a.shown(csec) }))
         .presses(view::Live::By(fn() { shown_col.get() }))
-        bar_rule_node(csec)
+        bar_rule_node(csec, shown=fn() { shown_size.get() })
         for ci in 0..<colors.length() {
           let col_at = fn() { if shown_hl.get() { hl_colors[ci] } else { colors[ci] } }
           let _ = csec.box(fn(b) {
@@ -915,29 +1169,70 @@ fn style_row(row : view::View) -> Unit {
           })
         }
       })
+
+      let _ = clip.box(fn(op_s) {
+        op_ref.v = Some(op_s)
+        let _ = op_s
+        .width(view::Live::By(fn() { Some(op_w.shown(op_s)) }))
+        .height(view::Live::Is(Some(28.0)))
+        .shrink(view::Live::Is(0.0))
+        .clips(view::Live::Is(true))
+        .padding(view::Live::Is((bar_gap, 0.0, 4.0, 0.0)))
+        .row(view::Live::Is(true))
+        .gap(view::Live::Is(4.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .alpha(view::Live::By(fn() { op_a.shown(op_s) }))
+        .presses(view::Live::By(fn() { shown_fill.get() }))
+        opacity_slot(op_s, shown_fill)
+      })
     })
   })
 
-  row.reacts(fn() { (styling(), active_grp(), has_color(), is_hl_palette()) }, at_start=false, fn(st) {
-    let (is_on, grp, col_on, hl_on) = st
+  row.reacts(fn() { (styling(), active_grp(), has_fill(), has_size(), has_color(), is_hl_palette()) }, at_start=false, fn(st) {
+    let (is_on, grp, fill_on, sz_on, col_on, hl_on) = st
     if !is_on {
       return
     }
     shown_grp.set(grp)
+    shown_fill.set(fill_on)
+    shown_size.set(sz_on)
     shown_col.set(col_on)
     shown_hl.set(hl_on)
     let morph_spec = motion_tween(185.0, ease=ui::Ease::Out)
     match shell_ref.v {
-      Some(sh) if sh.alive() => pill_w.go(sh, style_pill_width(grp, col_on), morph_spec)
+      Some(sh) if sh.alive() => pill_w.go(sh, style_pill_width(grp, fill_on, sz_on, col_on), morph_spec)
       _ => ()
     }
     match left_ref.v {
       Some(ls) if ls.alive() => left_w.go(ls, style_left_width(grp), morph_spec)
       _ => ()
     }
+    match fill_ref.v {
+      Some(fs) if fs.alive() => {
+        fill_w.go(fs, if fill_on { style_fill_w } else { 0.0 }, morph_spec)
+        fill_a.go(fs, if fill_on { 1.0 } else { 0.0 }, motion_tween(if fill_on { 155.0 } else { 115.0 }, ease=ui::Ease::Out))
+      }
+      _ => ()
+    }
+    match sz_ref.v {
+      Some(ss) if ss.alive() => {
+        sz_w.go(ss, if sz_on { style_sz_w } else { 0.0 }, morph_spec)
+        sz_a.go(ss, if sz_on { 1.0 } else { 0.0 }, motion_tween(if sz_on { 155.0 } else { 115.0 }, ease=ui::Ease::Out))
+      }
+      _ => ()
+    }
     match csec_ref.v {
-      Some(cs) if cs.alive() =>
+      Some(cs) if cs.alive() => {
+        csec_w.go(cs, style_col_width(sz_on, col_on), morph_spec)
         color_a.go(cs, if col_on { 1.0 } else { 0.0 }, motion_tween(if col_on { 155.0 } else { 115.0 }, ease=ui::Ease::Out))
+      }
+      _ => ()
+    }
+    match op_ref.v {
+      Some(os) if os.alive() => {
+        op_w.go(os, if fill_on { style_opacity_w } else { 0.0 }, morph_spec)
+        op_a.go(os, if fill_on { 1.0 } else { 0.0 }, motion_tween(if fill_on { 155.0 } else { 115.0 }, ease=ui::Ease::Out))
+      }
       _ => ()
     }
   })

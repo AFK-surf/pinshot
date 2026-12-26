@@ -29,6 +29,8 @@ struct Mark {
   size : Int
   n : Int
   words : String
+  filled : Bool
+  opacity : Int
 }
 
 let marks : signals::Signal[Array[Mark]] = signals::signal_ref([])
@@ -52,6 +54,37 @@ let color_now : signals::Signal[Int64] = signals::signal(0xD84A2FFFL)
 let hl_color_now : signals::Signal[Int64] = signals::signal(0xFFD60AFFL)
 
 let size_now : signals::Signal[Int] = signals::signal(1)
+
+let shape_filled_now : signals::Signal[Bool] = signals::signal(false)
+
+let shape_opacity_now : signals::Signal[Int] = signals::signal(100)
+
+let opacity_undo_id : signals::Ref[Option[Int]] = signals::ref_new(None)
+
+fn is_shape_fill_tool(t : Tool) -> Bool {
+  t == Box || t == Oval
+}
+
+fn shape_alpha_byte(opacity : Int) -> Int64 {
+  let op = clampi(opacity, 10, 100)
+  if op == 100 {
+    0xFFL
+  } else {
+    ((op.to_double() * 255.0 / 100.0).round().to_int() & 0xFF).to_int64()
+  }
+}
+
+fn shape_color(m : Mark) -> Int64 {
+  (m.color & 0xFFFFFF00L) | shape_alpha_byte(m.opacity)
+}
+
+fn mark_filled_box(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> (Double, Double, Double, Double) {
+  let l = dmin(x0, x1).floor()
+  let t = dmin(y0, y1).floor()
+  let r = dmax(x0, x1).ceil()
+  let b = dmax(y0, y1).ceil()
+  (l, t, dmax(1.0, r - l), dmax(1.0, b - t))
+}
 
 fn line_pt(size : Int) -> Double {
   match size {
@@ -133,10 +166,12 @@ fn reset_marks() -> Unit {
   selected.set(None)
   undone.v = []
   done_before.v = []
+  opacity_undo_id.v = None
   hl_ocr_clear()
 }
 
 fn add_mark(m : Mark) -> Unit {
+  opacity_undo_id.v = None
   done_before.v.push(marks.untracked())
   undone.v = []
   let next = marks.untracked().copy()
@@ -154,6 +189,7 @@ fn undo() -> Bool {
     Some(_v) => _v
     None => { return false }
   }
+  opacity_undo_id.v = None
   undone.v.push(marks.untracked())
   marks.set(before)
   selected.set(None)
@@ -165,6 +201,7 @@ fn redo() -> Bool {
     Some(_v) => _v
     None => { return false }
   }
+  opacity_undo_id.v = None
   done_before.v.push(marks.untracked())
   marks.set(after)
   selected.set(None)
@@ -192,6 +229,8 @@ fn new_mark(t : Tool, pts : Array[(Double, Double)]) -> Mark {
     size: size_now.untracked(),
     n,
     words: "",
+    filled: if is_shape_fill_tool(t) { shape_filled_now.untracked() } else { false },
+    opacity: if is_shape_fill_tool(t) { clampi(shape_opacity_now.untracked(), 10, 100) } else { 100 },
   }
 }
 
@@ -235,14 +274,22 @@ fn mark_layers(m : Mark, k : Double) -> Array[pixels::VectorPath] {
     Box => {
       let (x0, y0) = m.pts[0]
       let (x1, y1) = m.pts[m.pts.length() - 1]
-      let x = dmin(x0, x1)
-      let y = dmin(y0, y1)
-      [stroke_layer(rect_path(x, y, (x1 - x0).abs(), (y1 - y0).abs()), m.color, w)]
+      let c = shape_color(m)
+      if m.filled {
+        let (x, y, rw, rh) = mark_filled_box(x0, y0, x1, y1)
+        [fill_layer(rect_path(x, y, rw, rh), c)]
+      } else {
+        let x = dmin(x0, x1)
+        let y = dmin(y0, y1)
+        [stroke_layer(rect_path(x, y, (x1 - x0).abs(), (y1 - y0).abs()), c, w)]
+      }
     }
     Oval => {
       let (x0, y0) = m.pts[0]
       let (x1, y1) = m.pts[m.pts.length() - 1]
-      [stroke_layer(oval_path(dmin(x0, x1), dmin(y0, y1), (x1 - x0).abs(), (y1 - y0).abs()), m.color, w)]
+      let c = shape_color(m)
+      let d = oval_path(dmin(x0, x1), dmin(y0, y1), (x1 - x0).abs(), (y1 - y0).abs())
+      if m.filled { [fill_layer(d, c)] } else { [stroke_layer(d, c, w)] }
     }
     Arrow => {
       let sw = w * 0.88
@@ -817,6 +864,7 @@ fn reshaped(m : Mark, hx : Int, hy : Int, x : Double, y : Double) -> Mark {
 }
 
 fn replace_mark(i : Int, m : Mark) -> Unit {
+  opacity_undo_id.v = None
   let before = marks.untracked()
   done_before.v.push(before)
   undone.v = []
@@ -827,9 +875,31 @@ fn replace_mark(i : Int, m : Mark) -> Unit {
   selected.set(Some(mark_ids.v))
 }
 
-fn restyle_selected(c? : Int64, s? : Int) -> Unit {
+fn restyle_selected(
+  c? : Int64,
+  s? : Int,
+  filled? : Bool,
+  opacity? : Int,
+  coalesce_opacity~ : Bool = false,
+) -> Unit {
   guard selected.untracked() is Some(id) && mark_index(id) is Some(i) else { return }
   let m = marks.untracked()[i]
+  let next_filled = if is_shape_fill_tool(m.tool) {
+    match filled {
+      Some(f) => f
+      None => m.filled
+    }
+  } else {
+    m.filled
+  }
+  let next_opacity = if is_shape_fill_tool(m.tool) {
+    match opacity {
+      Some(op) => clampi(op, 10, 100)
+      None => m.opacity
+    }
+  } else {
+    m.opacity
+  }
   let m2 = Mark::{
     ..m,
     color: match c {
@@ -840,9 +910,27 @@ fn restyle_selected(c? : Int64, s? : Int) -> Unit {
       Some(s) => s
       None => m.size
     },
+    filled: next_filled,
+    opacity: next_opacity,
   }
-  if m2.color != m.color || m2.size != m.size {
-    replace_mark(i, m2)
+  if m2.color == m.color && m2.size == m.size && m2.filled == m.filled && m2.opacity == m.opacity {
+    return
+  }
+  let opacity_only = m2.color == m.color && m2.size == m.size && m2.filled == m.filled && m2.opacity != m.opacity
+  if coalesce_opacity && opacity_only && opacity_undo_id.v == Some(m.id) && done_before.v.length() > 0 {
+    let next = marks.untracked().copy()
+    mark_ids.v += 1
+    next[i] = Mark::{ ..m2, id: mark_ids.v }
+    marks.set(next)
+    selected.set(Some(mark_ids.v))
+    opacity_undo_id.v = Some(mark_ids.v)
+    return
+  }
+  replace_mark(i, m2)
+  opacity_undo_id.v = if coalesce_opacity && opacity_only {
+    Some(mark_ids.v)
+  } else {
+    None
   }
 }
 
@@ -951,6 +1039,7 @@ fn erase_pen_segment(ax : Double, ay : Double, bx : Double, by : Double) -> Bool
 
 fn delete_selected() -> Bool {
   guard selected.untracked() is Some(id) && mark_index(id) is Some(i) else { return false }
+  opacity_undo_id.v = None
   let before = marks.untracked()
   done_before.v.push(before)
   undone.v = []
@@ -989,7 +1078,7 @@ fn mark_box(m : Mark, k : Double) -> (Double, Double, Double, Double) {
       (wx, wy, wx + wide + 3.0 * k, wy + size * 1.3 * lines.length().to_double())
     }
     _ => {
-      let half = if m.tool == Highlighter && m.n == 1 {
+      let half = if (m.tool == Highlighter && m.n == 1) || (m.filled && is_shape_fill_tool(m.tool)) {
         0.0
       } else {
         (if m.tool == MosaicBrush {

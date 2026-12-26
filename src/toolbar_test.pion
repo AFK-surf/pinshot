@@ -6,7 +6,7 @@ test "toolbar: the style row shows colours for the picked mark's kind, also whil
     let ms : Array[Mark] = []
     let n = r.int(1, 8)
     for i in 0..<n {
-      ms.push(Mark::{ id: 100 + i, tool: kinds[r.int(0, kinds.length() - 1)], pts: [(1.0, 2.0), (30.0, 40.0)], color: 0L, size: 1, n: 0, words: "" })
+      ms.push(Mark::{ id: 100 + i, tool: kinds[r.int(0, kinds.length() - 1)], pts: [(1.0, 2.0), (30.0, 40.0)], color: 0L, size: 1, n: 0, words: "", filled: false, opacity: 100 })
     }
     let at = r.int(0, n - 1)
     let m = ms[at]
@@ -98,6 +98,8 @@ fn overlay_tester() -> ui::Tester {
   tool.set(Move)
   hand.set(Free)
   sel.set(None)
+  shape_filled_now.set(false)
+  shape_opacity_now.set(100)
   let t = ui::Tester::tree(overlay_window, w=1920.0, h=1080.0, scale=2.0, transitions_only=false)
   t.motion_unjudged(true)
   t
@@ -107,6 +109,8 @@ fn overlay_tester_done(t : ui::Tester) -> Unit {
   sel.set(None)
   hand.set(Free)
   tool.set(Move)
+  shape_filled_now.set(false)
+  shape_opacity_now.set(100)
   reset_marks()
   overlay_root.v = None
   t.dispose()
@@ -239,9 +243,10 @@ test "toolbar: every sub-tool and colour button in the style row takes a click" 
     }
     let ks = v.kids()
     if ks.length() == 1 {
+      let (_, _, pw, ph) = v.laid_window_now()
       let (_, _, w, h) = ks[0].laid_window_now()
       match root.tree.drawn_of(ks[0].id()) {
-        Some(d) if w == 16.0 && h == 16.0 && colors.contains(d.ground) => swatches.push((d.ground, v))
+        Some(d) if pw == 28.0 && ph == 28.0 && w == 16.0 && h == 16.0 && colors.contains(d.ground) => swatches.push((d.ground, v))
         _ => ()
       }
     }
@@ -263,5 +268,100 @@ test "toolbar: every sub-tool and colour button in the style row takes a click" 
       panic("a click on a colour button did not pick its colour")
     }
   }
+  overlay_tester_done(t)
+}
+
+fn fill_strip_parts(root : view::View) -> Option[(view::View, Array[view::View])] {
+  let stack = [root]
+  while stack.length() > 0 {
+    let v = match stack.pop() {
+      Some(v) => v
+      None => break
+    }
+    let ks = v.kids()
+    if ks.length() == 3 {
+      let (_, _, tw, th) = ks[0].laid_window_now()
+      let (_, _, w1, h1) = ks[1].laid_window_now()
+      let (_, _, w2, h2) = ks[2].laid_window_now()
+      if tw == 0.0 && th == 0.0 && w1 == 28.0 && h1 == 28.0 && w2 == 28.0 && h2 == 28.0 {
+        return Some((ks[0], [ks[1], ks[2]]))
+      }
+    }
+    for k in ks {
+      stack.push(k)
+    }
+  }
+  None
+}
+
+test "toolbar: outline/fill toggle updates selected shape, hides size buttons, and Focus hides fill/opacity" {
+  let t = overlay_tester()
+  sel.set(Some(Rect::{ x: 300, y: 300, w: 1600, h: 900 }))
+  tool.set(Box)
+  t.run_shown(400.0)
+  let root = match overlay_root.v {
+    Some(v) => v
+    None => panic("no overlay root")
+  }
+  assert_true(style_has_fill())
+  assert_true(style_has_size())
+  let m = new_mark(Box, [(400.0, 400.0), (700.0, 600.0)])
+  add_mark(m)
+  t.run_shown(250.0)
+  let (_, items) = match fill_strip_parts(root) {
+    Some(p) => p
+    None => panic("no fill mode strip found")
+  }
+  let (fx, fy, fw, fh) = items[1].laid_window_now()
+  t.tap(fx + fw / 2.0, fy + fh / 2.0)
+  t.run_shown(300.0)
+  assert_true(shape_filled_now.untracked())
+  assert_true(marks.untracked()[0].filled)
+  assert_false(style_has_size())
+  let pill_filled = style_pill_width(1, true, false, true)
+  let pill_outline = style_pill_width(1, true, true, true)
+  assert_true(pill_filled < pill_outline)
+
+  let (ox, oy, ow, oh) = items[0].laid_window_now()
+  t.tap(ox + ow / 2.0, oy + oh / 2.0)
+  t.run_shown(300.0)
+  assert_false(shape_filled_now.untracked())
+  assert_false(marks.untracked()[0].filled)
+  assert_true(style_has_size())
+
+  // Find the 68x28 opacity slider wrapper and drag left to verify live Slider wiring + single undo step.
+  let mut slider_box : Option[view::View] = None
+  let stack = [root]
+  while stack.length() > 0 {
+    let v = match stack.pop() {
+      Some(v) => v
+      None => break
+    }
+    let (_, _, sw, sh) = v.laid_window_now()
+    if sw == style_slider_w && sh == 28.0 {
+      slider_box = Some(v)
+      break
+    }
+    for k in v.kids() {
+      stack.push(k)
+    }
+  }
+  let sb = match slider_box {
+    Some(v) => v
+    None => panic("no opacity slider box found")
+  }
+  let (sx, sy, sw, sh) = sb.laid_window_now()
+  let undo_before = done_before.v.length()
+  t.drag(sx + sw - 8.0, sy + sh / 2.0, sx + sw * 0.4, sy + sh / 2.0)
+  t.run_shown(200.0)
+  assert_true(shape_opacity_now.untracked() < 100 && shape_opacity_now.untracked() >= 10)
+  assert_eq(marks.untracked()[0].opacity, shape_opacity_now.untracked())
+  assert_eq(done_before.v.length(), undo_before + 1)
+
+  tool.set(Focus)
+  t.run_shown(300.0)
+  assert_false(style_has_fill())
+  assert_false(style_has_color())
+  assert_true(style_has_size())
   overlay_tester_done(t)
 }

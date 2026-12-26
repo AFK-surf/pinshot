@@ -24,7 +24,7 @@ fn test_mark(r : Rng, t : Tool) -> Mark {
   let y0 = r.double(-100.0, 1200.0).round()
   let x1 = if r.chance(10) { x0 } else { r.double(-100.0, 2000.0).round() }
   let y1 = if r.chance(10) { y0 } else { r.double(-100.0, 1200.0).round() }
-  Mark::{ id: r.int(1, 1000000), tool: t, pts: [(x0, y0), (x1, y1)], color: 0xD84A2FFFL, size: r.int(0, 2), n: 0, words: "" }
+  Mark::{ id: r.int(1, 1000000), tool: t, pts: [(x0, y0), (x1, y1)], color: 0xD84A2FFFL, size: r.int(0, 2), n: 0, words: "", filled: false, opacity: 100 }
 }
 
 test "marks: a mosaic or blur is picked by its edge with any tool, anywhere in it only with the move tool" {
@@ -112,7 +112,7 @@ test "marks: a line or pen stroke is one outline, a pen leaves out points it har
       pts.push(pts[0])
     }
     let t = if n % 3 == 0 { Line } else { Pen }
-    let m = Mark::{ id: n + 1, tool: t, pts, color: 0x2F80EDFFL, size, n: 0, words: "" }
+    let m = Mark::{ id: n + 1, tool: t, pts, color: 0x2F80EDFFL, size, n: 0, words: "", filled: false, opacity: 100 }
     let layers = mark_layers(m, k)
     if layers.length() != 1 {
       panic("a \{tool_glyph(t)} stroke drawn as \{layers.length()} layers (a seam where they meet)")
@@ -156,6 +156,8 @@ test "marks: a blur mark cuts one picture of the whole screen, the same picture 
       size,
       n: 0,
       words: "",
+      filled: false,
+      opacity: 100,
     }
     match blur_grid(m, k) {
       Some(g0) => {
@@ -201,7 +203,7 @@ test "marks: a mosaic brush covers the same squares as checking every square aga
       y += r.double(-80.0, 80.0)
       pts.push((x, y))
     }
-    let m = Mark::{ id: 1, tool: MosaicBrush, pts, color: 0L, size, n: 0, words: "" }
+    let m = Mark::{ id: 1, tool: MosaicBrush, pts, color: 0L, size, n: 0, words: "", filled: false, opacity: 100 }
     let cell = dmax(2.0, (mosaic_pt(size) * k).round()).to_int()
     let rad = mosaic_brush_pt(size) * k / 2.0
     let half = cell.to_double() / 2.0
@@ -260,7 +262,7 @@ test "snap45" {
 }
 
 test "mark hit" {
-  let line = Mark::{ id: 1, tool: Line, pts: [(0.0, 0.0), (100.0, 0.0)], color: 0L, size: 1, n: 0, words: "" }
+  let line = Mark::{ id: 1, tool: Line, pts: [(0.0, 0.0), (100.0, 0.0)], color: 0L, size: 1, n: 0, words: "", filled: false, opacity: 100 }
   assert_true(mark_hit(line, 50.0, 4.0, 1.0, false))
   assert_false(mark_hit(line, 50.0, 30.0, 1.0, false))
   let box = Mark::{ ..line, tool: Box, pts: [(0.0, 0.0), (100.0, 100.0)] }
@@ -275,7 +277,7 @@ test "mark hit" {
 }
 
 test "oval hit: a flat ellipse does not grab presses past its ends" {
-  let m = Mark::{ id: 1, tool: Oval, pts: [(0.0, 0.0), (200.0, 20.0)], color: 0L, size: 1, n: 0, words: "" }
+  let m = Mark::{ id: 1, tool: Oval, pts: [(0.0, 0.0), (200.0, 20.0)], color: 0L, size: 1, n: 0, words: "", filled: false, opacity: 100 }
   assert_false(mark_hit(m, 230.0, 10.0, 1.0, false))
   assert_false(mark_hit(m, 230.0, 10.0, 1.0, true))
   assert_true(mark_hit(m, 200.0, 10.0, 1.0, false))
@@ -297,10 +299,105 @@ test "split_pen_erased" {
 }
 
 test "reshaped" {
-  let box = Mark::{ id: 1, tool: Box, pts: [(0.0, 0.0), (100.0, 100.0)], color: 0L, size: 1, n: 0, words: "" }
+  let box = Mark::{ id: 1, tool: Box, pts: [(0.0, 0.0), (100.0, 100.0)], color: 0L, size: 1, n: 0, words: "", filled: false, opacity: 100 }
   let b = reshaped(box, 1, 0, 150.0, -20.0)
   assert_true(b.pts.length() == 2 && b.pts[0].0 == 0.0 && b.pts[0].1 == -20.0 && b.pts[1].0 == 150.0 && b.pts[1].1 == 100.0)
   let line = Mark::{ ..box, tool: Line }
   let l = reshaped(line, 1, 1, 30.0, 40.0)
   assert_true(l.pts.length() == 2 && l.pts[0].0 == 0.0 && l.pts[0].1 == 0.0 && l.pts[1].0 == 30.0 && l.pts[1].1 == 40.0)
+}
+
+test "marks: filled box snaps outward to whole pixels and uses fill_layer with exact alpha" {
+  assert_eq(shape_alpha_byte(100), 0xFFL)
+  assert_eq(shape_alpha_byte(10), 26L)
+  assert_eq(shape_alpha_byte(50), 128L)
+  assert_eq(shape_alpha_byte(150), 0xFFL)
+  assert_eq(shape_alpha_byte(0), 26L)
+
+  let box = Mark::{
+    id: 1,
+    tool: Box,
+    pts: [(10.2, 20.8), (50.1, 60.3)],
+    color: 0x111214FFL,
+    size: 2,
+    n: 0,
+    words: "",
+    filled: true,
+    opacity: 100,
+  }
+  let layers = mark_layers(box, 2.0)
+  assert_eq(layers.length(), 1)
+  assert_eq(layers[0].fill, 0x111214FFL)
+  assert_eq(layers[0].stroke, 0L)
+  assert_eq(layers[0].width, 0.0)
+  assert_eq(layers[0].d, rect_path(10.0, 20.0, 41.0, 41.0))
+
+  let (bx0, by0, bx1, by1) = mark_box(box, 2.0)
+  assert_true(bx0 == 10.2 && by0 == 20.8 && bx1 == 50.1 && by1 == 60.3)
+
+  let box_alpha = Mark::{ ..box, color: 0xD84A2FFFL, opacity: 50 }
+  let la = mark_layers(box_alpha, 1.0)
+  assert_eq(la.length(), 1)
+  assert_eq(la[0].fill, 0xD84A2F80L)
+
+  let box_outline_alpha = Mark::{ ..box_alpha, filled: false, opacity: 40 }
+  let lo = mark_layers(box_outline_alpha, 1.0)
+  assert_eq(lo.length(), 1)
+  assert_eq(lo[0].fill, 0L)
+  assert_eq(lo[0].stroke, 0xD84A2F66L)
+
+  let oval = Mark::{ ..box, tool: Oval, pts: [(20.0, 30.0), (100.0, 90.0)], opacity: 45 }
+  let ov = mark_layers(oval, 1.0)
+  assert_eq(ov.length(), 1)
+  assert_eq(ov[0].fill, 0x11121473L)
+  assert_eq(ov[0].stroke, 0L)
+
+  // Filled shapes are hit inside only with Move, edge-only with drawing tools.
+  assert_true(mark_hit(box, 30.0, 40.0, 1.0, true))
+  assert_false(mark_hit(box, 30.0, 40.0, 1.0, false))
+  assert_true(mark_hit(oval, 60.0, 60.0, 1.0, true))
+  assert_false(mark_hit(oval, 60.0, 60.0, 1.0, false))
+}
+
+test "marks: opacity slider drags coalesce into one undo step and reset on other edits" {
+  let saved_fill = shape_filled_now.untracked()
+  let saved_op = shape_opacity_now.untracked()
+  reset_marks()
+  shape_filled_now.set(true)
+  shape_opacity_now.set(100)
+  let m = new_mark(Box, [(10.0, 10.0), (120.0, 80.0)])
+  assert_true(m.filled && m.opacity == 100)
+  add_mark(m)
+  assert_eq(done_before.v.length(), 1)
+
+  restyle_selected(opacity=90, coalesce_opacity=true)
+  let id1 = marks.untracked()[0].id
+  restyle_selected(opacity=70, coalesce_opacity=true)
+  let id2 = marks.untracked()[0].id
+  restyle_selected(opacity=45, coalesce_opacity=true)
+  let cur = marks.untracked()[0]
+  assert_true(cur.id != id1 && id2 != id1)
+  assert_eq(cur.opacity, 45)
+  assert_eq(done_before.v.length(), 2)
+  assert_true(selected.untracked() == Some(cur.id))
+
+  // Changing fill resets coalescing; next opacity edit pushes a fresh undo step.
+  restyle_selected(filled=false)
+  assert_eq(done_before.v.length(), 3)
+  restyle_selected(opacity=80, coalesce_opacity=true)
+  assert_eq(done_before.v.length(), 4)
+  assert_eq(marks.untracked()[0].opacity, 80)
+
+  assert_true(undo())
+  assert_false(marks.untracked()[0].filled)
+  assert_eq(marks.untracked()[0].opacity, 45)
+  assert_true(undo())
+  assert_true(marks.untracked()[0].filled)
+  assert_eq(marks.untracked()[0].opacity, 45)
+  assert_true(undo())
+  assert_eq(marks.untracked()[0].opacity, 100)
+
+  shape_filled_now.set(saved_fill)
+  shape_opacity_now.set(saved_op)
+  reset_marks()
 }
