@@ -633,6 +633,14 @@ static void mp4_mux_tests() {
     int64_t s_skip = 0, s_keep = 0, s_rel = 0;
     assert(rec_trim_stereo_pcm_hns(480, 10000000LL - 100LL, 10000000LL, 20000000LL, &s_skip, &s_keep, &s_rel) == 1);
     assert(s_skip == 1 && s_keep == 479);
+
+    /* (d) Stateless untimed packet drop window after resume (resume=2000ms, pkt_dur=10ms -> guard=20ms) */
+    int64_t r2 = 2000LL * 10000LL;
+    int64_t d10 = 10LL * 10000LL;
+    assert(rec_drop_untimed_after_resume_hns(2001LL * 10000LL, r2, d10) == 1);
+    assert(rec_drop_untimed_after_resume_hns(2011LL * 10000LL, r2, d10) == 1);
+    assert(rec_drop_untimed_after_resume_hns(2025LL * 10000LL, r2, d10) == 0);
+    assert(rec_drop_untimed_after_resume_hns(60000LL * 10000LL, r2, d10) == 0);
   }
 }
 

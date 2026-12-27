@@ -95,6 +95,15 @@ static inline int rec_trim_pause_packet_hns(int64_t total_frames, int64_t rate, 
   return 1;
 }
 
+/* Drop an untimed packet (TIMESTAMP_ERROR / qpc_pos == 0) only while it could still
+ * contain samples captured before resume_hns (packet duration + 10 ms jitter margin).
+ */
+static inline int rec_drop_untimed_after_resume_hns(int64_t now_hns, int64_t resume_hns,
+                                                    int64_t pkt_dur_hns) {
+  if (resume_hns <= 0) return 0;
+  return (now_hns - resume_hns) < (pkt_dur_hns + 100000LL);
+}
+
 /* Sanity-clamp packet PTS (us) against wall/recording fallback (us): if drift exceeds +-5 s, use fallback. */
 static inline int64_t rec_clamp_mic_pts_us(int64_t pts_us, int64_t fallback_us) {
   int64_t diff = pts_us - fallback_us;

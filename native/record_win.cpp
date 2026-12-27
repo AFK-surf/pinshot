@@ -1504,7 +1504,6 @@ struct RecPauseClock {
   LONGLONG pause_began = 0;
   LONGLONG paused_ticks = 0;
   LONGLONG last_resume_ticks = 0;
-  uint64_t resume_gen = 0;
 
   void set_paused(bool on, LONGLONG now_ticks) {
     AcquireSRWLockExclusive(&lock);
@@ -1516,7 +1515,6 @@ struct RecPauseClock {
         if (now_ticks > pause_began) paused_ticks += (now_ticks - pause_began);
         paused = false;
         last_resume_ticks = now_ticks;
-        resume_gen++;
       }
     }
     ReleaseSRWLockExclusive(&lock);
@@ -1532,13 +1530,12 @@ struct RecPauseClock {
   }
 
   void snapshot(LONGLONG now_ticks, bool &out_paused, bool &out_frozen, LONGLONG &out_paused_ticks,
-                LONGLONG &out_last_resume_ticks, uint64_t *out_resume_gen = NULL) {
+                LONGLONG &out_last_resume_ticks) {
     AcquireSRWLockShared(&lock);
     out_paused = paused;
     out_frozen = frozen;
     out_paused_ticks = paused_ticks;
     out_last_resume_ticks = last_resume_ticks;
-    if (out_resume_gen) *out_resume_gen = resume_gen;
     if (paused && !frozen && now_ticks > pause_began) out_paused_ticks += (now_ticks - pause_began);
     ReleaseSRWLockShared(&lock);
   }
@@ -1632,7 +1629,6 @@ struct SysAudioPump {
     std::vector<int16_t> pcm_out;
     float prev_l = 0.0f, prev_r = 0.0f;
 
-    uint64_t drained_resume_gen = 0;
     while (WaitForSingleObject(self->stop_ev, 10) == WAIT_TIMEOUT) {
       if (sil_client && sil_render && sil_buf_frames > 0) {
         UINT32 pad = 0;
@@ -1645,7 +1641,6 @@ struct SysAudioPump {
         }
       }
 
-      uint64_t batch_drain_gen = 0;
       UINT32 pkt_len = 0;
       while (SUCCEEDED(cap->GetNextPacketSize(&pkt_len)) && pkt_len > 0) {
         BYTE *data = NULL;
@@ -1656,18 +1651,17 @@ struct SysAudioPump {
 
         bool paused = false, frozen = false;
         LONGLONG pt = 0, resume_t = 0;
-        uint64_t rgen = 0;
+        LARGE_INTEGER now = {};
         if (self->pause_clock) {
-          LARGE_INTEGER now;
           QueryPerformanceCounter(&now);
-          self->pause_clock->snapshot(now.QuadPart, paused, frozen, pt, resume_t, &rgen);
+          self->pause_clock->snapshot(now.QuadPart, paused, frozen, pt, resume_t);
         }
         bool drop_pkt = paused || frozen || num_frames == 0;
         UINT32 skip_frames = 0;
         UINT32 keep_frames = num_frames;
-        if (!drop_pkt && resume_t > 0) {
-          if ((flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) == 0 && qpc_pos > 0 && self->qpf > 0) {
-            int64_t resume_hns = rec_ticks_to_hns(resume_t, self->qpf);
+        if (!drop_pkt && resume_t > 0 && self->qpf > 0) {
+          int64_t resume_hns = rec_ticks_to_hns(resume_t, self->qpf);
+          if ((flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) == 0 && qpc_pos > 0) {
             int64_t skip_f = 0, keep_f = 0;
             if (!rec_trim_pause_packet_hns((int64_t)num_frames, (int64_t)src_rate, (int64_t)qpc_pos, resume_hns,
                                            &skip_f, &keep_f, NULL)) {
@@ -1676,9 +1670,12 @@ struct SysAudioPump {
               skip_frames = (UINT32)skip_f;
               keep_frames = (UINT32)keep_f;
             }
-          } else if (rgen != drained_resume_gen) {
-            drop_pkt = true;
-            batch_drain_gen = rgen;
+          } else {
+            int64_t now_hns = rec_ticks_to_hns(now.QuadPart, self->qpf);
+            int64_t pkt_dur_hns = src_rate > 0 ? (((int64_t)num_frames * 10000000LL) / src_rate) : 0;
+            if (rec_drop_untimed_after_resume_hns(now_hns, resume_hns, pkt_dur_hns)) {
+              drop_pkt = true;
+            }
           }
         }
         if (!drop_pkt && keep_frames > 0) {
@@ -1746,7 +1743,6 @@ struct SysAudioPump {
         }
         cap->ReleaseBuffer(num_frames);
       }
-      if (batch_drain_gen > drained_resume_gen) drained_resume_gen = batch_drain_gen;
     }
 
     cleanup();
@@ -1794,20 +1790,19 @@ struct MicAudioPump {
   int64_t lost_at_ms = -1;
 
   int64_t current_rec_ms(bool *out_paused = NULL, bool *out_frozen = NULL, LONGLONG *out_paused_ticks = NULL,
-                         LONGLONG *out_last_resume_ticks = NULL, uint64_t *out_resume_gen = NULL) const {
+                         LONGLONG *out_last_resume_ticks = NULL, LONGLONG *out_now_ticks = NULL) const {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     bool paused = false;
     bool frozen = false;
     LONGLONG pt = 0;
     LONGLONG rt = 0;
-    uint64_t rgen = 0;
-    if (pause_clock) pause_clock->snapshot(now.QuadPart, paused, frozen, pt, rt, &rgen);
+    if (pause_clock) pause_clock->snapshot(now.QuadPart, paused, frozen, pt, rt);
     if (out_paused) *out_paused = paused;
     if (out_frozen) *out_frozen = frozen;
     if (out_paused_ticks) *out_paused_ticks = pt;
     if (out_last_resume_ticks) *out_last_resume_ticks = rt;
-    if (out_resume_gen) *out_resume_gen = rgen;
+    if (out_now_ticks) *out_now_ticks = now.QuadPart;
     LONGLONG elapsed = now.QuadPart - t_start - pt;
     if (elapsed < 0) elapsed = 0;
     return rec_ticks_to_hns(elapsed, qpf > 0 ? qpf : 1) / 10000LL;
@@ -1929,21 +1924,19 @@ struct MicAudioPump {
       ULONGLONG last_pkt_tick = open_tick;
       bool got_pkt_this_open = false;
       bool dev_lost = false;
-      uint64_t drained_resume_gen = 0;
       while (WaitForSingleObject(self->stop_ev, 10) == WAIT_TIMEOUT && !tl.failed) {
         bool paused = false;
         bool frozen = false;
         LONGLONG pt = 0;
         LONGLONG resume_t = 0;
-        uint64_t rgen = 0;
-        int64_t rec_ms = self->current_rec_ms(&paused, &frozen, &pt, &resume_t, &rgen);
+        LONGLONG now_t = 0;
+        int64_t rec_ms = self->current_rec_ms(&paused, &frozen, &pt, &resume_t, &now_t);
         UINT32 pkt_len = 0;
         HRESULT hr = cap->GetNextPacketSize(&pkt_len);
         if (FAILED(hr)) {
           dev_lost = true;
           break;
         }
-        uint64_t batch_drain_gen = 0;
         while (pkt_len > 0) {
           BYTE *data = NULL;
           UINT32 num_frames = 0;
@@ -1956,7 +1949,7 @@ struct MicAudioPump {
           }
           got_pkt_this_open = true;
           last_pkt_tick = GetTickCount64();
-          rec_ms = self->current_rec_ms(&paused, &frozen, &pt, &resume_t, &rgen);
+          rec_ms = self->current_rec_ms(&paused, &frozen, &pt, &resume_t, &now_t);
           if (!paused && !frozen && num_frames > 0) {
             const int16_t *samples = NULL;
             if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data) {
@@ -1989,9 +1982,13 @@ struct MicAudioPump {
                 int64_t raw_pts_us = (qpc_hns - start_hns - paused_hns) / 10LL;
                 pts_us = rec_clamp_mic_pts_us(raw_pts_us, fallback_us);
               }
-            } else if (resume_t > 0 && rgen != drained_resume_gen) {
-              drop_pkt = true;
-              batch_drain_gen = rgen;
+            } else if (resume_t > 0 && self->qpf > 0) {
+              int64_t now_hns = rec_ticks_to_hns(now_t, self->qpf);
+              int64_t resume_hns = rec_ticks_to_hns(resume_t, self->qpf);
+              int64_t pkt_dur_hns = ((int64_t)num_frames * 10000000LL) / REC_AUDIO_RATE;
+              if (rec_drop_untimed_after_resume_hns(now_hns, resume_hns, pkt_dur_hns)) {
+                drop_pkt = true;
+              }
             }
             if (!drop_pkt && keep_frames > 0) {
               if (rec_mic_timeline_write(&tl, pts_us, samples, (size_t)keep_frames) < 0) {
@@ -2012,7 +2009,6 @@ struct MicAudioPump {
             break;
           }
         }
-        if (batch_drain_gen > drained_resume_gen) drained_resume_gen = batch_drain_gen;
         if (dev_lost || tl.failed) break;
         ULONGLONG now_tick = GetTickCount64();
         int64_t tick_ms = self->current_rec_ms(&paused, &frozen);
