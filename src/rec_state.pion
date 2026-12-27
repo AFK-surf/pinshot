@@ -29,6 +29,11 @@ fn RecPhase::can_edit(self : RecPhase) -> Bool {
   self.has_master() && self != RecPhase::Exporting
 }
 
+struct RecMicDevice {
+  id : String
+  name : String
+}
+
 struct RecSession {
   part : signals::Signal[Rect]
   mut mon : Rect
@@ -38,9 +43,28 @@ struct RecSession {
   fps : signals::Signal[Int]
   cursor : signals::Signal[Bool]
   audio : signals::Signal[Bool]
+  mic : signals::Signal[Bool]
+  mic_id : signals::Signal[String]
+  mic_name : signals::Signal[String]
+  mic_perm : signals::Signal[Int]
+  mic_asking : signals::Signal[Bool]
+  mut mic_perm_req_gen : Int
+  mut mic_perm_pending_gen : Int
+  mut mic_devices : Array[RecMicDevice]
+  mic_devices_ver : signals::Signal[Int]
+  mic_default_id : signals::Signal[String]
+  mic_default_name : signals::Signal[String]
+  rec_has_mic : signals::Signal[Bool]
+  mic_level : signals::Signal[Double]
+  mic_status : signals::Signal[Int]
+  mut mic_silent_shown : Bool
+  mut mic_lost_shown : Bool
   input : signals::Signal[Bool]
   master_bytes : signals::Signal[Double]
   master_audio : signals::Signal[Bool]
+  master_audio_mask : signals::Signal[Int]
+  mic_had_sound : signals::Signal[Bool]
+  mic_lost_ms : signals::Signal[Int]
   codec : signals::Signal[String]
   err : signals::Signal[String]
   preview_key : signals::Signal[String]
@@ -65,9 +89,28 @@ let rec : RecSession = RecSession::{
   fps: signals::signal(60),
   cursor: signals::signal(true),
   audio: signals::signal(false),
+  mic: signals::signal(false),
+  mic_id: signals::signal(""),
+  mic_name: signals::signal(""),
+  mic_perm: signals::signal(1),
+  mic_asking: signals::signal(false),
+  mic_perm_req_gen: 0,
+  mic_perm_pending_gen: 0,
+  mic_devices: [],
+  mic_devices_ver: signals::signal(0),
+  mic_default_id: signals::signal(""),
+  mic_default_name: signals::signal(""),
+  rec_has_mic: signals::signal(false),
+  mic_level: signals::signal(0.0),
+  mic_status: signals::signal(0),
+  mic_silent_shown: false,
+  mic_lost_shown: false,
   input: signals::signal(false),
   master_bytes: signals::signal(0.0),
   master_audio: signals::signal(false),
+  master_audio_mask: signals::signal(0),
+  mic_had_sound: signals::signal(true),
+  mic_lost_ms: signals::signal(-1),
   codec: signals::signal(""),
   err: signals::signal(""),
   preview_key: signals::signal(""),
@@ -89,17 +132,23 @@ struct RecWindows {
   mut fit_focus : Bool
   discard_up : signals::Signal[Bool]
   mut fps_wid : Int
+  mut mic_wid : Int
   mut size_wid : Int
   mut size_placed : (Int, Int, Int, Int)
   mut root : Option[view::View]
   mut content : Option[view::View]
   mut shell : Option[view::View]
+  mut mic_chip : Option[view::View]
   mut from_bar : Option[(Double, Double, Double, Double)]
   mut closing_overlay : Bool
   morph_in : signals::Signal[Bool]
   mut handoff_cancel : () -> Unit
   mut placed_size : (Int, Int)
   confirm_discard : signals::Signal[Bool]
+  confirm_no_mic : signals::Signal[Bool]
+  mut no_mic_cancel : () -> Unit
+  mic_banner : signals::Signal[String]
+  mut mic_banner_cancel : () -> Unit
   opts_open : signals::Signal[Bool]
   vid_w : signals::Signal[Double]
   vid_h : signals::Signal[Double]
@@ -110,6 +159,10 @@ struct RecWindows {
   tips : kit::TipLayer
   fps_open : signals::Signal[Bool]
   fps_up : signals::Signal[Bool]
+  mic_open : signals::Signal[Bool]
+  mic_up : signals::Signal[Bool]
+  mic_focus_idx : signals::Signal[Int]
+  mut mic_skip_native_refresh : Bool
   aspect_open : signals::Signal[Bool]
   mut shrink_cancel : () -> Unit
 }
@@ -120,17 +173,23 @@ let rec_ui : RecWindows = RecWindows::{
   fit_focus: false,
   discard_up: signals::signal(false),
   fps_wid: 0,
+  mic_wid: 0,
   size_wid: 0,
   size_placed: (0, 0, 0, 0),
   root: None,
   content: None,
   shell: None,
+  mic_chip: None,
   from_bar: None,
   closing_overlay: false,
   morph_in: signals::signal(false),
   handoff_cancel: fn() {},
   placed_size: (0, 0),
   confirm_discard: signals::signal(false),
+  confirm_no_mic: signals::signal(false),
+  no_mic_cancel: fn() {},
+  mic_banner: signals::signal(""),
+  mic_banner_cancel: fn() {},
   opts_open: signals::signal(false),
   vid_w: signals::signal(0.0),
   vid_h: signals::signal(0.0),
@@ -141,6 +200,10 @@ let rec_ui : RecWindows = RecWindows::{
   tips: kit::TipLayer::new(),
   fps_open: signals::signal(false),
   fps_up: signals::signal(false),
+  mic_open: signals::signal(false),
+  mic_up: signals::signal(false),
+  mic_focus_idx: signals::signal(0),
+  mic_skip_native_refresh: false,
   aspect_open: signals::signal(false),
   shrink_cancel: fn() {},
 }
@@ -151,10 +214,12 @@ struct RecOutput {
   scale : signals::Signal[Int]
   gif_scale : signals::Signal[Int]
   gif_fps : signals::Signal[Int]
+  audio_mode : signals::Signal[Int]
   bytes : signals::Signal[Double]
   pct : signals::Signal[Int]
   path : signals::Signal[String]
   exports : Map[String, (String, Double)]
+  used_paths : Array[String]
   exports_ver : signals::Signal[Int]
   mut exporting_key : String
   mut copy_after_export : Bool
@@ -170,10 +235,12 @@ let output : RecOutput = RecOutput::{
   scale: signals::signal(0),
   gif_scale: signals::signal(1080),
   gif_fps: signals::signal(15),
+  audio_mode: signals::signal(0),
   bytes: signals::signal(0.0),
   pct: signals::signal(0),
   path: signals::signal(""),
   exports: Map::new(),
+  used_paths: [],
   exports_ver: signals::signal(0),
   exporting_key: "",
   copy_after_export: false,
@@ -411,12 +478,357 @@ fn rec_trim_frame_shown(key : String) -> Unit {
   }
 }
 
-fn rec_combo_key(fmt : Int, qual : Int, max_side : Int, gif_fps : Int) -> String {
+fn rec_pops_close(keep~ : String = "") -> Unit {
+  if keep != "fps" && rec_ui.fps_open.untracked() {
+    rec_ui.fps_open.set(false)
+  }
+  if keep != "aspect" && rec_ui.aspect_open.untracked() {
+    rec_ui.aspect_open.set(false)
+  }
+  if keep != "mic" && rec_ui.mic_open.untracked() {
+    rec_ui.mic_open.set(false)
+  }
+}
+
+fn rec_any_pop_open() -> Bool {
+  rec_ui.fps_open.get() || rec_ui.aspect_open.get() || rec_ui.mic_open.get()
+}
+
+fn rec_mic_short_name(raw : String) -> String {
+  let trimmed = raw.trim()
+  if !is_mac() {
+    return trimmed
+  }
+  let mut s = trimmed
+  for suffix in [" 麦克风", "麦克风", " Microphone", "Microphone"] {
+    if s.ends_with(suffix) {
+      let next = str_slice_bytes(s, 0, s.length() - suffix.length()).trim()
+      if next != "" {
+        s = next
+      }
+      break
+    }
+  }
+  s
+}
+
+fn rec_mic_parse_devices(raw : String) -> (String, String, Array[RecMicDevice]) {
+  let devs : Array[RecMicDevice] = []
+  match json_of(raw) {
+    Some(json::JsonValue::JObj(o)) => {
+      let def_id = jstr(o, "default_id", "")
+      let def_name = jstr(o, "default_name", "")
+      match jget(o, "devices") {
+        Some(json::JsonValue::JArr(arr)) => {
+          for item in arr {
+            match item {
+              json::JsonValue::JObj(d) => {
+                let id = jstr(d, "id", "")
+                let name = jstr(d, "name", "")
+                if id != "" && name != "" {
+                  devs.push(RecMicDevice::{ id, name })
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      (def_id, def_name, devs)
+    }
+    _ => ("", "", devs)
+  }
+}
+
+fn rec_mic_devices_get() -> Array[RecMicDevice] {
+  let _ = rec.mic_devices_ver.get()
+  rec.mic_devices
+}
+
+fn rec_mic_devices_now() -> Array[RecMicDevice] {
+  rec.mic_devices
+}
+
+fn rec_mic_devices_set(devs : Array[RecMicDevice]) -> Unit {
+  rec.mic_devices = devs
+  rec.mic_devices_ver.set(rec.mic_devices_ver.untracked() + 1)
+}
+
+fn rec_mic_refresh_devices() -> Unit {
+  let (def_id, def_name, devs) = rec_mic_parse_devices(ps_mic_devices())
+  let sel_id = rec.mic_id.untracked()
+  let mut updated_name = rec.mic_name.untracked()
+  if sel_id != "" {
+    for d in devs {
+      if d.id == sel_id {
+        updated_name = d.name
+        break
+      }
+    }
+  }
+  signals::start_batch()
+  rec.mic_default_id.set(def_id)
+  rec.mic_default_name.set(def_name)
+  rec_mic_devices_set(devs)
+  if updated_name != rec.mic_name.untracked() {
+    rec.mic_name.set(updated_name)
+  }
+  signals::end_batch()
+}
+
+fn rec_mic_refresh_state() -> Unit {
+  let perm = unsafe { ps_mic_perm() }
+  rec.mic_perm.set(perm)
+  rec_mic_refresh_devices()
+}
+
+fn rec_mic_selected_present() -> Bool {
+  let devs = rec_mic_devices_get()
+  let id = rec.mic_id.get()
+  if id == "" {
+    return devs.length() > 0
+  }
+  for d in devs {
+    if d.id == id {
+      return true
+    }
+  }
+  false
+}
+
+fn rec_mic_active_device_name() -> String {
+  let devs = rec_mic_devices_get()
+  let id = rec.mic_id.get()
+  if id != "" {
+    for d in devs {
+      if d.id == id {
+        return d.name
+      }
+    }
+  }
+  let dn = rec.mic_default_name.get()
+  if dn != "" {
+    return dn
+  }
+  if devs.length() > 0 {
+    return devs[0].name
+  }
+  ""
+}
+
+fn rec_mic_ready_kind() -> Int {
+  if rec.mic_asking.get() {
+    return 1
+  }
+  if !rec.mic.get() {
+    return 0
+  }
+  if rec.mic_perm.get() != 1 {
+    return 2
+  }
+  if rec_mic_devices_get().length() == 0 {
+    return 3
+  }
+  if rec.mic_id.get() != "" && !rec_mic_selected_present() {
+    return 4
+  }
+  5
+}
+
+fn rec_open_mic_settings() -> Unit {
+  if is_mac() {
+    let _ = hostapi::open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+  } else if is_win() {
+    let _ = hostapi::open_url("ms-settings:privacy-microphone")
+  }
+}
+
+fn rec_mic_toggle_click() -> Unit {
+  rec_pops_close()
+  rec_disarm_no_mic()
+  if rec.mic_asking.untracked() {
+    return
+  }
+  if rec.mic.untracked() {
+    rec.mic.set(false)
+    save_settings()
+    return
+  }
+  let perm = unsafe { ps_mic_perm() }
+  rec.mic_perm.set(perm)
+  if perm == 0 {
+    rec.mic_perm_req_gen += 1
+    rec.mic_perm_pending_gen = rec.mic_perm_req_gen
+    rec.mic_asking.set(true)
+    unsafe { ps_mic_request_perm() }
+  } else {
+    rec.mic.set(true)
+    rec_mic_refresh_devices()
+    save_settings()
+  }
+}
+
+fn rec_mic_enable_click() -> Unit {
+  rec_pops_close()
+  rec_disarm_no_mic()
+  if rec.mic_asking.untracked() {
+    return
+  }
+  let perm = rec.mic_perm.untracked()
+  if perm == 0 {
+    rec.mic_perm_req_gen += 1
+    rec.mic_perm_pending_gen = rec.mic_perm_req_gen
+    rec.mic_asking.set(true)
+    unsafe { ps_mic_request_perm() }
+  } else {
+    rec_open_mic_settings()
+  }
+}
+
+fn rec_mic_perm_told(perm : Int, req_gen~ : Int = -1) -> Unit {
+  if req_gen >= 0 && req_gen != rec.mic_perm_req_gen {
+    return
+  }
+  if !rec.mic_asking.untracked() || rec.mic_perm_pending_gen == 0 || rec.mic_perm_pending_gen != rec.mic_perm_req_gen {
+    return
+  }
+  rec.mic_perm_pending_gen = 0
+  signals::start_batch()
+  rec.mic_asking.set(false)
+  rec.mic_perm.set(perm)
+  if perm == 1 {
+    rec.mic.set(true)
+    signals::end_batch()
+    rec_mic_refresh_devices()
+    save_settings()
+  } else {
+    rec.mic.set(false)
+    signals::end_batch()
+    save_settings()
+  }
+}
+
+fn rec_mic_unavailable_now() -> Bool {
+  rec.mic.untracked() &&
+    (rec.mic_asking.untracked() || rec.mic_perm.untracked() != 1 || rec_mic_devices_now().length() == 0)
+}
+
+fn rec_disarm_no_mic() -> Unit {
+  (rec_ui.no_mic_cancel)()
+  rec_ui.no_mic_cancel = fn() {}
+  if rec_ui.confirm_no_mic.untracked() {
+    rec_ui.confirm_no_mic.set(false)
+  }
+}
+
+fn rec_arm_no_mic() -> Unit {
+  rec_ui.discard_up.set(rec_fps_should_open_up())
+  rec_ui.confirm_no_mic.set(true)
+  (rec_ui.no_mic_cancel)()
+  match rec_ui.root {
+    Some(root) =>
+      rec_ui.no_mic_cancel = root.at_moment(
+        root.cause_at() + 3000.0,
+        fn() {
+          rec_ui.no_mic_cancel = fn() {}
+          rec_ui.confirm_no_mic.set(false)
+        },
+        later=true,
+      )
+    None => ()
+  }
+}
+
+fn rec_clear_mic_banner() -> Unit {
+  (rec_ui.mic_banner_cancel)()
+  rec_ui.mic_banner_cancel = fn() {}
+  if rec_ui.mic_banner.untracked() != "" {
+    rec_ui.mic_banner.set("")
+  }
+}
+
+fn rec_show_mic_banner(msg : String) -> Unit {
+  rec_ui.discard_up.set(rec_fps_should_open_up())
+  rec_ui.mic_banner.set(msg)
+  (rec_ui.mic_banner_cancel)()
+  match rec_ui.root {
+    Some(root) =>
+      rec_ui.mic_banner_cancel = root.at_moment(
+        root.cause_at() + 5000.0,
+        fn() {
+          rec_ui.mic_banner_cancel = fn() {}
+          rec_ui.mic_banner.set("")
+        },
+        later=true,
+      )
+    None => ()
+  }
+}
+
+fn rec_mic_level_told(level : Double, status : Int) -> Unit {
+  if rec_ui.wid == 0 || !rec.rec_has_mic.untracked() {
+    return
+  }
+  let ph = rec.phase.untracked()
+  if ph != RecPhase::Recording && ph != RecPhase::Paused {
+    return
+  }
+  if ph == RecPhase::Paused {
+    signals::start_batch()
+    rec.mic_level.set(0.0)
+    if status == 2 {
+      rec.mic_status.set(2)
+    }
+    signals::end_batch()
+    return
+  }
+  let prev = rec.mic_status.untracked()
+  signals::start_batch()
+  rec.mic_level.set(clamp(level, 0.0, 1.0))
+  rec.mic_status.set(status)
+  signals::end_batch()
+  if status == 1 && prev != 1 && !rec.mic_silent_shown {
+    rec.mic_silent_shown = true
+    rec_show_mic_banner(tr("麦克风没声音，看看是不是静音了"))
+  } else if status == 2 && prev != 2 && !rec.mic_lost_shown {
+    rec.mic_lost_shown = true
+    rec_show_mic_banner(tr("麦克风断开了，后面没有人声"))
+  }
+}
+
+fn rec_eff_audio_mode_for(fmt : Int, mask : Int, mode : Int) -> Int {
+  if fmt == 2 || mask == 0 {
+    return 4
+  }
+  if mask == 1 {
+    return if mode == 4 { 4 } else { 3 }
+  }
+  if mask == 2 {
+    return if mode == 4 { 4 } else { 2 }
+  }
+  clampi(mode, 0, 4)
+}
+
+fn rec_eff_audio_mode(fmt : Int) -> Int {
+  rec_eff_audio_mode_for(fmt, rec.master_audio_mask.get(), output.audio_mode.get())
+}
+
+fn rec_eff_audio_mode_now(fmt : Int) -> Int {
+  rec_eff_audio_mode_for(fmt, rec.master_audio_mask.untracked(), output.audio_mode.untracked())
+}
+
+fn rec_combo_key(fmt : Int, qual : Int, max_side : Int, gif_fps : Int, audio_mode~ : Int = -1) -> String {
   let (ow, oh) = rec_out_dims(max_side)
   let base = if fmt == 2 {
     "gif:\{ow}x\{oh}@\{gif_fps}"
   } else {
-    "mp4:\{fmt}:\{qual}:\{ow}x\{oh}"
+    let eff = if audio_mode >= 0 {
+      rec_eff_audio_mode_for(fmt, rec.master_audio_mask.untracked(), audio_mode)
+    } else {
+      rec_eff_audio_mode_now(fmt)
+    }
+    "mp4:\{fmt}:\{qual}:\{ow}x\{oh}:a\{eff}"
   }
   let total = timeline.ms.untracked()
   let (s, e) = timeline.bounds()
@@ -434,6 +846,7 @@ fn rec_current_key() -> String {
     output.qual.untracked(),
     rec_active_scale_now(fmt),
     output.gif_fps.untracked(),
+    audio_mode=output.audio_mode.untracked(),
   )
 }
 
@@ -458,6 +871,7 @@ fn rec_load_preview() -> Unit {
 
 fn rec_clear_exports() -> Unit {
   output.exports.clear()
+  output.used_paths.clear()
   output.exporting_key = ""
   output.copy_after_export = false
   output.copied_note.set(false)
@@ -551,7 +965,10 @@ fn rec_is_direct_copy_for(fmt : Int, qual : Int, max_side : Int) -> Bool {
   let (ow, oh) = rec_out_dims(max_side)
   let same_dim = ow == rec.part.untracked().w && oh == rec.part.untracked().h
   let master_hevc = rec.codec.get().starts_with("HEVC")
-  (fmt == 0 || fmt == 1) && qual == 0 && same_dim && ((fmt == 0) == master_hevc)
+  let mask = rec.master_audio_mask.get()
+  let eff = rec_eff_audio_mode(fmt)
+  let master_eff = if (mask & 1) != 0 { 3 } else { 4 }
+  (fmt == 0 || fmt == 1) && qual == 0 && same_dim && ((fmt == 0) == master_hevc) && eff == master_eff
 }
 
 fn rec_est_bytes(fmt : Int, qual : Int, max_side : Int, gif_fps : Int) -> Double {
@@ -565,9 +982,12 @@ fn rec_est_bytes(fmt : Int, qual : Int, max_side : Int, gif_fps : Int) -> Double
   let full_s = dmax(0.2, timeline.ms.get().to_double() / 1000.0)
   let dur_s = dmax(0.2, rec_trim_dur_ms().to_double() / 1000.0)
   let span_k = clamp(dur_s / full_s, 0.02, 1.0)
-  let full_audio = if rec.master_audio.get() { full_s * 16000.0 } else { 0.0 }
-  let audio_b = full_audio * span_k
-  let master_vid = dmax(4096.0, (master - full_audio) * span_k)
+  let mask = rec.master_audio_mask.get()
+  let full_sys_audio = if (mask & 1) != 0 { full_s * 16000.0 } else { 0.0 }
+  let eff = rec_eff_audio_mode(fmt)
+  let out_tracks = if eff == 4 { 0.0 } else if eff == 1 { 2.0 } else { 1.0 }
+  let audio_b = out_tracks * dur_s * 16000.0
+  let master_vid = dmax(4096.0, (master - full_sys_audio) * span_k)
   let part = rec.part.untracked()
   let sw = if part.w > 0 { part.w } else { 1280 }
   let sh = if part.h > 0 { part.h } else { 720 }
@@ -594,6 +1014,24 @@ fn rec_start_now() -> Unit {
   if rec_ui.wid == 0 || rec.phase.untracked() != RecPhase::Ready {
     return
   }
+  if rec.mic_asking.untracked() {
+    return
+  }
+  rec_pops_close()
+  let mut use_mic = rec.mic.untracked()
+  if use_mic && !rec_ui.mic_skip_native_refresh {
+    rec_mic_refresh_state()
+  }
+  if use_mic && rec_mic_unavailable_now() {
+    if !rec_ui.confirm_no_mic.untracked() {
+      rec_arm_no_mic()
+      return
+    }
+    rec_disarm_no_mic()
+    use_mic = false
+  } else {
+    rec_disarm_no_mic()
+  }
   (rec_ui.handoff_cancel)()
   rec_ui.handoff_cancel = fn() {}
   if rec_ui.closing_overlay {
@@ -606,23 +1044,36 @@ fn rec_start_now() -> Unit {
   }
   let fps = rec.fps.untracked()
   let cur = if rec.cursor.untracked() { 1 } else { 0 }
-  let aud = if rec.audio.untracked() { 1 } else { 0 }
+  let sys_bit = if rec.audio.untracked() { 1 } else { 0 }
+  let mic_bit = if use_mic { 2 } else { 0 }
+  let audio_mask = sys_bit | mic_bit
+  let mic_id = if use_mic {
+    let sel = rec.mic_id.untracked()
+    if sel != "" && signals::untracked(rec_mic_selected_present) { sel } else { "" }
+  } else {
+    ""
+  }
+  rec.mic_silent_shown = false
+  rec.mic_lost_shown = false
   signals::start_batch()
   timeline.ms.set(0)
   rec.err.set("")
-  rec_ui.fps_open.set(false)
-  rec_ui.aspect_open.set(false)
+  rec.rec_has_mic.set(use_mic)
+  rec.mic_level.set(0.0)
+  rec.mic_status.set(0)
+  rec_clear_mic_banner()
+  rec_pops_close()
   rec_clear_exports()
   rec.phase.set(RecPhase::Recording)
   signals::end_batch()
   rec_size_sync()
   unsafe { ps_rec_input_show(if rec.input.untracked() { 1 } else { 0 }) }
-  if (unsafe { ps_rec_start(fps, cur, aud) }) == 0 {
+  if ps_rec_start_mic(fps, cur, audio_mask, mic_id) == 0 {
     rec_fail_capture(tr("启动录屏失败"))
     log("rec: failed to start")
     return
   }
-  log("rec: started fps=\{fps} cursor=\{cur} audio=\{aud}")
+  log("rec: started fps=\{fps} cursor=\{cur} audio_mask=\{audio_mask}")
 }
 
 fn rec_fail_capture(err : String) -> Unit {
@@ -654,14 +1105,49 @@ fn rec_finish_capture() -> Unit {
   unsafe { ps_rec_stop(0) }
 }
 
-fn rec_export_dest() -> String {
+fn rec_export_path_taken(candidate : String) -> Bool {
+  for p in output.used_paths {
+    if p == candidate {
+      return true
+    }
+  }
+  for k in output.exports.keys() {
+    match output.exports.get(k) {
+      Some((p, _)) => if p == candidate { return true }
+      None => ()
+    }
+  }
+  if output.path.untracked() == candidate {
+    return true
+  }
+  match app_world.v {
+    Some(w) => fs_exists(w, candidate)
+    None => false
+  }
+}
+
+fn rec_export_dest_for(stamp : String) -> String {
   let test_out = ui::env("PINSHOT_TEST_REC_OUT")
   if test_out != "" {
     return test_out
   }
   let ext = if output.fmt.untracked() == 2 { ".gif" } else { ".mp4" }
-  let name = "PinShot_" + ps_stamp() + ext
-  file_in(settings.untracked().save_dir, name)
+  let dir = settings.untracked().save_dir
+  let mut idx = 1
+  while true {
+    let suffix = if idx == 1 { "" } else { "_\(idx)" }
+    let cand = file_in(dir, "PinShot_" + stamp + suffix + ext)
+    if !rec_export_path_taken(cand) {
+      output.used_paths.push(cand)
+      return cand
+    }
+    idx += 1
+  }
+  file_in(dir, "PinShot_" + stamp + ext)
+}
+
+fn rec_export_dest() -> String {
+  rec_export_dest_for(ps_stamp())
 }
 
 fn rec_copy_current_file(close_after~ : Bool = false) -> Unit {
@@ -714,7 +1200,8 @@ fn rec_run_export(copy_after~ : Bool = false) -> Unit {
   let qual = output.qual.untracked()
   let max_side = rec_active_scale_now(fmt)
   let gif_fps = output.gif_fps.untracked()
-  let key = rec_combo_key(fmt, qual, max_side, gif_fps)
+  let eff_audio = rec_eff_audio_mode_now(fmt)
+  let key = rec_combo_key(fmt, qual, max_side, gif_fps, audio_mode=output.audio_mode.untracked())
   match output.exports.get(key) {
     Some((cached_path, cached_bytes)) => {
       let test_out = ui::env("PINSHOT_TEST_REC_OUT")
@@ -755,12 +1242,12 @@ fn rec_run_export(copy_after~ : Bool = false) -> Unit {
   rec.phase.set(RecPhase::Exporting)
   signals::end_batch()
   let (ts_ms, te_ms) = timeline.bounds()
-  if ps_rec_export(dest, fmt, qual, max_side, gif_fps, ts_ms, te_ms) == 0 {
+  if ps_rec_export(dest, fmt, qual, max_side, gif_fps, ts_ms, te_ms, audio_mode=eff_audio) == 0 {
     output.copy_after_export = false
     rec.err.set(tr("启动导出失败"))
     rec.phase.set(RecPhase::ExportFailed)
   } else {
-    log("rec: export fmt=\{fmt} q=\{qual} max=\{max_side} gfps=\{gif_fps} trim=\{ts_ms}-\{te_ms} -> \{dest}")
+    log("rec: export fmt=\{fmt} q=\{qual} max=\{max_side} gfps=\{gif_fps} audio=\{eff_audio} trim=\{ts_ms}-\{te_ms} -> \{dest}")
   }
 }
 
@@ -771,12 +1258,7 @@ fn rec_rect_told(x : Int, y : Int, w : Int, h : Int) -> Unit {
   let next = Rect::{ x, y, w, h }
   signals::start_batch()
   rec.part.set(next)
-  if rec_ui.aspect_open.untracked() {
-    rec_ui.aspect_open.set(false)
-  }
-  if rec_ui.fps_open.untracked() {
-    rec_ui.fps_open.set(false)
-  }
+  rec_pops_close()
   signals::end_batch()
   rec_bar_place()
   rec_size_sync()
@@ -824,6 +1306,7 @@ fn rec_arm_discard() -> Unit {
 fn rec_cancel() -> Unit {
   let ph = rec.phase.untracked()
   if ph == RecPhase::Exporting {
+    output.copy_after_export = false
     rec_disarm_discard()
     unsafe { ps_rec_export_cancel() }
     return
@@ -851,7 +1334,9 @@ fn rec_close() -> Unit {
     return
   }
   rec_fps_close_window()
+  rec_mic_close_window()
   rec_size_close_window()
+  unsafe { ps_mic_watch(0) }
   unsafe { ps_rec_end() }
   unsafe { ps_capture_open(0) }
   let wid = rec_ui.wid
@@ -864,7 +1349,9 @@ fn rec_gone() -> Unit {
   rec_copy_forget()
   rec_cancel_fit()
   rec_fps_close_window()
+  rec_mic_close_window()
   rec_size_close_window()
+  unsafe { ps_mic_watch(0) }
   if rec_ui.wid != 0 {
     rec_ui.wid = 0
     unsafe { ps_rec_end() }
@@ -878,8 +1365,9 @@ fn rec_gone() -> Unit {
   (rec_ui.handoff_cancel)()
   rec_ui.handoff_cancel = fn() {}
   rec_disarm_discard()
-  rec_ui.fps_open.set(false)
-  rec_ui.aspect_open.set(false)
+  rec_disarm_no_mic()
+  rec_clear_mic_banner()
+  rec_pops_close()
   rec_ui.opts_open.set(false)
   aspect_reset()
   rec_ui.tips.dismiss()
@@ -890,9 +1378,16 @@ fn rec_gone() -> Unit {
   rec_ui.root = None
   rec_ui.content = None
   rec_ui.shell = None
+  rec_ui.mic_chip = None
   rec_ui.from_bar = None
   rec_ui.morph_in.set(false)
   rec_ui.placed_size = (0, 0)
+  rec.rec_has_mic.set(false)
+  rec.mic_level.set(0.0)
+  rec.mic_status.set(0)
+  rec.mic_asking.set(false)
+  rec.mic_perm_req_gen += 1
+  rec.mic_perm_pending_gen = 0
   rec_clear_exports()
   rec_clear_preview()
   rec_trim_clear_media()
@@ -913,6 +1408,8 @@ fn rec_told(
   codec : String,
   path : String,
   err : String,
+  mic_had_sound~ : Bool = true,
+  mic_lost_ms~ : Int = -1,
 ) -> Unit {
   if rec_ui.wid == 0 {
     return
@@ -924,6 +1421,7 @@ fn rec_told(
         rec.phase.set(RecPhase::Recording)
       }
       timeline.ms.set(ms)
+      rec.master_audio_mask.set(audio)
       rec.master_audio.set(audio != 0)
       if codec != "" {
         rec.codec.set(codec)
@@ -935,6 +1433,7 @@ fn rec_told(
       if rec.phase.untracked() != RecPhase::Finishing {
         rec.phase.set(RecPhase::Paused)
       }
+      rec.mic_level.set(0.0)
       timeline.ms.set(ms)
       signals::end_batch()
     }
@@ -970,7 +1469,11 @@ fn rec_told(
       signals::start_batch()
       timeline.ms.set(ms)
       rec.master_bytes.set(bytes)
+      rec.master_audio_mask.set(audio)
       rec.master_audio.set(audio != 0)
+      rec.mic_had_sound.set(mic_had_sound)
+      rec.mic_lost_ms.set(mic_lost_ms)
+      output.audio_mode.set(0)
       timeline.start.set(0)
       timeline.end.set(ms)
       timeline.at.set(0)
@@ -1011,10 +1514,11 @@ fn rec_told(
       signals::end_batch()
     }
     "exported" => {
+      let was_exporting = rec.phase.untracked() == RecPhase::Exporting
       shutter()
       let final_path = if path != "" { path } else { output.path.untracked() }
       let k = output.exporting_key
-      let copy_now = output.copy_after_export
+      let copy_now = was_exporting && output.copy_after_export
       output.copy_after_export = false
       signals::start_batch()
       if k != "" && final_path != "" {

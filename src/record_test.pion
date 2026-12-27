@@ -218,12 +218,16 @@ test "record: the export card and the bar lay every label whole in English and C
   t.dispose()
 }
 
-test "record: the bar keeps its width while recording, whatever the timer, codec, pause or fps" {
+test "record: the bar keeps its width within each recording state and keeps right control buttons fixed across state switches" {
   rec_ui.wid = 0
   rec_ui.fps_open.set(false)
+  rec_ui.mic_open.set(false)
+  rec_ui.aspect_open.set(false)
   rec_ui.morph_in.set(false)
   rec_ui.from_bar = None
   rec_ui.confirm_discard.set(false)
+  rec_ui.confirm_no_mic.set(false)
+  rec_ui.mic_banner.set("")
   rec.codec.set("")
   timeline.ms.set(0)
   rec.phase.set(RecPhase::Recording)
@@ -238,26 +242,65 @@ test "record: the bar keeps its width while recording, whatever the timer, codec
   let r = rng(23)
   for en in [false, true] {
     english.set(en)
-    rec.codec.set("")
-    rec.phase.set(RecPhase::Recording)
-    timeline.ms.set(0)
-    t.frame(ms=400.0)
-    let w0 = width()
-    for i in 0..<40 {
-      rec.fps.set(r.pick([30, 60, 90, 120]))
-      rec.codec.set(if i == 0 { "HEVC (HW)" } else { ["", "HEVC (HW)", "H.264 (HW)", "AV1 (NVENC)", "H.264 (SW)"][r.int(0, 4)] })
-      rec.phase.set(if r.int(0, 1) == 0 { RecPhase::Recording } else { RecPhase::Paused })
-      timeline.ms.set(if i == 1 { 5999000 } else { r.int(0, 5999000) })
-      t.frame(ms=400.0)
-      let w1 = width()
-      if (w1 - w0).abs() > 0.5 {
-        panic("bar width changed while recording (english=\{en} codec=\{rec.codec.untracked()} phase=\{rec.phase.untracked().to_string()} ms=\{timeline.ms.untracked()}): \{w0} -> \{w1}")
+    for has_mic in [false, true] {
+      rec.rec_has_mic.set(has_mic)
+      // (a) Within each distinct recording state (normal / paused / silent / lost), width stays locked (±0.5pt)
+      // regardless of timer, fps, codec, or mic level.
+      let states : Array[(RecPhase, Int)] = if has_mic {
+        [(RecPhase::Recording, 0), (RecPhase::Paused, 0), (RecPhase::Recording, 1), (RecPhase::Recording, 2)]
+      } else {
+        [(RecPhase::Recording, 0), (RecPhase::Paused, 0)]
+      }
+      let mut stop_right_offset = -1.0
+      for st in states {
+        let (ph, mst) = st
+        rec.phase.set(ph)
+        rec.mic_status.set(mst)
+        rec.mic_level.set(0.0)
+        rec.codec.set("")
+        timeline.ms.set(0)
+        t.frame(ms=400.0)
+        let w0 = width()
+        // (b) Control button (stop button) distance from the right edge of the bar stays invariant across state switches.
+        match rec_ui.content {
+          Some(c) => {
+            let (cx, _, cw, _) = c.laid_window_now()
+            let bar_r = cx + cw
+            let stop_label = tr("停止")
+            match t.query(view::Role::Button, label=stop_label) {
+              Some(btn) => {
+                let off = bar_r - btn.rect.0
+                if stop_right_offset < 0.0 {
+                  stop_right_offset = off
+                } else if (off - stop_right_offset).abs() > 0.5 {
+                  panic("stop button shifted relative to bar right edge (en=\{en} has_mic=\{has_mic} phase=\{ph.to_string()} mst=\{mst}): \{stop_right_offset} -> \{off}")
+                }
+              }
+              None => panic("stop button '\{stop_label}' not found in recording HUD")
+            }
+          }
+          None => ()
+        }
+        for i in 0..<12 {
+          rec.fps.set(r.pick([30, 60, 90, 120]))
+          rec.codec.set(if i == 0 { "HEVC (HW)" } else { ["", "HEVC (HW)", "H.264 (HW)", "AV1 (NVENC)", "H.264 (SW)"][r.int(0, 4)] })
+          timeline.ms.set(if i == 1 { 5999000 } else { r.int(0, 5999000) })
+          rec.mic_level.set(if has_mic { r.int(0, 100).to_double() / 100.0 } else { 0.0 })
+          t.frame(ms=400.0)
+          let w1 = width()
+          if (w1 - w0).abs() > 0.5 {
+            panic("bar width changed within state (english=\{en} has_mic=\{has_mic} phase=\{ph.to_string()} mst=\{mst} ms=\{timeline.ms.untracked()}): \{w0} -> \{w1}")
+          }
+        }
       }
     }
   }
   english.set(false)
   rec.codec.set("")
   rec.fps.set(60)
+  rec.rec_has_mic.set(false)
+  rec.mic_status.set(0)
+  rec.mic_level.set(0.0)
   rec.phase.set(RecPhase::Ready)
   timeline.ms.set(0)
   rec_ui.root = None
@@ -1183,4 +1226,417 @@ test "record: repeated layout requests keep focus and close cancels the pending 
   assert_true(rec_ui.fit_focus)
   rec_ui.fit_focus = false
   t.dispose()
+}
+
+test "record: mic toggle and ready states keep mic icon fixed relative to bar right edge" {
+  rec_ui.wid = 0
+  rec_ui.fps_open.set(false)
+  rec_ui.mic_open.set(false)
+  rec_ui.aspect_open.set(false)
+  rec_ui.morph_in.set(false)
+  rec_ui.from_bar = None
+  rec_ui.confirm_discard.set(false)
+  rec_ui.confirm_no_mic.set(false)
+  rec_ui.mic_banner.set("")
+  rec.phase.set(RecPhase::Ready)
+  rec_mic_devices_set([RecMicDevice::{ id: "m1", name: "MacBook Pro Microphone" }])
+  rec.mic_default_id.set("m1")
+  rec.mic_default_name.set("MacBook Pro Microphone")
+  let t = ui::Tester::tree(rec_window, w=900.0, h=200.0)
+  t.frames_unjudged(true)
+  let mut base_off = -1.0
+  let cases : Array[(Bool, Bool, Int, String)] = [
+    (false, false, 1, ""),
+    (true, false, 1, ""),
+    (true, false, 2, ""),
+    (true, false, 1, "missing_id"),
+    (true, true, 0, ""),
+  ]
+  for c in cases {
+    rec.mic.set(c.0)
+    rec.mic_asking.set(c.1)
+    rec.mic_perm.set(c.2)
+    rec.mic_id.set(c.3)
+    rec.mic_name.set(if c.3 != "" { "Blue Yeti" } else { "" })
+    t.frame(ms=200.0)
+    let label = if c.0 { tr("麦克风：开") } else { tr("麦克风：关") }
+    match (rec_ui.content, t.query(view::Role::Button, label=label)) {
+      (Some(cont), Some(btn)) => {
+        let (cx, _, cw, _) = cont.laid_window_now()
+        let bar_r = cx + cw
+        let off = bar_r - btn.rect.0
+        if base_off < 0.0 {
+          base_off = off
+        } else if (off - base_off).abs() > 0.5 {
+          panic("mic button shifted relative to bar right edge: \{base_off} -> \{off}")
+        }
+      }
+      _ => panic("mic button '\{label}' not found in ready HUD")
+    }
+  }
+  rec.mic.set(false)
+  rec.mic_asking.set(false)
+  rec.mic_perm.set(1)
+  rec.mic_id.set("")
+  rec.mic_name.set("")
+  rec_mic_devices_set([])
+  rec_ui.root = None
+  rec_ui.content = None
+  t.frames_unjudged(false)
+  t.dispose()
+}
+
+test "record: export bar fits 560pt with all 5 audio modes, long folder name, and >=1GB size" {
+  let saved_dir = settings.untracked().save_dir
+  rec_ui.wid = 0
+  rec_ui.morph_in.set(false)
+  rec_ui.from_bar = None
+  rec.part.set(Rect::{ x: 0, y: 0, w: 640, h: 360 })
+  rec.master_bytes.set(1.6 * 1024.0 * 1024.0 * 1024.0)
+  output.bytes.set(1.25 * 1024.0 * 1024.0 * 1024.0)
+  rec.master_audio.set(true)
+  rec.master_audio_mask.set(3)
+  rec.mic_had_sound.set(true)
+  rec.mic_lost_ms.set(-1)
+  timeline.ms.set(125000)
+  settings.set(Settings::{ ..settings.untracked(), save_dir: "/Users/test/Documents/ScreenRecordings_2026_VeryLongProjectArchiveFolderName" })
+  assert_eq(rec_fmt_size(1.5 * 1024.0 * 1024.0 * 1024.0), "1.5 GB")
+  let t = ui::Tester::tree(rec_window, w=900.0, h=600.0)
+  t.frames_unjudged(true)
+  for en in [false, true] {
+    english.set(en)
+    for am in [0, 1, 2, 3, 4] {
+      output.fmt.set(0)
+      output.audio_mode.set(am)
+      rec.phase.set(RecPhase::Editing)
+      rec_ui.opts_open.set(false)
+      t.frame(ms=200.0)
+      let faults = t.squeeze_faults()
+      if faults.length() > 0 {
+        panic("560pt export bar overflow (en=\{en} audio_mode=\{am}): \{faults[0]}")
+      }
+      rec_ui.opts_open.set(true)
+      t.frame(ms=200.0)
+      let faults2 = t.squeeze_faults()
+      if faults2.length() > 0 {
+        panic("560pt export options overflow (en=\{en} audio_mode=\{am}): \{faults2[0]}")
+      }
+      // Also verify Saved phase with long folder path & >=1GB size
+      rec_ui.opts_open.set(false)
+      output.path.set(settings.untracked().save_dir + "/PinShot_20261227_120000.mp4")
+      rec.phase.set(RecPhase::Saved)
+      t.frame(ms=200.0)
+      let faults3 = t.squeeze_faults()
+      if faults3.length() > 0 {
+        panic("560pt Saved bar overflow (en=\{en} audio_mode=\{am}): \{faults3[0]}")
+      }
+    }
+  }
+  english.set(false)
+  settings.set(Settings::{ ..settings.untracked(), save_dir: saved_dir })
+  rec_ui.opts_open.set(false)
+  output.audio_mode.set(0)
+  rec.master_audio_mask.set(0)
+  rec.phase.set(RecPhase::Ready)
+  rec_ui.root = None
+  rec_ui.content = None
+  t.frames_unjudged(false)
+  t.dispose()
+}
+
+test "record: mic level updates during recording cause zero layout passes" {
+  rec_ui.wid = 0
+  rec_ui.morph_in.set(false)
+  rec_ui.from_bar = None
+  rec.phase.set(RecPhase::Recording)
+  rec.rec_has_mic.set(true)
+  rec.mic_status.set(0)
+  rec.mic_level.set(0.0)
+  timeline.ms.set(12000)
+  let t = ui::Tester::tree(rec_window, w=900.0, h=200.0)
+  t.frames_unjudged(true)
+  t.frame(ms=300.0)
+  for lvl in [0.25, 0.78, 0.12, 0.95, 0.0] {
+    let laid_before = match rec_ui.root {
+      Some(r) => r.tree.work().laid
+      None => 0
+    }
+    rec.mic_level.set(lvl)
+    t.frame(ms=16.0)
+    let laid_after = match rec_ui.root {
+      Some(r) => r.tree.work().laid
+      None => 0
+    }
+    if laid_after - laid_before != 0 {
+      panic("mic_level=\{lvl} triggered layout (\{laid_after - laid_before} passes); meter must be paint-only")
+    }
+  }
+  rec.rec_has_mic.set(false)
+  rec.mic_level.set(0.0)
+  rec.phase.set(RecPhase::Ready)
+  rec_ui.root = None
+  rec_ui.content = None
+  t.frames_unjudged(false)
+  t.dispose()
+}
+
+test "record: 3-popup mutual exclusion, combo keys, audio_mode reset, and mic-unavailable double-press" {
+  // 3-popup mutual exclusion
+  rec_ui.fps_open.set(true)
+  rec_ui.aspect_open.set(true)
+  rec_ui.mic_open.set(true)
+  rec_pops_close(keep="mic")
+  assert_false(rec_ui.fps_open.untracked())
+  assert_false(rec_ui.aspect_open.untracked())
+  assert_true(rec_ui.mic_open.untracked())
+  rec_pops_close()
+  assert_false(rec_ui.mic_open.untracked())
+
+  // Combo key includes audio mode for MP4, not for GIF
+  rec.master_audio_mask.set(3)
+  timeline.ms.set(10000)
+  timeline.start.set(0)
+  timeline.end.set(10000)
+  output.audio_mode.set(0)
+  let k_mp4_merge = rec_combo_key(0, 2, 0, 15)
+  let k_gif_merge = rec_combo_key(2, 2, 1080, 15)
+  output.audio_mode.set(1)
+  let k_mp4_sep = rec_combo_key(0, 2, 0, 15)
+  let k_gif_sep = rec_combo_key(2, 2, 1080, 15)
+  assert_true(k_mp4_merge != k_mp4_sep)
+  assert_eq(k_gif_merge, k_gif_sep)
+
+  // Audio mode is NOT persisted in settings JSON
+  rec.mic.set(true)
+  rec.mic_id.set("mic-42")
+  rec.mic_name.set("Studio Mic")
+  let j = settings_text(settings.untracked())
+  assert_true(j.contains("\"rec_mic\": true") || j.contains("\"rec_mic\":true"))
+  assert_true(j.contains("\"rec_mic_id\": \"mic-42\"") || j.contains("\"rec_mic_id\":\"mic-42\""))
+  assert_false(j.contains("audio_mode"))
+  rec.mic.set(false)
+  rec.mic_id.set("")
+  rec.mic_name.set("")
+
+  // Audio mode resets to 0 on new recorded event
+  let saved_wid = rec_ui.wid
+  rec_ui.wid = 999
+  output.audio_mode.set(1)
+  rec.phase.set(RecPhase::Finishing)
+  rec_told("recorded", 5000, 150, 1024000.0, 1024000.0, 100, 3, "HEVC (HW)", "/tmp/x.mp4", "", mic_had_sound=false, mic_lost_ms=2000)
+  assert_eq(output.audio_mode.untracked(), 0)
+  assert_eq(rec.master_audio_mask.untracked(), 3)
+  assert_false(rec.mic_had_sound.untracked())
+  assert_eq(rec.mic_lost_ms.untracked(), 2000)
+
+  // Same-second export destinations must never collide across audio modes (Mute vs Merge)
+  rec_clear_exports()
+  output.fmt.set(0)
+  output.audio_mode.set(4)
+  let p_mute = rec_export_dest_for("20261227_120000")
+  output.exports.set(rec_combo_key(0, 2, 0, 15), (p_mute, 512000.0))
+  output.audio_mode.set(0)
+  let p_merge = rec_export_dest_for("20261227_120000")
+  output.exports.set(rec_combo_key(0, 2, 0, 15), (p_merge, 640000.0))
+  assert_true(p_mute != p_merge)
+  output.audio_mode.set(4)
+  rec_sync_combo_state()
+  assert_eq(output.path.untracked(), p_mute)
+  output.audio_mode.set(0)
+  rec_sync_combo_state()
+  assert_eq(output.path.untracked(), p_merge)
+  rec_clear_exports()
+
+  // Mic-unavailable double-press intercept + mic_asking block + 4 entry points (direct/Space/Enter/button)
+  let saved_skip = rec_ui.mic_skip_native_refresh
+  rec_ui.mic_skip_native_refresh = true
+  rec.phase.set(RecPhase::Ready)
+  rec.mic.set(true)
+  rec.mic_perm.set(0)
+  rec.mic_asking.set(true)
+  rec_ui.confirm_no_mic.set(false)
+  rec_start_now()
+  assert_false(rec_ui.confirm_no_mic.untracked())
+  assert_eq(rec.phase.untracked(), RecPhase::Ready)
+
+  rec.mic_asking.set(false)
+  rec.mic_perm.set(2)
+  let t = ui::Tester::tree(rec_window, w=900.0, h=200.0)
+  t.frames_unjudged(true)
+  t.frame(ms=200.0)
+  // Entry 1: Enter key arms confirm_no_mic
+  t.key(ui::key_code_enter)
+  assert_true(rec_ui.confirm_no_mic.untracked())
+  assert_eq(rec.phase.untracked(), RecPhase::Ready)
+  // Escape disarms
+  t.key(ui::key_escape)
+  assert_false(rec_ui.confirm_no_mic.untracked())
+  // Entry 2: Space key arms confirm_no_mic
+  t.key(ui::key_space)
+  assert_true(rec_ui.confirm_no_mic.untracked())
+  // 3s timeout disarms automatically
+  t.frame(ms=3100.0)
+  assert_false(rec_ui.confirm_no_mic.untracked())
+  // Entry 3: direct rec_start_now (global hotkey / record button) arms confirm_no_mic
+  rec_start_now()
+  assert_true(rec_ui.confirm_no_mic.untracked())
+  rec_disarm_no_mic()
+
+  // Main recording bar intercepts Up/Down/Enter when mic_open is true (Windows WS_EX_NOACTIVATE)
+  rec.mic_perm.set(1)
+  rec_mic_devices_set([
+    RecMicDevice::{ id: "d1", name: "USB Mic A" },
+    RecMicDevice::{ id: "d2", name: "USB Mic B" },
+  ])
+  rec.mic_default_id.set("d1")
+  rec.mic_default_name.set("USB Mic A")
+  rec.mic_id.set("")
+  rec_ui.mic_focus_idx.set(rec_mic_selected_idx())
+  assert_eq(rec_ui.mic_focus_idx.untracked(), 0)
+  rec_ui.mic_open.set(true)
+  t.frame(ms=50.0)
+  t.key(ui::key_code_down)
+  assert_eq(rec_ui.mic_focus_idx.untracked(), 1)
+  t.key(ui::key_code_down)
+  assert_eq(rec_ui.mic_focus_idx.untracked(), 2)
+  t.key(ui::key_code_enter)
+  assert_false(rec_ui.mic_open.untracked())
+  assert_eq(rec.mic_id.untracked(), "d2")
+  assert_eq(rec.phase.untracked(), RecPhase::Ready)
+  // Reopening initializes highlight to currently selected device (index 2)
+  assert_eq(rec_mic_selected_idx(), 2)
+
+  t.frames_unjudged(false)
+  t.dispose()
+  rec_ui.mic_skip_native_refresh = saved_skip
+  rec_ui.wid = saved_wid
+  rec.mic.set(false)
+  rec.mic_id.set("")
+  rec.mic_name.set("")
+  rec.mic_perm.set(1)
+  rec_mic_devices_set([])
+  rec.master_audio_mask.set(0)
+  rec.mic_had_sound.set(true)
+  rec.mic_lost_ms.set(-1)
+  rec_ui.root = None
+  rec_ui.content = None
+}
+
+test "record: mic device menu (2-row and 8-row) passes 3-sigma shadow_clip audit" {
+  rec_ui.wid = 0
+  rec_ui.mic_up.set(false)
+  rec.mic_default_id.set("d0")
+  rec.mic_default_name.set("MacBook Pro Microphone")
+  rec.mic_id.set("")
+  for count in [1, 10] {
+    let devs : Array[RecMicDevice] = []
+    for i in 0..<count {
+      devs.push(RecMicDevice::{ id: "d\{i}", name: "USB Microphone \{i}" })
+    }
+    rec_mic_devices_set(devs)
+    let h = rec_mic_card_h() + rec_fps_pad_t + rec_fps_pad_b
+    let w = rec_mic_card_w + rec_fps_pad_x * 2.0
+    let t = ui::Tester::tree(rec_mic_window, w=w, h=h)
+    t.frame(ms=200.0)
+    t.assert_shadow_clip(sigma=3.0, label="rec_mic_window-\{count}")
+    let faults = t.squeeze_faults()
+    if faults.length() > 0 {
+      panic("mic menu (count=\{count}) squeeze fault: \{faults[0]}")
+    }
+    t.dispose()
+  }
+  rec_mic_devices_set([])
+}
+
+test "record: cancel clears auto-copy, stale mic perm ignored, and missing-mic preview warning visible" {
+  let saved_wid = rec_ui.wid
+  let saved_skip = rec_ui.mic_skip_native_refresh
+  rec_ui.mic_skip_native_refresh = true
+  rec_ui.wid = 77
+
+  // 1. rec_cancel() during Exporting clears copy_after_export; late "exported" when not Exporting does not auto-copy
+  rec.phase.set(RecPhase::Exporting)
+  output.copy_after_export = true
+  output.copied_note.set(false)
+  rec_cancel()
+  assert_false(output.copy_after_export)
+  rec.phase.set(RecPhase::Editing)
+  output.copy_after_export = true
+  rec_told("exported", 3000, 90, 50000.0, 50000.0, 100, 1, "HEVC", "/tmp/pinshot_r2_nocopy.mp4", "")
+  assert_false(output.copy_after_export)
+  assert_false(output.copied_note.untracked())
+
+  // 2. Stale mic permission callback ignored after rec_gone() or mismatched req_gen; first denial turns off rec.mic
+  rec.mic.set(true)
+  rec.mic_perm.set(0)
+  rec.mic_perm_req_gen += 1
+  let g1 = rec.mic_perm_req_gen
+  rec.mic_perm_pending_gen = g1
+  rec.mic_asking.set(true)
+  // Stale gen ignored
+  rec_mic_perm_told(1, req_gen=g1 - 1)
+  assert_true(rec.mic_asking.untracked())
+  assert_eq(rec.mic_perm.untracked(), 0)
+  // Close window invalidates pending request; late callback ignored
+  rec_gone()
+  rec_ui.wid = 77
+  rec.mic.set(false)
+  rec.mic_perm.set(0)
+  rec_mic_perm_told(1, req_gen=g1)
+  assert_false(rec.mic.untracked())
+  assert_eq(rec.mic_perm.untracked(), 0)
+  // First denial (including from Enable button when perm == 0) turns off rec.mic
+  rec.mic.set(true)
+  rec.mic_perm.set(0)
+  rec.mic_perm_req_gen += 1
+  let g2 = rec.mic_perm_req_gen
+  rec.mic_perm_pending_gen = g2
+  rec.mic_asking.set(true)
+  rec_mic_perm_told(2, req_gen=g2)
+  assert_false(rec.mic_asking.untracked())
+  assert_eq(rec.mic_perm.untracked(), 2)
+  assert_false(rec.mic.untracked())
+
+  // 3. Preview amber warning visible when rec.rec_has_mic == true && (master_audio_mask & 2) == 0,
+  //    and hidden when rec.mic == true && rec.rec_has_mic == false (user confirmed recording without mic)
+  rec.part.set(Rect::{ x: 0, y: 0, w: 640, h: 400 })
+  rec.scale = 1.0
+  rec.phase.set(RecPhase::Editing)
+  rec.mic.set(true)
+  rec.rec_has_mic.set(true)
+  rec.master_audio_mask.set(1)
+  rec.master_audio.set(true)
+  rec.mic_had_sound.set(false)
+  rec.mic_lost_ms.set(0)
+  timeline.ms.set(4000)
+  timeline.start.set(0)
+  timeline.end.set(4000)
+  timeline.playing.set(false)
+  let t = ui::Tester::tree(rec_window, w=680.0, h=520.0)
+  t.frames_unjudged(true)
+  t.frame(ms=200.0)
+  match t.find(tr("麦克风没录到声音")) {
+    Some(_) => ()
+    None => panic("expected preview amber mic warning when rec.rec_has_mic=true and master_audio_mask lacks bit1")
+  }
+  // When rec.mic == true but rec.rec_has_mic == false (double-press without mic), warning is hidden
+  rec.rec_has_mic.set(false)
+  t.frame(ms=200.0)
+  match t.find(tr("麦克风没录到声音")) {
+    Some(_) => panic("unexpected mic warning when rec.mic=true but rec.rec_has_mic=false")
+    None => ()
+  }
+  t.frames_unjudged(false)
+  t.dispose()
+
+  rec_ui.mic_skip_native_refresh = saved_skip
+  rec_ui.wid = saved_wid
+  rec.mic.set(false)
+  rec.rec_has_mic.set(false)
+  rec.mic_perm.set(1)
+  rec.master_audio_mask.set(0)
+  rec.mic_had_sound.set(true)
+  rec.mic_lost_ms.set(-1)
+  rec_ui.root = None
+  rec_ui.content = None
 }

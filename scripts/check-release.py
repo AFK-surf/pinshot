@@ -33,8 +33,19 @@ for doc in ("README.md", "README.zh-CN.md"):
     major = read_value(doc, r"^(?:Requires|需要) macOS ([0-9]+)(?:\+| 或更新版本)")
     if major + ".0" != target:
         raise SystemExit(f"{doc}: macOS {major}+ differs from deployment target {target}")
+entitlements_path = root / "packaging/macos/PinShot.entitlements"
+if not entitlements_path.is_file():
+    raise SystemExit("Missing packaging/macos/PinShot.entitlements")
+ent = plistlib.loads(entitlements_path.read_bytes())
+if ent.get("com.apple.security.device.audio-input") is not True:
+    raise SystemExit("PinShot.entitlements must enable com.apple.security.device.audio-input")
+
 if len(sys.argv) > 1:
-    actual = plistlib.loads(Path(sys.argv[1]).read_bytes())["LSMinimumSystemVersion"]
+    plist = plistlib.loads(Path(sys.argv[1]).read_bytes())
+    actual = plist["LSMinimumSystemVersion"]
     if actual != os.environ["MACOSX_DEPLOYMENT_TARGET"] or actual != target:
         raise SystemExit(f"Packaged LSMinimumSystemVersion {actual} differs from target {target}")
+    mic_desc = plist.get("NSMicrophoneUsageDescription", "")
+    if not isinstance(mic_desc, str) or not mic_desc.strip():
+        raise SystemExit("Packaged Info.plist is missing NSMicrophoneUsageDescription")
 print(f"PinShot {versions['app_version']}, macOS {target}")

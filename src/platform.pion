@@ -164,6 +164,11 @@ extern "C" fn ps_rec_set_rect(x : Int, y : Int, w : Int, h : Int) -> Unit = "ps_
 extern "C" fn ps_rec_set_aspect(rw : Int, rh : Int) -> Unit = "ps_rec_set_aspect"
 extern "C" fn c_ps_rec_rect() -> Ptr = "ps_rec_rect"
 extern "C" fn ps_rec_start(fps : Int, cursor : Int, audio : Int) -> Int = "ps_rec_start"
+extern "C" fn c_ps_rec_start_mic(fps : Int, cursor : Int, audio_mask : Int, mic_id : Ptr, mic_id_len : Int64) -> Int = "ps_rec_start_mic"
+extern "C" fn c_ps_mic_devices() -> Ptr = "ps_mic_devices"
+extern "C" fn ps_mic_perm() -> Int = "ps_mic_perm"
+extern "C" fn ps_mic_request_perm() -> Unit = "ps_mic_request_perm"
+extern "C" fn ps_mic_watch(on : Int) -> Unit = "ps_mic_watch"
 extern "C" fn ps_rec_pause(on : Int) -> Unit = "ps_rec_pause"
 extern "C" fn ps_rec_stop(cancel : Int) -> Unit = "ps_rec_stop"
 extern "C" fn ps_rec_has_av1() -> Int = "ps_rec_has_av1"
@@ -196,7 +201,7 @@ extern "C" fn ps_rect_shown(x : Int, y : Int, w : Int, h : Int) -> Int = "ps_rec
 extern "C" fn c_ps_popup_menu(wid : Int, s : Ptr, sl : Int64) -> Ptr = "ps_popup_menu"
 extern "C" fn c_ps_ocr(id : Int, png : Ptr, pl : Int64) -> Int = "ps_ocr"
 extern "C" fn c_ps_ocr_now(png : Ptr, pl : Int64) -> Ptr = "ps_ocr_now"
-extern "C" fn c_ps_rec_export(dest : Ptr, dl : Int64, fmt : Int, quality : Int, max_side : Int, gif_fps : Int, start_ms : Int, end_ms : Int) -> Int = "ps_rec_export"
+extern "C" fn c_ps_rec_export(dest : Ptr, dl : Int64, fmt : Int, quality : Int, max_side : Int, gif_fps : Int, start_ms : Int, end_ms : Int, audio_mode : Int) -> Int = "ps_rec_export"
 extern "C" fn c_ps_rec_reuse(src : Ptr, sl : Int64, dst : Ptr, dl : Int64) -> Int = "ps_rec_reuse"
 extern "C" fn c_ps_update_path(name : Ptr, nl : Int64) -> Ptr = "ps_update_path"
 extern "C" fn c_ps_fetch(u : Ptr, ul : Int64, p : Ptr, pl : Int64, s : Ptr, sl : Int64, a : Ptr, al : Int64) -> Int = "ps_fetch"
@@ -235,6 +240,10 @@ fn ps_clipboard_image() -> Bytes { unsafe { take_ps_buf(c_ps_clipboard_image()) 
 fn ps_long_preview(w : Int, h : Int, from_row : Int) -> Bytes { unsafe { take_ps_buf(c_ps_long_preview(w, h, from_row)) } }
 fn ps_rec_rect() -> String { unsafe { take_ps_buf(c_ps_rec_rect()) }.to_string() }
 fn ps_rec_preview() -> Bytes { unsafe { take_ps_buf(c_ps_rec_preview()) } }
+fn ps_mic_devices() -> String { unsafe { take_ps_buf(c_ps_mic_devices()) }.to_string() }
+fn ps_rec_start_mic(fps : Int, cursor : Int, audio_mask : Int, mic_id : String) -> Int {
+  unsafe { c_ps_rec_start_mic(fps, cursor, audio_mask, str_data_ptr(mic_id), mic_id.length().to_int64()) }
+}
 fn ps_rec_master_read(offset : Double, length : Int) -> Bytes { unsafe { take_ps_buf(c_ps_rec_master_read(offset, length)) } }
 
 fn ps_tray_note(title : String, text : String) -> Unit {
@@ -405,8 +414,8 @@ fn ps_ocr(id : Int, png : Bytes) -> Int {
 fn ps_ocr_now(png : Bytes) -> String {
   unsafe { take_ps_buf(c_ps_ocr_now(bytes_data_ptr(png), png.length().to_int64())) }.to_string()
 }
-fn ps_rec_export(dest_path : String, fmt : Int, quality : Int, max_side : Int, gif_fps : Int, start_ms : Int, end_ms : Int) -> Int {
-  unsafe { c_ps_rec_export(str_data_ptr(dest_path), dest_path.length().to_int64(), fmt, quality, max_side, gif_fps, start_ms, end_ms) }
+fn ps_rec_export(dest_path : String, fmt : Int, quality : Int, max_side : Int, gif_fps : Int, start_ms : Int, end_ms : Int, audio_mode~ : Int = 0) -> Int {
+  unsafe { c_ps_rec_export(str_data_ptr(dest_path), dest_path.length().to_int64(), fmt, quality, max_side, gif_fps, start_ms, end_ms, audio_mode) }
 }
 fn ps_rec_reuse(src_path : String, dst_path : String) -> Int {
   unsafe { c_ps_rec_reuse(str_data_ptr(src_path), src_path.length().to_int64(), str_data_ptr(dst_path), dst_path.length().to_int64()) }

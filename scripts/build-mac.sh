@@ -30,6 +30,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>${ver:-1.0.0}</string>
   <key>CFBundleVersion</key><string>${ver:-1.0.0}</string>
   <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
+  <key>NSMicrophoneUsageDescription</key><string>录屏时录下你的讲解。只在你打开麦克风并开始录制后使用。</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
@@ -39,7 +40,7 @@ export PINSHOT_ROOT="$root"
 # shellcheck source=packaging/macos/bundle.sh
 source "$root/packaging/macos/bundle.sh"
 app_bundle "$app"
-codesign --force --deep --sign - "$app"
+codesign --force --deep --entitlements "$PINSHOT_ROOT/packaging/macos/PinShot.entitlements" --sign - "$app"
 rm -f "$root/out/build/PinShot-mac.zip" "$root/out/build/PinShot-mac.dmg"
 # Archive only signed payload files, in a fixed order with ZIP epoch timestamps.
 python3 - "$app" "$root/out/build/PinShot-mac.zip" <<'PY'

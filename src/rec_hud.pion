@@ -11,7 +11,13 @@ fn rec_tip_follow(
     label_fn,
     side,
     keys=keys,
-    live=fn() { live() && !rec_ui.fps_open.get() && !rec_ui.confirm_discard.get() },
+    live=fn() {
+      live() &&
+        !rec_any_pop_open() &&
+        !rec_ui.confirm_discard.get() &&
+        !rec_ui.confirm_no_mic.get() &&
+        rec_ui.mic_banner.get() == ""
+    },
   )
 }
 
@@ -174,7 +180,15 @@ fn rec_reveal_button(sh : view::View, size : Double, icon : Double) -> Unit {
 }
 
 fn rec_discard_warning(content : view::View) -> Unit {
-  content.show(fn() { rec_ui.confirm_discard.get() && rec.phase.get().in_hud() && !rec_ui.fps_open.get() }, fn(warning) {
+  content.show(fn() {
+    rec.phase.get().in_hud() &&
+      !rec_any_pop_open() &&
+      (rec_ui.confirm_discard.get() ||
+        (rec.phase.get() == RecPhase::Ready && rec_ui.confirm_no_mic.get()) ||
+        ((rec.phase.get() == RecPhase::Recording || rec.phase.get() == RecPhase::Paused) &&
+          rec_ui.mic_banner.get() != ""))
+  }, fn(warning) {
+    let is_discard = fn() { rec_ui.confirm_discard.get() }
     let _ = warning
     .over_at(view::Live::By(fn() {
       if rec_ui.discard_up.get() {
@@ -187,21 +201,30 @@ fn rec_discard_warning(content : view::View) -> Unit {
     .lies_along(view::Live::Is(view::Lies::Middle))
     .presses(view::Live::Is(false))
     let _ = warning.box(fn(tp) {
+      enter_reveal(tp, ms=130.0, dy=0.0, from_scale=0.98)
       let _ = tp
       .height(view::Live::Is(Some(24.0)))
       .padding(view::Live::Is((9.0, 0.0, 9.0, 0.0)))
       .radius(view::Live::Is(ps_control_r))
-      .ground(view::Live::Is(0x3B1518F5L))
-      .edge(view::Live::Is((1.0, 0xF8717188L)))
+      .ground(view::Live::By(fn() { if is_discard() { 0x3B1518F5L } else { 0x2A2310F5L } }))
+      .edge(view::Live::By(fn() { if is_discard() { (1.0, 0xF8717188L) } else { (1.0, 0xF5A52488L) } }))
       .shadow(view::Live::Is((6.0, 2.0, 0x00000058L)))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Middle))
       .presses(view::Live::Is(false))
       let _ = tp.box(fn(t) {
         let _ = t
-        .words(view::Live::By(fn() { tr("再按一次丢弃") }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
+        .words(view::Live::By(fn() {
+          if is_discard() {
+            tr("再按一次丢弃")
+          } else if rec.phase.get() == RecPhase::Ready && rec_ui.confirm_no_mic.get() {
+            tr("麦克风用不了，再按一次不录人声")
+          } else {
+            rec_ui.mic_banner.get()
+          }
+        }), look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false })
         .words_trim(view::Live::Is(true))
-        .ink(view::Live::Is(ps_danger))
+        .ink(view::Live::By(fn() { if is_discard() { ps_danger } else { ps_warning } }))
       })
     })
   }, at_once=true)
@@ -259,9 +282,7 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
         .presses(view::Live::Is(true))
         .on_drag(fn(d) {
           if d.kind == view::DragIs::Down && rec_ui.wid != 0 {
-            if rec_ui.fps_open.untracked() {
-              rec_ui.fps_open.set(false)
-            }
+            rec_pops_close()
             unsafe { ps_move_window(rec_ui.wid) }
           }
         }, whole=true)
@@ -299,9 +320,72 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
             fn() { if rec.phase.get() == RecPhase::Ready { 0xD0D5DFFFL } else { 0xFFFFFFFFL } },
           )
         })
+        drag.show(fn() {
+          (rec.phase.get() == RecPhase::Recording || rec.phase.get() == RecPhase::Paused) && rec.rec_has_mic.get()
+        }, fn(meter) {
+          let lvl_way = motion::NodeWay::new(0.0)
+          meter.reacts(fn() {
+            let l = if rec.phase.get() == RecPhase::Paused || rec.mic_status.get() == 2 {
+              0.0
+            } else {
+              rec.mic_level.get()
+            }
+            if reduce_motion() {
+              if l > 0.02 { 0.65 } else { 0.0 }
+            } else {
+              l
+            }
+          }, fn(target) {
+            let cur = lvl_way.shown(meter)
+            let dur = if target >= cur { 60.0 } else { 180.0 }
+            lvl_way.go(meter, target, motion_tween(dur))
+          })
+          let _ = meter
+          .width(view::Live::Is(Some(20.0)))
+          .height(view::Live::Is(Some(20.0)))
+          .shrink(view::Live::Is(0.0))
+          .radius(view::Live::Is(6.0))
+          .clips(view::Live::Is(true))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .lies_along(view::Live::Is(view::Lies::Middle))
+          .presses(view::Live::Is(false))
+          .ground(view::Live::By(fn() {
+            let st = rec.mic_status.get()
+            if st == 2 || (st == 1 && rec.phase.get() != RecPhase::Paused) {
+              0xF5A52426L
+            } else {
+              0xFFFFFF18L
+            }
+          }))
+          let _ = meter.box(fn(fill) {
+            let _ = fill
+            .over_at(view::Live::Is((Some(0.0), None, Some(0.0), Some(0.0))))
+            .height(view::Live::Is(Some(0.0)))
+            .ground(view::Live::Is(0xFFFFFF38L))
+            .presses(view::Live::Is(false))
+            .ground_drawn(view::Live::By(fn() {
+              let h = clamp(lvl_way.shown(fill), 0.0, 1.0) * 20.0
+              { dx: 0.0, dy: -h, dw: 0.0, dh: h, corners: None }
+            }))
+          })
+          ps_glyph_by(
+            meter,
+            fn() { if rec.mic_status.get() == 2 { "mic-off" } else { "mic" } },
+            12.0,
+            fn() {
+              let st = rec.mic_status.get()
+              if st == 2 || (st == 1 && rec.phase.get() != RecPhase::Paused) {
+                ps_warning
+              } else {
+                0xFFFFFFFFL
+              }
+            },
+            optical=desktop_tokens::Optical::Auto,
+          )
+        }, at_once=true)
       })
 
-      let _ = r.box(fn(fps_b) {
+      r.show(fn() { rec.phase.get() == RecPhase::Ready }, fn(fps_b) {
         track_part(fps_b)
         let hov = smooth_hover(fps_b, live=fn() { rec.phase.get() == RecPhase::Ready })
         tactile_press(fps_b, live=fn() { rec.phase.get() == RecPhase::Ready }, sink_px=0.9)
@@ -316,17 +400,13 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
         .radius(view::Live::Is(style_btn_corner))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
-        .presses(view::Live::By(fn() { rec.phase.get() == RecPhase::Ready }))
-        .cursor(view::Live::By(fn() { if rec.phase.get() == RecPhase::Ready { Some(view::Cursor::Hand) } else { None } }))
-        .says(view::Live::By(fn() {
-          let ph = rec.phase.get()
-          let role = if ph == RecPhase::Ready { view::Role::Button } else { view::Role::Status }
-          let lbl = if ph == RecPhase::Paused { tr("已暂停") } else { "\{rec.fps.get()}fps" }
-          Some(view::said(role, label=lbl))
-        }))
+        .presses(view::Live::Is(true))
+        .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+        .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label="\{rec.fps.get()}fps")) }))
         .on_press(fn() {
           if rec.phase.untracked() == RecPhase::Ready {
             let next = !rec_ui.fps_open.untracked()
+            rec_pops_close(keep="fps")
             if next {
               rec_ui.fps_up.set(rec_fps_should_open_up())
             }
@@ -334,7 +414,7 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
           }
         })
         .ground(view::Live::By(fn() {
-          if rec.phase.get() == RecPhase::Ready && rec_ui.fps_open.get() {
+          if rec_ui.fps_open.get() {
             0xFFFFFF2EL
           } else {
             mix_rgba(0xFFFFFF18L, 0xFFFFFF26L, hov())
@@ -344,41 +424,236 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
           let _ = w
           .shrink(view::Live::Is(0.0))
           .words(
-            view::Live::By(fn() {
-              if rec.phase.get() == RecPhase::Paused {
-                tr("已暂停")
-              } else {
-                "\{rec.fps.get()}fps"
-              }
-            }),
+            view::Live::By(fn() { "\{rec.fps.get()}fps" }),
             look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false },
           )
           .words_trim(view::Live::Is(true))
-          .ink(view::Live::By(fn() {
-            if rec.phase.get() == RecPhase::Paused {
-              ps_warning
-            } else if rec.phase.get() == RecPhase::Ready && rec_ui.fps_open.get() {
-              0xFFFFFFFFL
-            } else {
-              0xD0D5DFFFL
-            }
-          }))
+          .ink(view::Live::By(fn() { if rec_ui.fps_open.get() { 0xFFFFFFFFL } else { 0xD0D5DFFFL } }))
         })
-        fps_b.show(fn() { rec.phase.get() == RecPhase::Ready }, fn(ch) {
-          ps_glyph(ch, "chevron-down", 10.0, fn() { if rec_ui.fps_open.get() { 0xFFFFFFFFL } else { mix_rgba(0xA6ADBCFFL, 0xE2E6F0FFL, hov()) } })
-        }, at_once=true)
-      })
+        ps_glyph(fps_b, "chevron-down", 10.0, fn() { if rec_ui.fps_open.get() { 0xFFFFFFFFL } else { mix_rgba(0xA6ADBCFFL, 0xE2E6F0FFL, hov()) } })
+      }, at_once=true)
+
+      r.show(fn() {
+        rec.phase.get() == RecPhase::Paused ||
+          (rec.phase.get() == RecPhase::Recording && rec.rec_has_mic.get() && rec.mic_status.get() != 0)
+      }, fn(st_b) {
+        track_part(st_b)
+        enter_reveal(st_b, ms=130.0, dy=0.0, from_scale=0.92)
+        let status_label = fn() -> String {
+          if rec.phase.get() == RecPhase::Paused {
+            tr("已暂停")
+          } else if rec.mic_status.get() == 2 {
+            tr("已断开")
+          } else {
+            tr("没声音")
+          }
+        }
+        let _ = st_b
+        .row(view::Live::Is(true))
+        .min_width(view::Live::Is(Some(56.0)))
+        .height(view::Live::Is(Some(26.0)))
+        .shrink(view::Live::Is(0.0))
+        .padding(view::Live::Is((8.0, 0.0, 8.0, 0.0)))
+        .radius(view::Live::Is(style_btn_corner))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .presses(view::Live::Is(false))
+        .says(view::Live::By(fn() { Some(view::said(view::Role::Status, label=status_label())) }))
+        .ground(view::Live::Is(0xF5A52426L))
+        let _ = st_b.box(fn(w) {
+          let _ = w
+          .shrink(view::Live::Is(0.0))
+          .words(
+            view::Live::By(status_label),
+            look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false },
+          )
+          .words_trim(view::Live::Is(true))
+          .ink(view::Live::Is(ps_warning))
+        })
+      }, at_once=true)
 
       r.show(fn() { rec.phase.get() == RecPhase::Ready }, fn(opts) {
         track_part(opts)
         let _ = opts.row(view::Live::Is(true)).gap(view::Live::Is(bar_gap)).shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+
+        opts.show(fn() { rec_mic_ready_kind() >= 2 }, fn(chip) {
+          rec_ui.mic_chip = Some(chip)
+          enter_reveal(chip, ms=130.0, dy=0.0, from_scale=0.92)
+          let clickable = fn() { rec_mic_ready_kind() != 3 }
+          let is_amber = fn() {
+            let k = rec_mic_ready_kind()
+            k == 2 || k == 3 || k == 4
+          }
+          let has_chevron = fn() {
+            let k = rec_mic_ready_kind()
+            k == 4 || k == 5
+          }
+          let hov = smooth_hover(chip, live=clickable)
+          tactile_press(chip, live=clickable, sink_px=0.9)
+          hig_focus(chip)
+          rec_tip_follow(
+            chip,
+            fn() {
+              match rec_mic_ready_kind() {
+                2 => "在系统设置里允许 PinShot 使用麦克风"
+                4 => {
+                  let sel = rec_mic_short_name(rec.mic_name.get())
+                  let cur = rec_mic_short_name(rec_mic_active_device_name())
+                  let parts = tr("{} 未连接，先用 {}").split("{}")
+                  if parts.length() >= 3 {
+                    parts[0] + sel + parts[1] + cur + parts[2]
+                  } else {
+                    sel
+                  }
+                }
+                5 => "选择麦克风"
+                _ => ""
+              }
+            },
+            live=fn() { clickable() && !rec_ui.mic_open.get() },
+          )
+          let chip_text = fn() -> String {
+            match rec_mic_ready_kind() {
+              2 => tr("去开启")
+              3 => tr("没有麦克风")
+              _ => rec_fit_line(rec_mic_short_name(rec_mic_active_device_name()), 12.0, 500, 98.0)
+            }
+          }
+          let _ = chip
+          .row(view::Live::Is(true))
+          .gap(view::Live::Is(4.0))
+          .height(view::Live::Is(Some(26.0)))
+          .shrink(view::Live::Is(0.0))
+          .padding(view::Live::By(fn() { if has_chevron() { (8.0, 0.0, 6.0, 0.0) } else { (8.0, 0.0, 8.0, 0.0) } }))
+          .radius(view::Live::Is(style_btn_corner))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .lies_along(view::Live::Is(view::Lies::Middle))
+          .presses(view::Live::By(clickable))
+          .cursor(view::Live::By(fn() { if clickable() { Some(view::Cursor::Hand) } else { None } }))
+          .says(view::Live::By(fn() {
+            let role = if clickable() { view::Role::Button } else { view::Role::Status }
+            Some(view::said(role, label=chip_text()))
+          }))
+          .on_press(fn() {
+            match rec_mic_ready_kind() {
+              2 => rec_mic_enable_click()
+              4 | 5 => {
+                let next = !rec_ui.mic_open.untracked()
+                rec_pops_close(keep="mic")
+                if next {
+                  rec_ui.mic_focus_idx.set(rec_mic_selected_idx())
+                  rec_ui.mic_up.set(rec_popup_should_open_up(rec_mic_card_h()))
+                }
+                rec_ui.mic_open.set(next)
+              }
+              _ => ()
+            }
+          })
+          .ground(view::Live::By(fn() {
+            if is_amber() {
+              if clickable() { mix_rgba(0xF5A52426L, 0xF5A5243DL, hov()) } else { 0xF5A52426L }
+            } else if rec_ui.mic_open.get() {
+              0xFFFFFF2EL
+            } else {
+              mix_rgba(0xFFFFFF18L, 0xFFFFFF26L, hov())
+            }
+          }))
+          let _ = chip.box(fn(w) {
+            let _ = w
+            .shrink(view::Live::Is(0.0))
+            .words(
+              view::Live::By(chip_text),
+              look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false },
+            )
+            .words_trim(view::Live::Is(true))
+            .ink(view::Live::By(fn() {
+              if is_amber() {
+                ps_warning
+              } else if rec_ui.mic_open.get() {
+                0xFFFFFFFFL
+              } else {
+                0xD0D5DFFFL
+              }
+            }))
+          })
+          chip.show(has_chevron, fn(ch) {
+            ps_glyph(ch, "chevron-down", 10.0, fn() {
+              if is_amber() {
+                ps_warning
+              } else if rec_ui.mic_open.get() {
+                0xFFFFFFFFL
+              } else {
+                mix_rgba(0xA6ADBCFFL, 0xE2E6F0FFL, hov())
+              }
+            })
+          }, at_once=true)
+        }, at_once=true)
+
+        let _ = opts.box(fn(mb) {
+          let done = signals::signal(0)
+          let asking = fn() { rec.mic_asking.get() }
+          let hov = rec_button(
+            mb,
+            bar_button,
+            bar_btn_corner,
+            fn() { if rec.mic.get() { "麦克风：开" } else { "麦克风：关" } },
+            fn() { "" },
+            asking,
+            fn() {
+              done.set(done.untracked() + 1)
+              rec_mic_toggle_click()
+            },
+          )
+          let is_warn = fn() {
+            let k = rec_mic_ready_kind()
+            k == 2 || k == 3
+          }
+          let is_lit = fn() { rec.mic.get() || rec.mic_asking.get() }
+          let _ = mb
+          .alpha(view::Live::By(fn() { if asking() { 0.5 } else { 1.0 } }))
+          .ground(view::Live::By(fn() {
+            if is_warn() {
+              mix_rgba(0xF5A52426L, 0xF5A5243DL, hov())
+            } else if mb.pressed() {
+              0xFFFFFF2EL
+            } else if is_lit() {
+              mix_rgba(0xFFFFFF2EL, 0xFFFFFF3DL, hov())
+            } else {
+              mix_rgba(0L, 0xFFFFFF20L, hov())
+            }
+          }))
+          ps_glyph_by(
+            mb,
+            fn() {
+              let k = rec_mic_ready_kind()
+              if k == 1 || k == 4 || k == 5 { "mic" } else { "mic-off" }
+            },
+            15.0,
+            fn() {
+              if is_warn() {
+                ps_warning
+              } else if is_lit() {
+                0xFFFFFFFFL
+              } else {
+                mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, hov())
+              }
+            },
+            done=fn() { done.get() },
+            filled=fn() {
+              let k = rec_mic_ready_kind()
+              k == 1 || k == 4 || k == 5
+            },
+            optical=desktop_tokens::Optical::Auto,
+          )
+        })
+
         rec_icon_btn(
           opts,
           fn() { if rec.audio.get() { "speaker" } else { "speaker-off" } },
           fn() { if rec.audio.get() { "系统声音：开" } else { "系统声音：关" } },
           fn() { rec.audio.get() },
           fn() {
-            rec_ui.fps_open.set(false)
+            rec_pops_close()
             rec.audio.set(!rec.audio.untracked())
             save_settings()
           },
@@ -389,7 +664,7 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
           fn() { if rec.cursor.get() { "录制光标：开" } else { "录制光标：关" } },
           fn() { rec.cursor.get() },
           fn() {
-            rec_ui.fps_open.set(false)
+            rec_pops_close()
             rec.cursor.set(!rec.cursor.untracked())
             save_settings()
           },
@@ -400,7 +675,7 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
           fn() { if rec.input.get() { "按键与点击显示：开" } else { "按键与点击显示：关" } },
           fn() { rec.input.get() },
           fn() {
-            rec_ui.fps_open.set(false)
+            rec_pops_close()
             let next = !rec.input.untracked()
             rec.input.set(next)
             unsafe { ps_rec_input_show(if next { 1 } else { 0 }) }
@@ -610,12 +885,7 @@ fn rec_size_window(root : view::View) -> Unit {
                 drag_py.v = q[1]
                 drag_rect.v = rec.part.untracked()
                 dragging.set(true)
-                if rec_ui.aspect_open.untracked() {
-                  rec_ui.aspect_open.set(false)
-                }
-                if rec_ui.fps_open.untracked() {
-                  rec_ui.fps_open.set(false)
-                }
+                rec_pops_close()
               }
             }
             view::DragIs::Moved => {
@@ -659,7 +929,7 @@ fn rec_size_window(root : view::View) -> Unit {
         open_sig=rec_ui.aspect_open,
         active=fn() { rec.phase.get() == RecPhase::Ready },
         on_pick=rec_aspect_pick,
-        on_open=fn() { rec_ui.fps_open.set(false) },
+        on_open=fn() { rec_pops_close(keep="aspect") },
       )
     })
   })
@@ -718,5 +988,205 @@ fn rec_fps_menu_view(dd_wrap : view::View) -> Unit {
         }, at_once=true)
       })
     }
+  })
+}
+
+fn rec_mic_pick_device(id : String, name : String) -> Unit {
+  signals::start_batch()
+  rec.mic_id.set(id)
+  rec.mic_name.set(name)
+  rec_ui.mic_open.set(false)
+  signals::end_batch()
+  save_settings()
+  if rec_ui.wid != 0 && ui::env("PINSHOT_TEST_CLOAKED") == "" {
+    let _ = ui::window_front_here(rec_ui.wid)
+  }
+}
+
+fn rec_mic_menu_items() -> Array[(String, String, String, Bool)] {
+  let out : Array[(String, String, String, Bool)] = []
+  let def_name = rec_mic_short_name(rec.mic_default_name.get())
+  out.push(("", tr("跟随系统"), def_name, false))
+  let devs = rec_mic_devices_get()
+  let sel_id = rec.mic_id.get()
+  let mut sel_found = sel_id == ""
+  for d in devs {
+    if d.id == sel_id {
+      sel_found = true
+    }
+    out.push((d.id, d.name, "", false))
+  }
+  if !sel_found && sel_id != "" {
+    let nm = if rec.mic_name.get() != "" { rec.mic_name.get() } else { sel_id }
+    out.push((sel_id, nm, tr("未连接"), true))
+  }
+  out
+}
+
+fn rec_mic_selected_idx() -> Int {
+  let items = signals::untracked(rec_mic_menu_items)
+  let sel_id = rec.mic_id.untracked()
+  for idx, it in items {
+    if it.0 == sel_id {
+      return idx
+    }
+  }
+  0
+}
+
+fn rec_mic_menu_move(delta : Int) -> Unit {
+  let n = signals::untracked(rec_mic_menu_items).length()
+  if n <= 0 {
+    return
+  }
+  let cur = rec_ui.mic_focus_idx.untracked()
+  let next = if cur < 0 || cur >= n {
+    0
+  } else {
+    (cur + delta + n) % n
+  }
+  rec_ui.mic_focus_idx.set(next)
+}
+
+fn rec_mic_menu_commit() -> Unit {
+  let items = signals::untracked(rec_mic_menu_items)
+  let idx = rec_ui.mic_focus_idx.untracked()
+  if idx >= 0 && idx < items.length() {
+    let it = items[idx]
+    rec_mic_pick_device(it.0, if it.0 == "" { "" } else { it.1 })
+  }
+}
+
+fn rec_mic_window(root : view::View) -> Unit {
+  root.tree.hand_over_presses(false)
+  ps_provide_suite(root)
+  rec_ui.mic_focus_idx.set(rec_mic_selected_idx())
+  let _ = root.keymap(view::Live::Is(view::Keymap::new([
+    rec_binding(ui::key_escape, "cancel", 0),
+    rec_binding(ui::key_code_up, "prev", 0),
+    rec_binding(ui::key_code_down, "next", 0),
+    rec_binding(ui::key_code_enter, "pick", 0),
+  ])))
+  let _ = root.on_action("cancel", fn(_) {
+    rec_ui.mic_open.set(false)
+    true
+  })
+  let _ = root.on_action("prev", fn(_) {
+    rec_mic_menu_move(-1)
+    true
+  })
+  let _ = root.on_action("next", fn(_) {
+    rec_mic_menu_move(1)
+    true
+  })
+  let _ = root.on_action("pick", fn(_) {
+    rec_mic_menu_commit()
+    true
+  })
+  let _ = root.box(fn(page) {
+    let _ = page
+    .over(view::Live::Is(true))
+    .padding(view::Live::Is((rec_fps_pad_x, rec_fps_pad_t, rec_fps_pad_x, rec_fps_pad_b)))
+    .lines_up(view::Live::Is(Some(view::Along::Start)))
+    .presses(view::Live::Is(true))
+    .on_press(fn() { rec_ui.mic_open.set(false) })
+    rec_mic_menu_view(page, rec_ui.mic_focus_idx)
+  })
+}
+
+fn rec_mic_menu_view(dd_wrap : view::View, focus_idx : signals::Signal[Int]) -> Unit {
+  let _ = dd_wrap.box(fn(menu) {
+    floating_panel(menu, fn() { ps_panel_r })
+    let _ = menu
+    .width(view::Live::Is(Some(rec_mic_card_w)))
+    .padding(view::Live::Is((4.0, 4.0, 4.0, 4.0)))
+    .radius(view::Live::Is(ps_panel_r))
+    .edge(view::Live::Is((1.0, ps_panel_edge)))
+    .presses(view::Live::Is(true))
+    let _ = menu.scroll_y(fn(list) {
+      let _ = list
+      .gap(view::Live::Is(2.0))
+      .max_height(view::Live::Is(Some(238.0)))
+      list.pick(fn() {
+        let ver = rec.mic_devices_ver.get()
+        let sid = rec.mic_id.get()
+        let did = rec.mic_default_id.get()
+        let dnm = rec.mic_default_name.get()
+        let en = if english.get() { "1" } else { "0" }
+        "\(ver)|\(sid)|\(did)|\(dnm)|\(en)"
+      }, fn(slot, _) {
+        let items = rec_mic_menu_items()
+        for idx, it in items {
+          let dev_id = it.0
+          let dev_label = it.1
+          let dev_sub = it.2
+          let is_offline = it.3
+          let _ = slot.box(fn(item) {
+            let hov = smooth_hover(item, ms=100.0)
+            tactile_press(item, sink_px=0.8)
+            hig_focus(item)
+            let on = fn() { rec.mic_id.get() == dev_id }
+            let kb_hi = fn() { focus_idx.get() == idx }
+            let _ = item
+            .row(view::Live::Is(true))
+            .gap(view::Live::Is(6.0))
+            .height(view::Live::Is(Some(28.0)))
+            .padding(view::Live::Is((9.0, 0.0, 8.0, 0.0)))
+            .radius(view::Live::Is(ps_control_r))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .presses(view::Live::Is(true))
+            .cursor(view::Live::Is(Some(view::Cursor::Hand)))
+            .says(view::Live::By(fn() { Some(view::said(view::Role::Radio, label=dev_label, selected=on())) }))
+            .on_press(fn() {
+              rec_mic_pick_device(dev_id, if dev_id == "" { "" } else { dev_label })
+            })
+            .ground(view::Live::By(fn() {
+              if item.pressed() {
+                0xFFFFFF2EL
+              } else if on() {
+                mix_rgba(0xFFFFFF22L, 0xFFFFFF2CL, hov())
+              } else if kb_hi() {
+                mix_rgba(0xFFFFFF12L, 0xFFFFFF1EL, hov())
+              } else {
+                mix_rgba(0L, 0xFFFFFF18L, hov())
+              }
+            }))
+            let sub_w = if dev_sub != "" { dmin(88.0, ui::measure_text_width(dev_sub, 11.0, weight=400).ceil() + 6.0) } else { 0.0 }
+            let lbl_max = dmax(60.0, rec_mic_card_w - 44.0 - sub_w)
+            let _ = item.box(fn(lbl) {
+              let _ = lbl
+              .grow(view::Live::Is(1.0))
+              .words(
+                view::Live::Is(rec_fit_line(dev_label, 12.0, 500, lbl_max)),
+                look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0, wrap: false },
+              )
+              .ink(view::Live::By(fn() {
+                if is_offline {
+                  0x8E96A6FFL
+                } else if on() {
+                  0xFFFFFFFFL
+                } else {
+                  mix_rgba(0xC4CAD8FFL, set_ink, hov())
+                }
+              }))
+            })
+            if dev_sub != "" {
+              let _ = item.box(fn(sub) {
+                let _ = sub
+                .shrink(view::Live::Is(0.0))
+                .words(
+                  view::Live::Is(rec_fit_line(dev_sub, 11.0, 400, 82.0)),
+                  look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 400, line: 14.0, wrap: false },
+                )
+                .ink(view::Live::Is(0x7F8796FFL))
+              })
+            }
+            item.show(on, fn(ck) {
+              ps_glyph(ck, "check", 12.0, fn() { 0xFFFFFFFFL })
+            }, at_once=true)
+          })
+        }
+      }, at_once=true, contents=true)
+    })
   })
 }
