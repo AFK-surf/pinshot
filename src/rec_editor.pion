@@ -442,14 +442,14 @@ fn rec_video(ed : view::View, idle_alpha : (view::View) -> Double) -> Unit {
           return false
         }
         let has_mic = (rec.master_audio_mask.get() & 2) != 0
-        let want_mic = has_mic || rec.mic.get()
+        let want_mic = has_mic || rec.rec_has_mic.get()
         let mic_warn = want_mic && (!has_mic || !rec.mic_had_sound.get() || rec.mic_lost_ms.get() >= 0)
         let play_hint = timeline.playing.get() && rec_eff_audio_mode(output.fmt.get()) != 4
         mic_warn || play_hint
       }, fn(hint_wrap) {
         enter_reveal(hint_wrap, ms=130.0, dy=0.0, from_scale=0.98)
         let has_mic = fn() { (rec.master_audio_mask.get() & 2) != 0 }
-        let want_mic = fn() { has_mic() || rec.mic.get() }
+        let want_mic = fn() { has_mic() || rec.rec_has_mic.get() }
         let is_warn = fn() { want_mic() && (!has_mic() || !rec.mic_had_sound.get() || rec.mic_lost_ms.get() >= 0) }
         let _ = hint_wrap
         .over_at(view::Live::Is((Some(8.0), None, None, Some(34.0))))
@@ -516,8 +516,19 @@ fn rec_video(ed : view::View, idle_alpha : (view::View) -> Double) -> Unit {
             .ink(view::Live::Is(0xF2F4F8FFL))
           })
           cur_pill.show(fn() {
+            let has_mic = (rec.master_audio_mask.get() & 2) != 0
+            let want_mic = has_mic || rec.rec_has_mic.get()
+            let narrow_warn = frame_h() < 120.0 && want_mic && (!has_mic || !rec.mic_had_sound.get() || rec.mic_lost_ms.get() >= 0)
+            narrow_warn
+          }, fn(warn_ic) {
+            ps_glyph(warn_ic, "mic-off", 11.0, fn() { ps_warning })
+          }, at_once=true)
+          cur_pill.show(fn() {
+            let has_mic = (rec.master_audio_mask.get() & 2) != 0
+            let want_mic = has_mic || rec.rec_has_mic.get()
+            let narrow_warn = frame_h() < 120.0 && want_mic && (!has_mic || !rec.mic_had_sound.get() || rec.mic_lost_ms.get() >= 0)
             let eff = rec_eff_audio_mode(output.fmt.get())
-            eff == 0 || eff == 1 || eff == 2
+            !narrow_warn && (eff == 0 || eff == 1 || eff == 2)
           }, fn(mc_ic) {
             ps_glyph(mc_ic, "mic", 11.0, fn() {
               if !rec.mic_had_sound.get() || rec.mic_lost_ms.get() >= 0 { ps_warning } else { 0xC9CED9FFL }

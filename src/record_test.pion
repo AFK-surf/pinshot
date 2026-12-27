@@ -1597,11 +1597,13 @@ test "record: cancel clears auto-copy, stale mic perm ignored, and missing-mic p
   assert_eq(rec.mic_perm.untracked(), 2)
   assert_false(rec.mic.untracked())
 
-  // 3. Preview amber warning visible when rec.mic == true && (master_audio_mask & 2) == 0
+  // 3. Preview amber warning visible when rec.rec_has_mic == true && (master_audio_mask & 2) == 0,
+  //    and hidden when rec.mic == true && rec.rec_has_mic == false (user confirmed recording without mic)
   rec.part.set(Rect::{ x: 0, y: 0, w: 640, h: 400 })
   rec.scale = 1.0
   rec.phase.set(RecPhase::Editing)
   rec.mic.set(true)
+  rec.rec_has_mic.set(true)
   rec.master_audio_mask.set(1)
   rec.master_audio.set(true)
   rec.mic_had_sound.set(false)
@@ -1615,13 +1617,13 @@ test "record: cancel clears auto-copy, stale mic perm ignored, and missing-mic p
   t.frame(ms=200.0)
   match t.find(tr("麦克风没录到声音")) {
     Some(_) => ()
-    None => panic("expected preview amber mic warning when rec.mic=true and master_audio_mask lacks bit1")
+    None => panic("expected preview amber mic warning when rec.rec_has_mic=true and master_audio_mask lacks bit1")
   }
-  // When rec.mic == false and master_audio_mask lacks bit1, warning is hidden
-  rec.mic.set(false)
+  // When rec.mic == true but rec.rec_has_mic == false (double-press without mic), warning is hidden
+  rec.rec_has_mic.set(false)
   t.frame(ms=200.0)
   match t.find(tr("麦克风没录到声音")) {
-    Some(_) => panic("unexpected mic warning when rec.mic=false and master_audio_mask lacks bit1")
+    Some(_) => panic("unexpected mic warning when rec.mic=true but rec.rec_has_mic=false")
     None => ()
   }
   t.frames_unjudged(false)
@@ -1630,6 +1632,7 @@ test "record: cancel clears auto-copy, stale mic perm ignored, and missing-mic p
   rec_ui.mic_skip_native_refresh = saved_skip
   rec_ui.wid = saved_wid
   rec.mic.set(false)
+  rec.rec_has_mic.set(false)
   rec.mic_perm.set(1)
   rec.master_audio_mask.set(0)
   rec.mic_had_sound.set(true)

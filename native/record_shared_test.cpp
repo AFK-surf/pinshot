@@ -596,6 +596,44 @@ static void mp4_mux_tests() {
     rec_mic_monitor_on_packet(&mon, 3200, loud128, 128, 0);
     assert(mon.status == REC_MIC_STATUS_NORMAL);
   }
+
+  /* Pause-boundary straddling packet trim + 10 us ceiling trim test */
+  {
+    const int64_t resume_hns = 1000LL * 10000LL; /* 1000 ms */
+    int64_t skip_f = -1, keep_f = -1, adj_hns = -1;
+
+    /* (a) Entire packet ends at or before resume_hns -> dropped (returns 0) */
+    assert(rec_trim_pause_packet_hns(480, 48000, 990LL * 10000LL, resume_hns, &skip_f, &keep_f, &adj_hns) == 0);
+    assert(rec_trim_pause_packet_hns(480, 48000, 980LL * 10000LL, resume_hns, &skip_f, &keep_f, &adj_hns) == 0);
+
+    /* (b) Straddling packet: 480 frames (10 ms) from 995 ms, resume at 1000 ms -> keep last 240 frames only */
+    int16_t pkt[480];
+    memset(pkt, 0, sizeof(pkt));
+    pkt[100] = 25000; /* impulse A inside pause (first half) */
+    pkt[300] = 12000; /* impulse B after resume (second half, index 60 in trimmed) */
+    assert(rec_trim_pause_packet_hns(480, 48000, 995LL * 10000LL, resume_hns, &skip_f, &keep_f, &adj_hns) == 1);
+    assert(skip_f == 240 && keep_f == 240 && adj_hns == resume_hns);
+    const int16_t *trimmed = pkt + skip_f;
+    bool saw_a = false, saw_b = false;
+    for (int64_t i = 0; i < keep_f; i++) {
+      if (trimmed[i] == 25000) saw_a = true;
+      if (trimmed[i] == 12000) saw_b = true;
+    }
+    assert(!saw_a && saw_b);
+
+    FILE *fp = tmpfile();
+    assert(fp != nullptr);
+    RecMicTimeline tl;
+    rec_mic_timeline_init(&tl, fp);
+    assert(rec_mic_timeline_write(&tl, 0, trimmed, (size_t)keep_f) == 240);
+    assert(tl.written_frames == 240);
+    fclose(fp);
+
+    /* (c) rec_trim_stereo_pcm_hns 10 us before start_hns -> ceiling skip_f == 1 */
+    int64_t s_skip = 0, s_keep = 0, s_rel = 0;
+    assert(rec_trim_stereo_pcm_hns(480, 10000000LL - 100LL, 10000000LL, 20000000LL, &s_skip, &s_keep, &s_rel) == 1);
+    assert(s_skip == 1 && s_keep == 479);
+  }
 }
 
 extern "C" int ps_record_shared_test() {

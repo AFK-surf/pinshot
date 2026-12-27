@@ -1044,6 +1044,7 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
   CMTime origin;
   double pausedTotal;
   double pauseBegan;
+  double lastResumeHost;
   BOOL wasPaused;
   CMTime lastPts;
   CVPixelBufferRef lastFrame;
@@ -1373,7 +1374,9 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
     pauseBegan = hostSeconds();
   } else if (!p && wasPaused) {
     wasPaused = NO;
-    pausedTotal += hostSeconds() - pauseBegan;
+    double now = hostSeconds();
+    pausedTotal += now - pauseBegan;
+    lastResumeHost = now;
   }
   return p;
 }
@@ -1419,6 +1422,8 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
   } else if (type == SCStreamOutputTypeAudio && ain) {
     if (!started || [self pausedNow])
       return;
+    if (lastResumeHost > 0 && CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb)) < lastResumeHost)
+      return;
     CMItemCount n = 0;
     CMSampleBufferGetSampleTimingInfoArray(sb, 0, NULL, &n);
     if (n <= 0)
@@ -1455,6 +1460,24 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
   CMItemCount numFrames = CMSampleBufferGetNumSamples(sb);
   if (numFrames <= 0) return;
 
+  CMTime origPts = CMSampleBufferGetPresentationTimeStamp(sb);
+  double pktHost = CMTimeGetSeconds(origPts);
+  int64_t skipFrames = 0;
+  int64_t keepFrames = (int64_t)numFrames;
+  CMTime effPts = origPts;
+  if (lastResumeHost > 0.0) {
+    int64_t adjHns = 0;
+    if (!rec_trim_pause_packet_hns((int64_t)numFrames, (int64_t)llround(asbd->mSampleRate),
+                                   (int64_t)llround(pktHost * 10000000.0),
+                                   (int64_t)llround(lastResumeHost * 10000000.0),
+                                   &skipFrames, &keepFrames, &adjHns)) {
+      return;
+    }
+    if (skipFrames > 0) {
+      effPts = CMTimeMakeWithSeconds(lastResumeHost, 1000000);
+    }
+  }
+
   if (!micConverter || !hasMicAsbd ||
       memcmp(&lastMicAsbd, asbd, sizeof(AudioStreamBasicDescription)) != 0) {
     AVAudioFormat *srcFmt = [[AVAudioFormat alloc] initWithStreamDescription:asbd];
@@ -1481,21 +1504,28 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
   }
 
   AVAudioFormat *srcFmt = micConverter.inputFormat;
-  AVAudioPCMBuffer *inBuf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:srcFmt frameCapacity:(AVAudioFrameCount)numFrames];
-  inBuf.frameLength = (AVAudioFrameCount)numFrames;
+  AVAudioPCMBuffer *inBuf =
+      [[AVAudioPCMBuffer alloc] initWithPCMFormat:srcFmt frameCapacity:(AVAudioFrameCount)keepFrames];
+  inBuf.frameLength = (AVAudioFrameCount)keepFrames;
   const AudioBufferList *dstAbl = inBuf.audioBufferList;
+  size_t bpf = asbd->mBytesPerFrame > 0 ? (size_t)asbd->mBytesPerFrame : 0;
+  size_t skipBytes = (size_t)skipFrames * bpf;
   UInt32 copyBufs = MIN(abl->mNumberBuffers, dstAbl->mNumberBuffers);
   for (UInt32 i = 0; i < copyBufs; i++) {
-    UInt32 n = MIN(abl->mBuffers[i].mDataByteSize, dstAbl->mBuffers[i].mDataByteSize);
-    if (n > 0 && abl->mBuffers[i].mData && dstAbl->mBuffers[i].mData) {
-      memcpy(dstAbl->mBuffers[i].mData, abl->mBuffers[i].mData, n);
+    if (!abl->mBuffers[i].mData || !dstAbl->mBuffers[i].mData) continue;
+    size_t srcBytes = abl->mBuffers[i].mDataByteSize;
+    if (skipBytes >= srcBytes) continue;
+    size_t avail = srcBytes - skipBytes;
+    size_t n = MIN(avail, (size_t)dstAbl->mBuffers[i].mDataByteSize);
+    if (n > 0) {
+      memcpy(dstAbl->mBuffers[i].mData, (const uint8_t *)abl->mBuffers[i].mData + skipBytes, n);
     }
   }
   free(abl);
   if (blockBuf) CFRelease(blockBuf);
 
   double ratio = (double)REC_AUDIO_RATE / asbd->mSampleRate;
-  AVAudioFrameCount outCap = (AVAudioFrameCount)ceil((double)numFrames * ratio) + 64;
+  AVAudioFrameCount outCap = (AVAudioFrameCount)ceil((double)keepFrames * ratio) + 64;
   AVAudioPCMBuffer *outBuf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:micDstFmt frameCapacity:outCap];
   __block BOOL provided = NO;
   NSError *convErr = nil;
@@ -1519,7 +1549,7 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
 
   const int16_t *pcm = outBuf.int16ChannelData ? outBuf.int16ChannelData[0] : NULL;
   if (!pcm || micTl.failed) return;
-  CMTime t = [self recTime:CMSampleBufferGetPresentationTimeStamp(sb)];
+  CMTime t = [self recTime:effPts];
   int64_t ptsUs = (int64_t)llround(CMTimeGetSeconds(t) * 1000000.0);
   if (rec_mic_timeline_write(&micTl, ptsUs, pcm, (size_t)outBuf.frameLength) < 0) {
     micTl.failed = 1;

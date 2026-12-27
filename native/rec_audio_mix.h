@@ -41,6 +41,7 @@ static inline int64_t rec_ticks_to_hns(int64_t ticks, int64_t qpf) {
 }
 
 /* Sample-accurate trim of a 48 kHz stereo S16 packet against [start_hns, end_hns).
+ * Uses ceiling rounding at start_hns to guarantee zero pre-start leakage.
  * Returns 1 if any frames fall inside the range (setting out_skip_frames, out_keep_frames, out_rel_ts_hns),
  * or 0 if the entire packet lies outside [start_hns, end_hns).
  */
@@ -52,8 +53,8 @@ static inline int rec_trim_stereo_pcm_hns(int64_t total_frames, int64_t pkt_ts_h
   if (pkt_ts_hns + dur_hns <= start_hns || pkt_ts_hns >= end_hns) return 0;
   int64_t skip_f = 0;
   if (pkt_ts_hns < start_hns) {
-    skip_f = ((start_hns - pkt_ts_hns) * REC_AUDIO_RATE) / 10000000LL;
-    if (skip_f > total_frames) skip_f = total_frames;
+    skip_f = ((start_hns - pkt_ts_hns) * REC_AUDIO_RATE + 9999999LL) / 10000000LL;
+    if (skip_f >= total_frames) return 0;
   }
   int64_t keep_f = total_frames - skip_f;
   if (pkt_ts_hns + dur_hns > end_hns) {
@@ -62,10 +63,35 @@ static inline int rec_trim_stereo_pcm_hns(int64_t total_frames, int64_t pkt_ts_h
     if (max_end_f - skip_f < keep_f) keep_f = max_end_f - skip_f;
   }
   if (keep_f <= 0) return 0;
-  int64_t rel_ts = (pkt_ts_hns > start_hns) ? (pkt_ts_hns - start_hns) : 0;
+  int64_t first_kept_hns = pkt_ts_hns + (skip_f * 10000000LL) / REC_AUDIO_RATE;
+  int64_t rel_ts = (first_kept_hns > start_hns) ? (first_kept_hns - start_hns) : 0;
   if (out_skip_frames) *out_skip_frames = skip_f;
   if (out_keep_frames) *out_keep_frames = keep_f;
   if (out_rel_ts_hns) *out_rel_ts_hns = rel_ts;
+  return 1;
+}
+
+/* Trim an audio packet that may straddle a pause->resume boundary (in 100ns units).
+ * Uses ceiling rounding so zero samples from inside the paused interval leak after resume.
+ * Returns 1 if frames remain (setting out_skip_frames, out_keep_frames, out_adj_hns), or 0 to drop the packet.
+ */
+static inline int rec_trim_pause_packet_hns(int64_t total_frames, int64_t rate, int64_t pkt_hns,
+                                            int64_t resume_hns, int64_t *out_skip_frames,
+                                            int64_t *out_keep_frames, int64_t *out_adj_hns) {
+  if (total_frames <= 0 || rate <= 0) return 0;
+  if (resume_hns <= 0 || pkt_hns >= resume_hns) {
+    if (out_skip_frames) *out_skip_frames = 0;
+    if (out_keep_frames) *out_keep_frames = total_frames;
+    if (out_adj_hns) *out_adj_hns = pkt_hns;
+    return 1;
+  }
+  int64_t dur_hns = (total_frames * 10000000LL) / rate;
+  if (pkt_hns + dur_hns <= resume_hns) return 0;
+  int64_t skip_f = ((resume_hns - pkt_hns) * rate + 9999999LL) / 10000000LL;
+  if (skip_f >= total_frames) return 0;
+  if (out_skip_frames) *out_skip_frames = skip_f;
+  if (out_keep_frames) *out_keep_frames = total_frames - skip_f;
+  if (out_adj_hns) *out_adj_hns = resume_hns;
   return 1;
 }
 
