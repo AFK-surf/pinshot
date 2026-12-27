@@ -27,6 +27,25 @@ extern "C" {
 #define REC_MIC_AFTER_SOUND_SILENCE_MS 10000
 #define REC_MIC_RECOVER_MS 200
 #define REC_MIC_LOST_MS 2000
+#define REC_MIC_INIT_SILENCE_FRAMES ((int64_t)REC_MIC_INIT_SILENCE_MS * (REC_AUDIO_RATE / 1000))
+#define REC_MIC_AFTER_SOUND_SILENCE_FRAMES ((int64_t)REC_MIC_AFTER_SOUND_SILENCE_MS * (REC_AUDIO_RATE / 1000))
+#define REC_MIC_RECOVER_FRAMES ((int64_t)REC_MIC_RECOVER_MS * (REC_AUDIO_RATE / 1000))
+
+/* Overflow-safe conversion of QPC ticks to 100-nanosecond units (hns). */
+static inline int64_t rec_ticks_to_hns(int64_t ticks, int64_t qpf) {
+  if (qpf <= 0) return 0;
+  if (qpf == 10000000LL) return ticks;
+  int64_t sec = ticks / qpf;
+  int64_t rem = ticks % qpf;
+  return sec * 10000000LL + (rem * 10000000LL) / qpf;
+}
+
+/* Sanity-clamp packet PTS (us) against wall/recording fallback (us): if drift exceeds +-5 s, use fallback. */
+static inline int64_t rec_clamp_mic_pts_us(int64_t pts_us, int64_t fallback_us) {
+  int64_t diff = pts_us - fallback_us;
+  if (diff > 5000000LL || diff < -5000000LL) return fallback_us;
+  return pts_us;
+}
 
 static inline int16_t rec_sat_s16(int32_t v) {
   if (v > 32767) return 32767;
@@ -65,6 +84,8 @@ static inline double rec_mic_level_norm(double dbfs) {
 typedef struct {
   int had_sound;
   int status; /* REC_MIC_STATUS_* */
+  int64_t silent_frames;
+  int64_t loud_frames;
   int64_t silent_ms;
   int64_t loud_ms;
   int64_t last_packet_ms;
@@ -90,30 +111,37 @@ static inline void rec_mic_monitor_on_packet(RecMicMonitor *m, int64_t rec_ms, c
   m->last_packet_ms = rec_ms;
   if (m->status == REC_MIC_STATUS_LOST) {
     m->status = REC_MIC_STATUS_NORMAL;
+    m->silent_frames = 0;
+    m->loud_frames = 0;
     m->silent_ms = 0;
     m->loud_ms = 0;
   }
-  int64_t pkt_ms = (int64_t)((frame_count * 1000ULL) / REC_AUDIO_RATE);
-  if (pkt_ms <= 0 && frame_count > 0) pkt_ms = 1;
+  int64_t frames = (int64_t)frame_count;
   double dbfs = rec_mic_peak_dbfs(samples, frame_count);
   m->level = rec_mic_level_norm(dbfs);
   if (dbfs >= REC_MIC_SILENCE_DBFS) {
     m->had_sound = 1;
+    m->silent_frames = 0;
     m->silent_ms = 0;
     if (m->status == REC_MIC_STATUS_SILENT) {
-      m->loud_ms += pkt_ms;
-      if (m->loud_ms >= REC_MIC_RECOVER_MS) {
+      m->loud_frames += frames;
+      m->loud_ms = (m->loud_frames * 1000) / REC_AUDIO_RATE;
+      if (m->loud_frames >= REC_MIC_RECOVER_FRAMES) {
         m->status = REC_MIC_STATUS_NORMAL;
+        m->loud_frames = 0;
         m->loud_ms = 0;
       }
     } else {
+      m->loud_frames = 0;
       m->loud_ms = 0;
     }
   } else {
+    m->loud_frames = 0;
     m->loud_ms = 0;
-    m->silent_ms += pkt_ms;
-    int64_t thresh = m->had_sound ? REC_MIC_AFTER_SOUND_SILENCE_MS : REC_MIC_INIT_SILENCE_MS;
-    if (m->silent_ms >= thresh) {
+    m->silent_frames += frames;
+    m->silent_ms = (m->silent_frames * 1000) / REC_AUDIO_RATE;
+    int64_t thresh = m->had_sound ? REC_MIC_AFTER_SOUND_SILENCE_FRAMES : REC_MIC_INIT_SILENCE_FRAMES;
+    if (m->silent_frames >= thresh) {
       m->status = REC_MIC_STATUS_SILENT;
     }
   }
@@ -254,33 +282,59 @@ typedef struct {
   int64_t pos_frames;
   int64_t end_frames;
   int64_t file_frames;
+  int failed;
 } RecMicPcmReader;
+
+static inline int rec_mic_seek64(FILE *fp, int64_t off, int origin) {
+#ifdef _WIN32
+  return _fseeki64(fp, (__int64)off, origin) == 0;
+#else
+  return fseeko(fp, (off_t)off, origin) == 0;
+#endif
+}
+
+static inline int64_t rec_mic_tell64(FILE *fp) {
+#ifdef _WIN32
+  return (int64_t)_ftelli64(fp);
+#else
+  return (int64_t)ftello(fp);
+#endif
+}
 
 static inline int rec_mic_reader_init(RecMicPcmReader *r, FILE *fp, int64_t start_ms, int64_t end_ms) {
   if (!r) return 0;
   memset(r, 0, sizeof(*r));
   if (!fp) return 0;
   r->fp = fp;
-  if (fseek(fp, 0, SEEK_END) != 0) return 0;
-  long sz = ftell(fp);
-  if (sz < 0) sz = 0;
-  r->file_frames = (int64_t)(sz / 2);
+  if (!rec_mic_seek64(fp, 0, SEEK_END)) {
+    r->failed = 1;
+    return 0;
+  }
+  int64_t sz = rec_mic_tell64(fp);
+  if (sz < 0) {
+    r->failed = 1;
+    return 0;
+  }
+  r->file_frames = sz / 2;
   int64_t s = start_ms > 0 ? (start_ms * REC_AUDIO_RATE) / 1000 : 0;
   int64_t e = end_ms > 0 ? (end_ms * REC_AUDIO_RATE) / 1000 : r->file_frames;
   if (e < s) e = s;
   r->pos_frames = s;
   r->end_frames = e;
   if (s < r->file_frames) {
-    if (fseek(fp, (long)(s * 2), SEEK_SET) != 0) return 0;
+    if (!rec_mic_seek64(fp, s * 2, SEEK_SET)) {
+      r->failed = 1;
+      return 0;
+    }
   }
   return 1;
 }
 
 /* Read up to want_frames mono S16 samples within [start_ms, end_ms). Zero-fills past file EOF up to end_frames.
- * Returns number of frames produced (0 when pos_frames >= end_frames).
+ * Returns number of frames produced (0 when pos_frames >= end_frames or on IO error).
  */
 static inline size_t rec_mic_reader_read(RecMicPcmReader *r, int16_t *out_mono, size_t want_frames) {
-  if (!r || !out_mono || want_frames == 0 || r->pos_frames >= r->end_frames) return 0;
+  if (!r || !out_mono || want_frames == 0 || r->failed || r->pos_frames >= r->end_frames) return 0;
   int64_t avail = r->end_frames - r->pos_frames;
   size_t n = ((int64_t)want_frames > avail) ? (size_t)avail : want_frames;
   size_t got = 0;
@@ -288,6 +342,10 @@ static inline size_t rec_mic_reader_read(RecMicPcmReader *r, int16_t *out_mono, 
     int64_t file_rem = r->file_frames - r->pos_frames;
     size_t to_read = ((int64_t)n > file_rem) ? (size_t)file_rem : n;
     got = fread(out_mono, sizeof(int16_t), to_read, r->fp);
+    if (got < to_read && ferror(r->fp)) {
+      r->failed = 1;
+      return 0;
+    }
   }
   if (got < n) {
     memset(out_mono + got, 0, (n - got) * sizeof(int16_t));

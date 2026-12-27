@@ -46,7 +46,10 @@ struct TopBox {
   uint64_t size;
   uint64_t header_size;
   uint8_t type[4];
+  bool size_zero;
 };
+
+typedef bool (*CancelFn)(void *ctx);
 
 static inline bool seek64(FILE *fp, uint64_t off) {
 #ifdef _WIN32
@@ -79,6 +82,7 @@ static inline bool parse_top_boxes(FILE *fp, uint64_t fsize, std::vector<TopBox>
     if (fread(hdr, 1, 8, fp) != 8) return false;
     uint64_t sz = read_be32(hdr);
     uint64_t hsz = 8;
+    bool sz_zero = false;
     if (sz == 1) {
       if (fsize - pos < 16) return false;
       if (fread(hdr + 8, 1, 8, fp) != 8) return false;
@@ -87,6 +91,7 @@ static inline bool parse_top_boxes(FILE *fp, uint64_t fsize, std::vector<TopBox>
       if (sz < 16) return false;
     } else if (sz == 0) {
       sz = fsize - pos;
+      sz_zero = true;
     } else if (sz < 8) {
       return false;
     }
@@ -95,6 +100,7 @@ static inline bool parse_top_boxes(FILE *fp, uint64_t fsize, std::vector<TopBox>
     b.offset = pos;
     b.size = sz;
     b.header_size = hsz;
+    b.size_zero = sz_zero;
     memcpy(b.type, hdr + 4, 4);
     boxes.push_back(b);
     pos += sz;
@@ -109,11 +115,16 @@ static inline bool read_box_bytes(FILE *fp, const TopBox &b, std::vector<uint8_t
   return fread(out.data(), 1, (size_t)b.size, fp) == (size_t)b.size;
 }
 
-static inline bool copy_range(FILE *src, uint64_t off, uint64_t len, FILE *dst) {
+static inline bool copy_range(FILE *src, uint64_t off, uint64_t len, FILE *dst, CancelFn cancel_fn = nullptr,
+                              void *cancel_ctx = nullptr, bool *out_cancelled = nullptr) {
   if (!seek64(src, off)) return false;
   uint8_t buf[65536];
   uint64_t rem = len;
   while (rem > 0) {
+    if (cancel_fn && cancel_fn(cancel_ctx)) {
+      if (out_cancelled) *out_cancelled = true;
+      return false;
+    }
     size_t chunk = rem > sizeof(buf) ? sizeof(buf) : (size_t)rem;
     if (fread(buf, 1, chunk, src) != chunk) return false;
     if (fwrite(buf, 1, chunk, dst) != chunk) return false;
@@ -263,8 +274,16 @@ static inline bool rebuild_box(const uint8_t *data, size_t len, int64_t offset_d
     std::vector<uint8_t> np(payload, payload + plen);
     for (uint32_t i = 0; i < count; i++) {
       uint64_t cur = read_be64(payload + 8 + i * 8);
-      if (offset_delta < 0 && (uint64_t)(-offset_delta) > cur) return false;
-      uint64_t nv = (offset_delta >= 0) ? (cur + (uint64_t)offset_delta) : (cur - (uint64_t)(-offset_delta));
+      uint64_t nv = 0;
+      if (offset_delta < 0) {
+        uint64_t dec = (uint64_t)(-(offset_delta + 1)) + 1ULL;
+        if (dec > cur) return false;
+        nv = cur - dec;
+      } else {
+        uint64_t inc = (uint64_t)offset_delta;
+        if (inc > std::numeric_limits<uint64_t>::max() - cur) return false;
+        nv = cur + inc;
+      }
       write_be64(np.data() + 8 + i * 8, nv);
     }
     append_box(out, type, np.data(), np.size());
@@ -299,7 +318,14 @@ static inline bool rebuild_box(const uint8_t *data, size_t len, int64_t offset_d
       write_be32(np.data() + 20, set_track_id);
       if (src_mvhd_ts > 0 && dst_mvhd_ts > 0 && src_mvhd_ts != dst_mvhd_ts) {
         uint64_t dur = read_be64(np.data() + 28);
-        uint64_t ndur = (dur * dst_mvhd_ts + src_mvhd_ts / 2) / src_mvhd_ts;
+        uint64_t q = dur / src_mvhd_ts;
+        uint64_t r = dur % src_mvhd_ts;
+        uint64_t ndur = std::numeric_limits<uint64_t>::max();
+        if (q <= std::numeric_limits<uint64_t>::max() / dst_mvhd_ts) {
+          uint64_t hi = q * dst_mvhd_ts;
+          uint64_t lo = (r * dst_mvhd_ts + src_mvhd_ts / 2) / src_mvhd_ts;
+          ndur = (lo > std::numeric_limits<uint64_t>::max() - hi) ? std::numeric_limits<uint64_t>::max() : (hi + lo);
+        }
         write_be64(np.data() + 28, ndur);
       }
     } else {
@@ -329,8 +355,15 @@ static inline bool rebuild_box(const uint8_t *data, size_t len, int64_t offset_d
   return true;
 }
 
-static inline bool mp4_mux_append_audio_track_fp(FILE *main_fp, FILE *m4a_fp, FILE *out_fp) {
+static inline bool mp4_mux_append_audio_track_fp(FILE *main_fp, FILE *m4a_fp, FILE *out_fp,
+                                                 CancelFn cancel_fn = nullptr, void *cancel_ctx = nullptr,
+                                                 bool *out_cancelled = nullptr) {
+  if (out_cancelled) *out_cancelled = false;
   if (!main_fp || !m4a_fp || !out_fp) return false;
+  if (cancel_fn && cancel_fn(cancel_ctx)) {
+    if (out_cancelled) *out_cancelled = true;
+    return false;
+  }
   uint64_t main_sz = 0, m4a_sz = 0;
   if (!file_size64(main_fp, main_sz) || !file_size64(m4a_fp, m4a_sz)) return false;
   if (main_sz < 16 || m4a_sz < 16) return false;
@@ -339,17 +372,26 @@ static inline bool mp4_mux_append_audio_track_fp(FILE *main_fp, FILE *m4a_fp, FI
   if (!parse_top_boxes(main_fp, main_sz, main_boxes)) return false;
   if (!parse_top_boxes(m4a_fp, m4a_sz, m4a_boxes)) return false;
 
-  int main_moov_idx = -1, main_mdat_idx = -1;
+  int main_moov_idx = -1, main_mdat_idx = -1, main_mdat_cnt = 0;
   for (size_t i = 0; i < main_boxes.size(); i++) {
+    if (main_boxes[i].size_zero) return false;
     if (tag_eq(main_boxes[i].type, "moov") && main_moov_idx < 0) main_moov_idx = (int)i;
-    if (tag_eq(main_boxes[i].type, "mdat") && main_mdat_idx < 0) main_mdat_idx = (int)i;
+    if (tag_eq(main_boxes[i].type, "mdat")) {
+      if (main_mdat_idx < 0) main_mdat_idx = (int)i;
+      main_mdat_cnt++;
+    }
   }
-  int m4a_moov_idx = -1, m4a_mdat_idx = -1;
+  int m4a_moov_idx = -1, m4a_mdat_idx = -1, m4a_mdat_cnt = 0;
   for (size_t i = 0; i < m4a_boxes.size(); i++) {
+    if (m4a_boxes[i].size_zero) return false;
     if (tag_eq(m4a_boxes[i].type, "moov") && m4a_moov_idx < 0) m4a_moov_idx = (int)i;
-    if (tag_eq(m4a_boxes[i].type, "mdat") && m4a_mdat_idx < 0) m4a_mdat_idx = (int)i;
+    if (tag_eq(m4a_boxes[i].type, "mdat")) {
+      if (m4a_mdat_idx < 0) m4a_mdat_idx = (int)i;
+      m4a_mdat_cnt++;
+    }
   }
-  if (main_moov_idx < 0 || main_mdat_idx < 0 || m4a_moov_idx < 0 || m4a_mdat_idx < 0) return false;
+  if (main_moov_idx < 0 || main_mdat_idx < 0 || main_mdat_cnt != 1) return false;
+  if (m4a_moov_idx < 0 || m4a_mdat_idx < 0 || m4a_mdat_cnt != 1) return false;
 
   std::vector<uint8_t> main_moov, m4a_moov;
   if (!read_box_bytes(main_fp, main_boxes[(size_t)main_moov_idx], main_moov)) return false;
@@ -380,14 +422,14 @@ static inline bool mp4_mux_append_audio_track_fp(FILE *main_fp, FILE *m4a_fp, FI
     uint8_t ct[4];
     if (!parse_mem_box(m4a_moov.data(), ab, pos, ch, cb, ct)) return false;
     if (tag_eq(ct, "mvhd")) {
-      read_mvhd(m4a_moov.data() + pos + ch, cb - ch, m4a_mvhd);
+      if (!read_mvhd(m4a_moov.data() + pos + ch, cb - ch, m4a_mvhd)) return false;
     } else if (tag_eq(ct, "trak") && m4a_trak_sz == 0) {
       m4a_trak_pos = pos;
       m4a_trak_sz = cb;
     }
     pos += cb;
   }
-  if (m4a_trak_sz == 0) return false;
+  if (!m4a_mvhd.found || m4a_trak_sz == 0) return false;
 
   uint32_t max_tid = scan_max_track_id(main_moov.data() + mh, mb - mh);
   uint32_t new_tid = main_mvhd.next_track_id > max_tid ? main_mvhd.next_track_id : (max_tid + 1);
@@ -399,7 +441,8 @@ static inline bool mp4_mux_append_audio_track_fp(FILE *main_fp, FILE *m4a_fp, FI
   for (size_t i = 0; i < main_boxes.size(); i++) {
     if ((int)i == main_moov_idx) continue;
     if ((int)i == main_mdat_idx) new_main_mdat_off = out_pos;
-    if (!copy_range(main_fp, main_boxes[i].offset, main_boxes[i].size, out_fp)) return false;
+    if (!copy_range(main_fp, main_boxes[i].offset, main_boxes[i].size, out_fp, cancel_fn, cancel_ctx, out_cancelled))
+      return false;
     out_pos += main_boxes[i].size;
   }
   int64_t main_delta = (int64_t)new_main_mdat_off - (int64_t)main_boxes[(size_t)main_mdat_idx].offset;
@@ -407,7 +450,7 @@ static inline bool mp4_mux_append_audio_track_fp(FILE *main_fp, FILE *m4a_fp, FI
   /* Append m4a's mdat box directly after main's boxes. */
   const TopBox &amdat = m4a_boxes[(size_t)m4a_mdat_idx];
   uint64_t new_m4a_mdat_off = out_pos;
-  if (!copy_range(m4a_fp, amdat.offset, amdat.size, out_fp)) return false;
+  if (!copy_range(m4a_fp, amdat.offset, amdat.size, out_fp, cancel_fn, cancel_ctx, out_cancelled)) return false;
   out_pos += amdat.size;
   int64_t m4a_delta = (int64_t)new_m4a_mdat_off - (int64_t)amdat.offset;
 

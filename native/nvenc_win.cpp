@@ -1117,4 +1117,6 @@ uint64_t NvEncExporter::finish(bool cancel) { return impl->finish(cancel); }
 
 bool NvEncExporter::has_audio() const { return impl->audio_ok; }
 
+LONGLONG NvEncExporter::pts_offset() const { return impl->pts_offset; }
+
 const char *NvEncExporter::codec_name() const { return impl->codec.c_str(); }

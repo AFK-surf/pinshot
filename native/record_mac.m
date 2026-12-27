@@ -1034,6 +1034,7 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
   BOOL hasMicAsbd;
   double lastMicPostMs;
   int lastMicPostedStatus;
+  BOOL postedPauseMicZero;
   BOOL started, stopping, failed;
   CMTime origin;
   double pausedTotal;
@@ -1110,7 +1111,7 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
 
 - (void)closeMicSidecar:(BOOL)removeFile {
   if (micFp) {
-    fclose(micFp);
+    if (fclose(micFp) != 0) micTl.failed = 1;
     micFp = NULL;
   }
   micConverter = nil;
@@ -1122,6 +1123,17 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
 
 - (void)maybePostMicStatus:(BOOL)force {
   if (!hasMicActive) return;
+  int paused = atomic_load(&recPaused) != 0;
+  if (paused) {
+    if (!postedPauseMicZero) {
+      postedPauseMicZero = YES;
+      lastMicPostMs = ps_now_ms();
+      lastMicPostedStatus = micMon.status;
+      recPostMicLevel(0.0, micMon.status);
+    }
+    return;
+  }
+  postedPauseMicZero = NO;
   double now = ps_now_ms();
   if (force || micMon.status != lastMicPostedStatus || now - lastMicPostMs >= 83.0) {
     lastMicPostMs = now;
@@ -1161,18 +1173,19 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
   c.channelCount = 2;
   c.excludesCurrentProcessAudio = YES;
   BOOL enableMic = NO;
+  NSString *resolvedMicId = nil;
   if (wantMic && ps_mic_perm() == 1) {
     NSArray<AVCaptureDevice *> *devs = macMicDevicesList();
     if (devs.count > 0) {
+      enableMic = YES;
       if (micId.length > 0) {
         for (AVCaptureDevice *d in devs) {
           if ([d.uniqueID isEqualToString:micId]) {
-            enableMic = YES;
+            resolvedMicId = micId;
             break;
           }
         }
-      } else {
-        enableMic = YES;
+        /* Selected mic unplugged while other mics exist: fall back to system default (nil). */
       }
     }
   }
@@ -1188,8 +1201,8 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
                                                        channels:1
                                                     interleaved:YES];
         c.captureMicrophone = YES;
-        if (micId.length > 0) {
-          c.microphoneCaptureDeviceID = micId;
+        if (resolvedMicId.length > 0) {
+          c.microphoneCaptureDeviceID = resolvedMicId;
         }
         hasMicActive = YES;
       } else {
@@ -1430,7 +1443,9 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
   if (!pcm) return;
   CMTime t = [self recTime:CMSampleBufferGetPresentationTimeStamp(sb)];
   int64_t ptsUs = (int64_t)llround(CMTimeGetSeconds(t) * 1000000.0);
-  rec_mic_timeline_write(&micTl, ptsUs, pcm, (size_t)outBuf.frameLength);
+  if (rec_mic_timeline_write(&micTl, ptsUs, pcm, (size_t)outBuf.frameLength) < 0) {
+    micTl.failed = 1;
+  }
   rec_mic_monitor_on_packet(&micMon, [self elapsedMs], pcm, (size_t)outBuf.frameLength, 0);
   [self maybePostMicStatus:NO];
 }
@@ -1481,9 +1496,13 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
   }
   BOOL hasMic = NO;
   if (hasMicActive && micFp) {
-    rec_mic_timeline_pad_to_ms(&micTl, ms);
+    if (!rec_mic_timeline_pad_to_ms(&micTl, ms)) micTl.failed = 1;
+    [self closeMicSidecar:NO];
     hasMic = (micTl.written_frames > 0 && !micTl.failed);
-    [self closeMicSidecar:!hasMic];
+    if (!hasMic && micPath) {
+      [NSFileManager.defaultManager removeItemAtPath:micPath error:nil];
+      micPath = nil;
+    }
   } else {
     [self closeMicSidecar:YES];
   }
@@ -1845,12 +1864,13 @@ static void exportMp4(int gen, NSString *src, NSString *micPath, NSString *mcode
       aoutSysPcm = nil;
   }
 
-  [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
+  NSString *tmpDst = [dst stringByAppendingFormat:@".tmp.%d.mp4", gen];
+  [NSFileManager.defaultManager removeItemAtPath:tmpDst error:nil];
   [NSFileManager.defaultManager createDirectoryAtPath:dst.stringByDeletingLastPathComponent
                           withIntermediateDirectories:YES
                                            attributes:nil
                                                 error:nil];
-  AVAssetWriter *writer = [AVAssetWriter assetWriterWithURL:[NSURL fileURLWithPath:dst]
+  AVAssetWriter *writer = [AVAssetWriter assetWriterWithURL:[NSURL fileURLWithPath:tmpDst]
                                                    fileType:AVFileTypeMPEG4
                                                       error:&err];
   if (!writer) {
@@ -1931,7 +1951,9 @@ static void exportMp4(int gen, NSString *src, NSString *micPath, NSString *mcode
   FILE *micFp = NULL;
   RecMicPcmReader micReader;
   BOOL hasMicReader = NO;
-  if (ainPcm && micPath.length > 0) {
+  BOOL needMicTrack =
+      (effAudio == REC_AUDIO_MODE_MERGE || effAudio == REC_AUDIO_MODE_MIC_ONLY || effAudio == REC_AUDIO_MODE_SEPARATE);
+  if (needMicTrack && micPath.length > 0) {
     micFp = fopen(micPath.fileSystemRepresentation, "rb");
     if (micFp && rec_mic_reader_init(&micReader, micFp, sMs, eMs)) {
       hasMicReader = YES;
@@ -1940,11 +1962,19 @@ static void exportMp4(int gen, NSString *src, NSString *micPath, NSString *mcode
       micFp = NULL;
     }
   }
+  if ((needMicTrack && (!ainPcm || !hasMicReader)) ||
+      (effAudio == REC_AUDIO_MODE_SEPARATE && (!ainPcm || !ainSys)) ||
+      (effAudio == REC_AUDIO_MODE_SYS_ONLY && at != nil && !ainSys)) {
+    if (micFp) fclose(micFp);
+    [NSFileManager.defaultManager removeItemAtPath:tmpDst error:nil];
+    recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"音轨初始化失败");
+    return;
+  }
 
   if (![reader startReading] || ![writer startWriting]) {
     if (micFp) fclose(micFp);
     [reader cancelReading];
-    [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
+    [NSFileManager.defaultManager removeItemAtPath:tmpDst error:nil];
     recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"初始化转码失败");
     return;
   }
@@ -2091,106 +2121,114 @@ static void exportMp4(int gen, NSString *src, NSString *micPath, NSString *mcode
                                     int16_t micChunk[1024];
                                     int16_t mixChunk[1024 * 2];
                                     while (ainPcm.readyForMoreMediaData) {
-                                      if (!expLive(gen) || atomic_load(&bad) || outPos >= totalOutFrames) {
-                                        finishAudio1();
-                                        return;
-                                      }
-                                      int64_t rem = totalOutFrames - outPos;
-                                      int chunk = (int)(rem > 1024 ? 1024 : rem);
-                                      memset(sysChunk, 0, (size_t)chunk * 4);
-                                      if (effAudio == REC_AUDIO_MODE_MERGE && aoutSysPcm) {
-                                        while (!sysEof) {
-                                          int64_t haveEnd = sysBufStart + (int64_t)(sysBuf.length / 4);
-                                          if (haveEnd >= outPos + chunk) break;
-                                          CMSampleBufferRef asb = [aoutSysPcm copyNextSampleBuffer];
-                                          if (!asb) {
-                                            sysEof = YES;
-                                            break;
-                                          }
-                                          CMTime pt = CMSampleBufferGetPresentationTimeStamp(asb);
-                                          int64_t sbStart = (int64_t)llround((CMTimeGetSeconds(pt) - startSec) * REC_AUDIO_RATE);
-                                          CMBlockBufferRef bb = CMSampleBufferGetDataBuffer(asb);
-                                          size_t len = bb ? CMBlockBufferGetDataLength(bb) : 0;
-                                          if (bb && len >= 4) {
-                                            size_t sbFrames = len / 4;
-                                            NSMutableData *tmp = [NSMutableData dataWithLength:len];
-                                            CMBlockBufferCopyDataBytes(bb, 0, len, tmp.mutableBytes);
-                                            int64_t sbEnd = sbStart + (int64_t)sbFrames;
-                                            if (sbEnd > outPos) {
-                                              if (sysBuf.length == 0) {
-                                                if (sbStart < outPos) {
-                                                  size_t skipBytes = (size_t)(outPos - sbStart) * 4;
-                                                  if (skipBytes < len) {
-                                                    [sysBuf appendBytes:(const uint8_t *)tmp.bytes + skipBytes
-                                                                 length:len - skipBytes];
-                                                    sysBufStart = outPos;
+                                      @autoreleasepool {
+                                        if (!expLive(gen) || atomic_load(&bad) || outPos >= totalOutFrames) {
+                                          finishAudio1();
+                                          return;
+                                        }
+                                        int64_t rem = totalOutFrames - outPos;
+                                        int chunk = (int)(rem > 1024 ? 1024 : rem);
+                                        memset(sysChunk, 0, (size_t)chunk * 4);
+                                        if (effAudio == REC_AUDIO_MODE_MERGE && aoutSysPcm) {
+                                          while (!sysEof) {
+                                            int64_t haveEnd = sysBufStart + (int64_t)(sysBuf.length / 4);
+                                            if (haveEnd >= outPos + chunk) break;
+                                            CMSampleBufferRef asb = [aoutSysPcm copyNextSampleBuffer];
+                                            if (!asb) {
+                                              sysEof = YES;
+                                              break;
+                                            }
+                                            CMTime pt = CMSampleBufferGetPresentationTimeStamp(asb);
+                                            int64_t sbStart =
+                                                (int64_t)llround((CMTimeGetSeconds(pt) - startSec) * REC_AUDIO_RATE);
+                                            CMBlockBufferRef bb = CMSampleBufferGetDataBuffer(asb);
+                                            size_t len = bb ? CMBlockBufferGetDataLength(bb) : 0;
+                                            if (bb && len >= 4) {
+                                              size_t sbFrames = len / 4;
+                                              NSMutableData *tmp = [NSMutableData dataWithLength:len];
+                                              CMBlockBufferCopyDataBytes(bb, 0, len, tmp.mutableBytes);
+                                              int64_t sbEnd = sbStart + (int64_t)sbFrames;
+                                              if (sbEnd > outPos) {
+                                                if (sysBuf.length == 0) {
+                                                  if (sbStart < outPos) {
+                                                    size_t skipBytes = (size_t)(outPos - sbStart) * 4;
+                                                    if (skipBytes < len) {
+                                                      [sysBuf appendBytes:(const uint8_t *)tmp.bytes + skipBytes
+                                                                   length:len - skipBytes];
+                                                      sysBufStart = outPos;
+                                                    }
+                                                  } else {
+                                                    [sysBuf appendData:tmp];
+                                                    sysBufStart = sbStart;
                                                   }
                                                 } else {
-                                                  [sysBuf appendData:tmp];
-                                                  sysBufStart = sbStart;
-                                                }
-                                              } else {
-                                                int64_t curEnd = sysBufStart + (int64_t)(sysBuf.length / 4);
-                                                if (sbStart > curEnd + REC_AUDIO_SNAP_FRAMES) {
-                                                  size_t gapBytes = (size_t)(sbStart - curEnd) * 4;
-                                                  [sysBuf increaseLengthBy:gapBytes];
-                                                } else if (sbStart < curEnd - REC_AUDIO_SNAP_FRAMES) {
-                                                  size_t drop = (size_t)(curEnd - sbStart) * 4;
-                                                  if (drop < len) {
-                                                    [sysBuf appendBytes:(const uint8_t *)tmp.bytes + drop
-                                                                 length:len - drop];
+                                                  int64_t curEnd = sysBufStart + (int64_t)(sysBuf.length / 4);
+                                                  if (sbStart > curEnd + REC_AUDIO_SNAP_FRAMES) {
+                                                    size_t gapBytes = (size_t)(sbStart - curEnd) * 4;
+                                                    [sysBuf increaseLengthBy:gapBytes];
+                                                  } else if (sbStart < curEnd - REC_AUDIO_SNAP_FRAMES) {
+                                                    size_t drop = (size_t)(curEnd - sbStart) * 4;
+                                                    if (drop < len) {
+                                                      [sysBuf appendBytes:(const uint8_t *)tmp.bytes + drop
+                                                                   length:len - drop];
+                                                    }
+                                                    CFRelease(asb);
+                                                    continue;
                                                   }
-                                                  CFRelease(asb);
-                                                  continue;
+                                                  [sysBuf appendData:tmp];
                                                 }
-                                                [sysBuf appendData:tmp];
                                               }
                                             }
+                                            CFRelease(asb);
                                           }
-                                          CFRelease(asb);
+                                          if (sysBuf.length > 0) {
+                                            int64_t bufFrames = (int64_t)(sysBuf.length / 4);
+                                            if (sysBufStart < outPos) {
+                                              int64_t dropF = MIN(bufFrames, outPos - sysBufStart);
+                                              [sysBuf replaceBytesInRange:NSMakeRange(0, (size_t)dropF * 4)
+                                                                withBytes:NULL
+                                                                   length:0];
+                                              sysBufStart += dropF;
+                                              bufFrames = (int64_t)(sysBuf.length / 4);
+                                            }
+                                            int64_t overlapStart = MAX(outPos, sysBufStart);
+                                            int64_t overlapEnd = MIN(outPos + chunk, sysBufStart + bufFrames);
+                                            if (overlapEnd > overlapStart) {
+                                              size_t dstOff = (size_t)(overlapStart - outPos);
+                                              size_t srcOff = (size_t)(overlapStart - sysBufStart);
+                                              size_t copyF = (size_t)(overlapEnd - overlapStart);
+                                              memcpy(sysChunk + dstOff * 2, (const int16_t *)sysBuf.bytes + srcOff * 2,
+                                                     copyF * 4);
+                                              int64_t consumed = overlapEnd - sysBufStart;
+                                              [sysBuf replaceBytesInRange:NSMakeRange(0, (size_t)consumed * 4)
+                                                                withBytes:NULL
+                                                                   length:0];
+                                              sysBufStart += consumed;
+                                            }
+                                          }
                                         }
-                                        if (sysBuf.length > 0) {
-                                          int64_t bufFrames = (int64_t)(sysBuf.length / 4);
-                                          if (sysBufStart < outPos) {
-                                            int64_t dropF = MIN(bufFrames, outPos - sysBufStart);
-                                            [sysBuf replaceBytesInRange:NSMakeRange(0, (size_t)dropF * 4)
-                                                              withBytes:NULL
-                                                                 length:0];
-                                            sysBufStart += dropF;
-                                            bufFrames = (int64_t)(sysBuf.length / 4);
-                                          }
-                                          int64_t overlapStart = MAX(outPos, sysBufStart);
-                                          int64_t overlapEnd = MIN(outPos + chunk, sysBufStart + bufFrames);
-                                          if (overlapEnd > overlapStart) {
-                                            size_t dstOff = (size_t)(overlapStart - outPos);
-                                            size_t srcOff = (size_t)(overlapStart - sysBufStart);
-                                            size_t copyF = (size_t)(overlapEnd - overlapStart);
-                                            memcpy(sysChunk + dstOff * 2, (const int16_t *)sysBuf.bytes + srcOff * 2,
-                                                   copyF * 4);
-                                            int64_t consumed = overlapEnd - sysBufStart;
-                                            [sysBuf replaceBytesInRange:NSMakeRange(0, (size_t)consumed * 4)
-                                                              withBytes:NULL
-                                                                 length:0];
-                                            sysBufStart += consumed;
+                                        size_t gotMic = 0;
+                                        if (hasMicReader) {
+                                          gotMic = rec_mic_reader_read(&localMic, micChunk, (size_t)chunk);
+                                          if (localMic.failed) {
+                                            atomic_store(&bad, YES);
+                                            finishAudio1();
+                                            return;
                                           }
                                         }
+                                        rec_mix_stereo_s16(mixChunk, (size_t)chunk, sysChunk, (size_t)chunk, micChunk,
+                                                           gotMic, effAudio);
+                                        CMTime pts = CMTimeAdd(sessionStart, CMTimeMake(outPos, REC_AUDIO_RATE));
+                                        CMSampleBufferRef outSb = createStereoPcmSampleBuffer(mixChunk, chunk, pts);
+                                        if (!outSb || ![ainPcm appendSampleBuffer:outSb]) {
+                                          if (outSb) CFRelease(outSb);
+                                          atomic_store(&bad, YES);
+                                          finishAudio1();
+                                          return;
+                                        }
+                                        CFRelease(outSb);
+                                        outPos += chunk;
                                       }
-                                      size_t gotMic = 0;
-                                      if (hasMicReader) {
-                                        gotMic = rec_mic_reader_read(&localMic, micChunk, (size_t)chunk);
-                                      }
-                                      rec_mix_stereo_s16(mixChunk, (size_t)chunk, sysChunk, (size_t)chunk, micChunk,
-                                                         gotMic, effAudio);
-                                      CMTime pts = CMTimeAdd(sessionStart, CMTimeMake(outPos, REC_AUDIO_RATE));
-                                      CMSampleBufferRef outSb = createStereoPcmSampleBuffer(mixChunk, chunk, pts);
-                                      if (!outSb || ![ainPcm appendSampleBuffer:outSb]) {
-                                        if (outSb) CFRelease(outSb);
-                                        atomic_store(&bad, YES);
-                                        finishAudio1();
-                                        return;
-                                      }
-                                      CFRelease(outSb);
-                                      outPos += chunk;
                                     }
                                   }];
   }
@@ -2238,7 +2276,7 @@ static void exportMp4(int gen, NSString *src, NSString *micPath, NSString *mcode
   if (!expLive(gen)) {
     [reader cancelReading];
     [writer cancelWriting];
-    [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
+    [NSFileManager.defaultManager removeItemAtPath:tmpDst error:nil];
     recPost(@"export-cancelled", totalMs, 0, 0, orig, 0, 0, @"", dst, nil);
     return;
   }
@@ -2246,16 +2284,21 @@ static void exportMp4(int gen, NSString *src, NSString *micPath, NSString *mcode
     NSLog(@"PinShot export: %@ %@", reader.error, writer.error);
     [reader cancelReading];
     [writer cancelWriting];
-    [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
+    [NSFileManager.defaultManager removeItemAtPath:tmpDst error:nil];
     recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"压缩编码失败");
     return;
   }
   dispatch_semaphore_t done = dispatch_semaphore_create(0);
   [writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(done); }];
   dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-  uint64_t bytes = writer.status == AVAssetWriterStatusCompleted ? fileSize(dst) : 0;
-  if (bytes == 0) {
-    [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
+  if (!expLive(gen)) {
+    [NSFileManager.defaultManager removeItemAtPath:tmpDst error:nil];
+    recPost(@"export-cancelled", totalMs, 0, 0, orig, 0, 0, @"", dst, nil);
+    return;
+  }
+  uint64_t bytes = writer.status == AVAssetWriterStatusCompleted ? fileSize(tmpDst) : 0;
+  if (bytes == 0 || ![NSFileManager.defaultManager moveItemAtPath:tmpDst toPath:dst error:nil]) {
+    [NSFileManager.defaultManager removeItemAtPath:tmpDst error:nil];
     recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"压缩编码失败");
     return;
   }
@@ -2460,15 +2503,22 @@ int32_t ps_rec_export(const uint8_t *dest_path, int64_t dest_path_len, int32_t f
     @autoreleasepool {
       BOOL sameCodec = (fmt == 0) == [mcodec hasPrefix:@"HEVC"];
       if (!trimmed && fmt != 2 && quality == 0 && ow == sw && oh == sh && sameCodec && effAudio == masterEff) {
-        [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
+        NSString *tmpDst = [dst stringByAppendingFormat:@".tmp.%d.mp4", gen];
+        [NSFileManager.defaultManager removeItemAtPath:tmpDst error:nil];
         [NSFileManager.defaultManager createDirectoryAtPath:dst.stringByDeletingLastPathComponent
                                 withIntermediateDirectories:YES
                                                  attributes:nil
                                                       error:nil];
-        if ([NSFileManager.defaultManager copyItemAtPath:src toPath:dst error:nil]) {
+        if ([NSFileManager.defaultManager copyItemAtPath:src toPath:tmpDst error:nil] && expLive(gen) &&
+            [NSFileManager.defaultManager moveItemAtPath:tmpDst toPath:dst error:nil]) {
           recPost(@"exported", totalMs, 0, fileSize(dst), orig, 100, effAudio != REC_AUDIO_MODE_MUTE, mcodec, dst, nil);
-        } else
-          recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"保存文件失败");
+        } else {
+          [NSFileManager.defaultManager removeItemAtPath:tmpDst error:nil];
+          if (!expLive(gen))
+            recPost(@"export-cancelled", totalMs, 0, 0, orig, 0, 0, @"", dst, nil);
+          else
+            recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"保存文件失败");
+        }
       } else if (fmt == 2)
         exportGif(gen, src, dst, ow, oh, gfps, totalMs, orig, sMs, eMs);
       else

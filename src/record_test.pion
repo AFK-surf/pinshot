@@ -267,16 +267,16 @@ test "record: the bar keeps its width within each recording state and keeps righ
             let (cx, _, cw, _) = c.laid_window_now()
             let bar_r = cx + cw
             let stop_label = tr("停止")
-            match t.find(stop_label) {
+            match t.query(view::Role::Button, label=stop_label) {
               Some(btn) => {
-                let off = bar_r - btn.0
+                let off = bar_r - btn.rect.0
                 if stop_right_offset < 0.0 {
                   stop_right_offset = off
                 } else if (off - stop_right_offset).abs() > 0.5 {
                   panic("stop button shifted relative to bar right edge (en=\{en} has_mic=\{has_mic} phase=\{ph.to_string()} mst=\{mst}): \{stop_right_offset} -> \{off}")
                 }
               }
-              None => ()
+              None => panic("stop button '\{stop_label}' not found in recording HUD")
             }
           }
           None => ()
@@ -1260,18 +1260,18 @@ test "record: mic toggle and ready states keep mic icon fixed relative to bar ri
     rec.mic_name.set(if c.3 != "" { "Blue Yeti" } else { "" })
     t.frame(ms=200.0)
     let label = if c.0 { tr("麦克风：开") } else { tr("麦克风：关") }
-    match (rec_ui.content, t.find(label)) {
+    match (rec_ui.content, t.query(view::Role::Button, label=label)) {
       (Some(cont), Some(btn)) => {
         let (cx, _, cw, _) = cont.laid_window_now()
         let bar_r = cx + cw
-        let off = bar_r - btn.0
+        let off = bar_r - btn.rect.0
         if base_off < 0.0 {
           base_off = off
         } else if (off - base_off).abs() > 0.5 {
           panic("mic button shifted relative to bar right edge: \{base_off} -> \{off}")
         }
       }
-      _ => ()
+      _ => panic("mic button '\{label}' not found in ready HUD")
     }
   }
   rec.mic.set(false)
@@ -1320,6 +1320,15 @@ test "record: export bar fits 560pt with all 5 audio modes, long folder name, an
       let faults2 = t.squeeze_faults()
       if faults2.length() > 0 {
         panic("560pt export options overflow (en=\{en} audio_mode=\{am}): \{faults2[0]}")
+      }
+      // Also verify Saved phase with long folder path & >=1GB size
+      rec_ui.opts_open.set(false)
+      output.path.set(settings.untracked().save_dir + "/PinShot_20261227_120000.mp4")
+      rec.phase.set(RecPhase::Saved)
+      t.frame(ms=200.0)
+      let faults3 = t.squeeze_faults()
+      if faults3.length() > 0 {
+        panic("560pt Saved bar overflow (en=\{en} audio_mode=\{am}): \{faults3[0]}")
       }
     }
   }
@@ -1420,22 +1429,97 @@ test "record: 3-popup mutual exclusion, combo keys, audio_mode reset, and mic-un
   assert_false(rec.mic_had_sound.untracked())
   assert_eq(rec.mic_lost_ms.untracked(), 2000)
 
-  // Mic-unavailable double-press intercept
+  // Same-second export destinations must never collide across audio modes (Mute vs Merge)
+  rec_clear_exports()
+  output.fmt.set(0)
+  output.audio_mode.set(4)
+  let p_mute = rec_export_dest_for("20261227_120000")
+  output.exports.set(rec_combo_key(0, 2, 0, 15), (p_mute, 512000.0))
+  output.audio_mode.set(0)
+  let p_merge = rec_export_dest_for("20261227_120000")
+  output.exports.set(rec_combo_key(0, 2, 0, 15), (p_merge, 640000.0))
+  assert_true(p_mute != p_merge)
+  output.audio_mode.set(4)
+  rec_sync_combo_state()
+  assert_eq(output.path.untracked(), p_mute)
+  output.audio_mode.set(0)
+  rec_sync_combo_state()
+  assert_eq(output.path.untracked(), p_merge)
+  rec_clear_exports()
+
+  // Mic-unavailable double-press intercept + mic_asking block + 4 entry points (direct/Space/Enter/button)
+  let saved_skip = rec_ui.mic_skip_native_refresh
+  rec_ui.mic_skip_native_refresh = true
   rec.phase.set(RecPhase::Ready)
   rec.mic.set(true)
-  rec.mic_perm.set(2)
-  rec.mic_asking.set(false)
+  rec.mic_perm.set(0)
+  rec.mic_asking.set(true)
   rec_ui.confirm_no_mic.set(false)
   rec_start_now()
+  assert_false(rec_ui.confirm_no_mic.untracked())
+  assert_eq(rec.phase.untracked(), RecPhase::Ready)
+
+  rec.mic_asking.set(false)
+  rec.mic_perm.set(2)
+  let t = ui::Tester::tree(rec_window, w=900.0, h=200.0)
+  t.frames_unjudged(true)
+  t.frame(ms=200.0)
+  // Entry 1: Enter key arms confirm_no_mic
+  t.key(ui::key_code_enter)
   assert_true(rec_ui.confirm_no_mic.untracked())
   assert_eq(rec.phase.untracked(), RecPhase::Ready)
+  // Escape disarms
+  t.key(ui::key_escape)
+  assert_false(rec_ui.confirm_no_mic.untracked())
+  // Entry 2: Space key arms confirm_no_mic
+  t.key(ui::key_space)
+  assert_true(rec_ui.confirm_no_mic.untracked())
+  // 3s timeout disarms automatically
+  t.frame(ms=3100.0)
+  assert_false(rec_ui.confirm_no_mic.untracked())
+  // Entry 3: direct rec_start_now (global hotkey / record button) arms confirm_no_mic
+  rec_start_now()
+  assert_true(rec_ui.confirm_no_mic.untracked())
   rec_disarm_no_mic()
+
+  // Main recording bar intercepts Up/Down/Enter when mic_open is true (Windows WS_EX_NOACTIVATE)
+  rec.mic_perm.set(1)
+  rec_mic_devices_set([
+    RecMicDevice::{ id: "d1", name: "USB Mic A" },
+    RecMicDevice::{ id: "d2", name: "USB Mic B" },
+  ])
+  rec.mic_default_id.set("d1")
+  rec.mic_default_name.set("USB Mic A")
+  rec.mic_id.set("")
+  rec_ui.mic_focus_idx.set(rec_mic_selected_idx())
+  assert_eq(rec_ui.mic_focus_idx.untracked(), 0)
+  rec_ui.mic_open.set(true)
+  t.frame(ms=50.0)
+  t.key(ui::key_code_down)
+  assert_eq(rec_ui.mic_focus_idx.untracked(), 1)
+  t.key(ui::key_code_down)
+  assert_eq(rec_ui.mic_focus_idx.untracked(), 2)
+  t.key(ui::key_code_enter)
+  assert_false(rec_ui.mic_open.untracked())
+  assert_eq(rec.mic_id.untracked(), "d2")
+  assert_eq(rec.phase.untracked(), RecPhase::Ready)
+  // Reopening initializes highlight to currently selected device (index 2)
+  assert_eq(rec_mic_selected_idx(), 2)
+
+  t.frames_unjudged(false)
+  t.dispose()
+  rec_ui.mic_skip_native_refresh = saved_skip
   rec_ui.wid = saved_wid
   rec.mic.set(false)
+  rec.mic_id.set("")
+  rec.mic_name.set("")
   rec.mic_perm.set(1)
+  rec_mic_devices_set([])
   rec.master_audio_mask.set(0)
   rec.mic_had_sound.set(true)
   rec.mic_lost_ms.set(-1)
+  rec_ui.root = None
+  rec_ui.content = None
 }
 
 test "record: mic device menu (2-row and 8-row) passes 3-sigma shadow_clip audit" {

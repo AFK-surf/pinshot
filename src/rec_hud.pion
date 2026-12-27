@@ -541,6 +541,7 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
                 let next = !rec_ui.mic_open.untracked()
                 rec_pops_close(keep="mic")
                 if next {
+                  rec_ui.mic_focus_idx.set(rec_mic_selected_idx())
                   rec_ui.mic_up.set(rec_popup_should_open_up(rec_mic_card_h()))
                 }
                 rec_ui.mic_open.set(next)
@@ -1004,7 +1005,7 @@ fn rec_mic_pick_device(id : String, name : String) -> Unit {
 
 fn rec_mic_menu_items() -> Array[(String, String, String, Bool)] {
   let out : Array[(String, String, String, Bool)] = []
-  let def_name = rec.mic_default_name.get()
+  let def_name = rec_mic_short_name(rec.mic_default_name.get())
   out.push(("", tr("跟随系统"), def_name, false))
   let devs = rec_mic_devices_get()
   let sel_id = rec.mic_id.get()
@@ -1022,10 +1023,44 @@ fn rec_mic_menu_items() -> Array[(String, String, String, Bool)] {
   out
 }
 
+fn rec_mic_selected_idx() -> Int {
+  let items = signals::untracked(rec_mic_menu_items)
+  let sel_id = rec.mic_id.untracked()
+  for idx, it in items {
+    if it.0 == sel_id {
+      return idx
+    }
+  }
+  0
+}
+
+fn rec_mic_menu_move(delta : Int) -> Unit {
+  let n = signals::untracked(rec_mic_menu_items).length()
+  if n <= 0 {
+    return
+  }
+  let cur = rec_ui.mic_focus_idx.untracked()
+  let next = if cur < 0 || cur >= n {
+    0
+  } else {
+    (cur + delta + n) % n
+  }
+  rec_ui.mic_focus_idx.set(next)
+}
+
+fn rec_mic_menu_commit() -> Unit {
+  let items = signals::untracked(rec_mic_menu_items)
+  let idx = rec_ui.mic_focus_idx.untracked()
+  if idx >= 0 && idx < items.length() {
+    let it = items[idx]
+    rec_mic_pick_device(it.0, if it.0 == "" { "" } else { it.1 })
+  }
+}
+
 fn rec_mic_window(root : view::View) -> Unit {
   root.tree.hand_over_presses(false)
   ps_provide_suite(root)
-  let focus_idx = signals::signal(0)
+  rec_ui.mic_focus_idx.set(rec_mic_selected_idx())
   let _ = root.keymap(view::Live::Is(view::Keymap::new([
     rec_binding(ui::key_escape, "cancel", 0),
     rec_binding(ui::key_code_up, "prev", 0),
@@ -1037,27 +1072,15 @@ fn rec_mic_window(root : view::View) -> Unit {
     true
   })
   let _ = root.on_action("prev", fn(_) {
-    let n = signals::untracked(rec_mic_menu_items).length()
-    if n > 0 {
-      let cur = focus_idx.untracked()
-      focus_idx.set(if cur <= 0 { n - 1 } else { cur - 1 })
-    }
+    rec_mic_menu_move(-1)
     true
   })
   let _ = root.on_action("next", fn(_) {
-    let n = signals::untracked(rec_mic_menu_items).length()
-    if n > 0 {
-      focus_idx.set((focus_idx.untracked() + 1) % n)
-    }
+    rec_mic_menu_move(1)
     true
   })
   let _ = root.on_action("pick", fn(_) {
-    let items = signals::untracked(rec_mic_menu_items)
-    let idx = focus_idx.untracked()
-    if idx >= 0 && idx < items.length() {
-      let it = items[idx]
-      rec_mic_pick_device(it.0, if it.0 == "" { "" } else { it.1 })
-    }
+    rec_mic_menu_commit()
     true
   })
   let _ = root.box(fn(page) {
@@ -1067,7 +1090,7 @@ fn rec_mic_window(root : view::View) -> Unit {
     .lines_up(view::Live::Is(Some(view::Along::Start)))
     .presses(view::Live::Is(true))
     .on_press(fn() { rec_ui.mic_open.set(false) })
-    rec_mic_menu_view(page, focus_idx)
+    rec_mic_menu_view(page, rec_ui.mic_focus_idx)
   })
 }
 
@@ -1084,7 +1107,14 @@ fn rec_mic_menu_view(dd_wrap : view::View, focus_idx : signals::Signal[Int]) -> 
       let _ = list
       .gap(view::Live::Is(2.0))
       .max_height(view::Live::Is(Some(238.0)))
-      list.pick(fn() { rec_mic_menu_items().length() * 1000 + (if english.get() { 1 } else { 0 }) }, fn(slot, _) {
+      list.pick(fn() {
+        let ver = rec.mic_devices_ver.get()
+        let sid = rec.mic_id.get()
+        let did = rec.mic_default_id.get()
+        let dnm = rec.mic_default_name.get()
+        let en = if english.get() { "1" } else { "0" }
+        "\(ver)|\(sid)|\(did)|\(dnm)|\(en)"
+      }, fn(slot, _) {
         let items = rec_mic_menu_items()
         for idx, it in items {
           let dev_id = it.0

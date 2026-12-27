@@ -159,6 +159,8 @@ struct RecWindows {
   fps_up : signals::Signal[Bool]
   mic_open : signals::Signal[Bool]
   mic_up : signals::Signal[Bool]
+  mic_focus_idx : signals::Signal[Int]
+  mut mic_skip_native_refresh : Bool
   aspect_open : signals::Signal[Bool]
   mut shrink_cancel : () -> Unit
 }
@@ -198,6 +200,8 @@ let rec_ui : RecWindows = RecWindows::{
   fps_up: signals::signal(false),
   mic_open: signals::signal(false),
   mic_up: signals::signal(false),
+  mic_focus_idx: signals::signal(0),
+  mic_skip_native_refresh: false,
   aspect_open: signals::signal(false),
   shrink_cancel: fn() {},
 }
@@ -213,6 +217,7 @@ struct RecOutput {
   pct : signals::Signal[Int]
   path : signals::Signal[String]
   exports : Map[String, (String, Double)]
+  used_paths : Array[String]
   exports_ver : signals::Signal[Int]
   mut exporting_key : String
   mut copy_after_export : Bool
@@ -233,6 +238,7 @@ let output : RecOutput = RecOutput::{
   pct: signals::signal(0),
   path: signals::signal(""),
   exports: Map::new(),
+  used_paths: [],
   exports_ver: signals::signal(0),
   exporting_key: "",
   copy_after_export: false,
@@ -857,6 +863,7 @@ fn rec_load_preview() -> Unit {
 
 fn rec_clear_exports() -> Unit {
   output.exports.clear()
+  output.used_paths.clear()
   output.exporting_key = ""
   output.copy_after_export = false
   output.copied_note.set(false)
@@ -999,8 +1006,14 @@ fn rec_start_now() -> Unit {
   if rec_ui.wid == 0 || rec.phase.untracked() != RecPhase::Ready {
     return
   }
+  if rec.mic_asking.untracked() {
+    return
+  }
   rec_pops_close()
   let mut use_mic = rec.mic.untracked()
+  if use_mic && !rec_ui.mic_skip_native_refresh {
+    rec_mic_refresh_state()
+  }
   if use_mic && rec_mic_unavailable_now() {
     if !rec_ui.confirm_no_mic.untracked() {
       rec_arm_no_mic()
@@ -1084,14 +1097,49 @@ fn rec_finish_capture() -> Unit {
   unsafe { ps_rec_stop(0) }
 }
 
-fn rec_export_dest() -> String {
+fn rec_export_path_taken(candidate : String) -> Bool {
+  for p in output.used_paths {
+    if p == candidate {
+      return true
+    }
+  }
+  for k in output.exports.keys() {
+    match output.exports.get(k) {
+      Some((p, _)) => if p == candidate { return true }
+      None => ()
+    }
+  }
+  if output.path.untracked() == candidate {
+    return true
+  }
+  match app_world.v {
+    Some(w) => fs_exists(w, candidate)
+    None => false
+  }
+}
+
+fn rec_export_dest_for(stamp : String) -> String {
   let test_out = ui::env("PINSHOT_TEST_REC_OUT")
   if test_out != "" {
     return test_out
   }
   let ext = if output.fmt.untracked() == 2 { ".gif" } else { ".mp4" }
-  let name = "PinShot_" + ps_stamp() + ext
-  file_in(settings.untracked().save_dir, name)
+  let dir = settings.untracked().save_dir
+  let mut idx = 1
+  while true {
+    let suffix = if idx == 1 { "" } else { "_\(idx)" }
+    let cand = file_in(dir, "PinShot_" + stamp + suffix + ext)
+    if !rec_export_path_taken(cand) {
+      output.used_paths.push(cand)
+      return cand
+    }
+    idx += 1
+  }
+  file_in(dir, "PinShot_" + stamp + ext)
+}
+
+fn rec_export_dest() -> String {
+  rec_export_dest_for(ps_stamp())
 }
 
 fn rec_copy_current_file(close_after~ : Bool = false) -> Unit {

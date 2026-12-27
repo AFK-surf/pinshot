@@ -232,6 +232,7 @@ fn rec_mic_place() -> Unit {
 fn rec_mic_sync() -> Unit {
   if rec_ui.wid != 0 && rec.phase.untracked() == RecPhase::Ready && rec_ui.mic_open.untracked() {
     rec_pops_close(keep="mic")
+    rec_ui.mic_focus_idx.set(rec_mic_selected_idx())
     rec_mic_place()
   } else if rec_ui.mic_wid != 0 {
     unsafe { ps_hide(rec_ui.mic_wid) }
@@ -836,6 +837,8 @@ fn rec_keys(editor~ : Bool = true) -> view::Keymap {
     k(ui::key_escape, "cancel", 0),
     k(ui::key_code_enter, "primary", 0),
     k(ui::key_space, "space", 0),
+    k(ui::key_code_up, "mic-prev", 0),
+    k(ui::key_code_down, "mic-next", 0),
   ]
   if !editor { return view::Keymap::new(base) }
   for binding in [
@@ -875,7 +878,25 @@ fn rec_bind_keys(root : view::View) -> Unit {
     rec_cancel()
     true
   })
+  let _ = root.on_action("mic-prev", fn(_) {
+    if rec.phase.untracked() == RecPhase::Ready && rec_ui.mic_open.untracked() {
+      rec_mic_menu_move(-1)
+      return true
+    }
+    false
+  })
+  let _ = root.on_action("mic-next", fn(_) {
+    if rec.phase.untracked() == RecPhase::Ready && rec_ui.mic_open.untracked() {
+      rec_mic_menu_move(1)
+      return true
+    }
+    false
+  })
   let _ = root.on_action("primary", fn(_) {
+    if rec.phase.untracked() == RecPhase::Ready && rec_ui.mic_open.untracked() {
+      rec_mic_menu_commit()
+      return true
+    }
     match rec_enter_does(rec.phase.untracked()) {
       "start" => rec_start_now()
       "finish" => rec_finish_capture()

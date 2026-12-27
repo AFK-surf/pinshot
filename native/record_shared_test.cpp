@@ -406,6 +406,141 @@ static void mp4_mux_tests() {
     fclose(f_ok);
     fclose(f_out);
   }
+
+  /* Reject size == 0 trailing mdat, multi-mdat, bad m4a mvhd, and co64 overflow; verify cancel callback & v1 tkhd */
+  {
+    auto ok_main = make_synthetic_mp4(1000, 1, 5000, main_data, sizeof main_data, false, false);
+    auto ok_m4a = make_synthetic_mp4(48000, 1, 240000, m4a_data, sizeof m4a_data, false, false);
+
+    /* 1. Cancel callback aborts cleanly and sets *out_cancelled = true */
+    {
+      FILE *f_main = tmpfile(), *f_m4a = tmpfile(), *f_out = tmpfile();
+      assert(fwrite(ok_main.data(), 1, ok_main.size(), f_main) == ok_main.size());
+      assert(fwrite(ok_m4a.data(), 1, ok_m4a.size(), f_m4a) == ok_m4a.size());
+      fflush(f_main);
+      fflush(f_m4a);
+      auto always_cancel = [](void *) -> bool { return true; };
+      bool cancelled = false;
+      assert(!mp4_mux_append_audio_track_fp(f_main, f_m4a, f_out, always_cancel, nullptr, &cancelled));
+      assert(cancelled);
+      fclose(f_main);
+      fclose(f_m4a);
+      fclose(f_out);
+    }
+
+    /* 2. Reject size == 0 trailing mdat */
+    {
+      std::vector<uint8_t> sz0_m4a = ok_m4a;
+      /* Find mdat header and zero its size */
+      size_t p = 0;
+      while (p + 8 <= sz0_m4a.size()) {
+        uint32_t bsz = read_be32(sz0_m4a.data() + p);
+        if (memcmp(sz0_m4a.data() + p + 4, "mdat", 4) == 0) {
+          write_be32(sz0_m4a.data() + p, 0);
+          break;
+        }
+        p += bsz;
+      }
+      FILE *f_main = tmpfile(), *f_m4a = tmpfile(), *f_out = tmpfile();
+      assert(fwrite(ok_main.data(), 1, ok_main.size(), f_main) == ok_main.size());
+      assert(fwrite(sz0_m4a.data(), 1, sz0_m4a.size(), f_m4a) == sz0_m4a.size());
+      fflush(f_main);
+      fflush(f_m4a);
+      assert(!mp4_mux_append_audio_track_fp(f_main, f_m4a, f_out));
+      fclose(f_main);
+      fclose(f_m4a);
+      fclose(f_out);
+    }
+
+    /* 3. Reject multiple mdat boxes */
+    {
+      std::vector<uint8_t> multi_mdat = ok_main;
+      uint8_t extra_mdat[12] = {0, 0, 0, 12, 'm', 'd', 'a', 't', 1, 2, 3, 4};
+      multi_mdat.insert(multi_mdat.end(), extra_mdat, extra_mdat + sizeof extra_mdat);
+      FILE *f_main = tmpfile(), *f_m4a = tmpfile(), *f_out = tmpfile();
+      assert(fwrite(multi_mdat.data(), 1, multi_mdat.size(), f_main) == multi_mdat.size());
+      assert(fwrite(ok_m4a.data(), 1, ok_m4a.size(), f_m4a) == ok_m4a.size());
+      fflush(f_main);
+      fflush(f_m4a);
+      assert(!mp4_mux_append_audio_track_fp(f_main, f_m4a, f_out));
+      fclose(f_main);
+      fclose(f_m4a);
+      fclose(f_out);
+    }
+
+    /* 4. Reject co64 addition overflow */
+    {
+      std::vector<uint8_t> co64_box;
+      std::vector<uint8_t> co64_p(16, 0);
+      write_be32(co64_p.data() + 4, 1);
+      write_be64(co64_p.data() + 8, std::numeric_limits<uint64_t>::max() - 10ULL);
+      uint8_t t_co64[4] = {'c', 'o', '6', '4'};
+      append_box(co64_box, t_co64, co64_p.data(), co64_p.size());
+      std::vector<uint8_t> rebuilt;
+      assert(!rebuild_box(co64_box.data(), co64_box.size(), 100, 0, 0, 0, 0, rebuilt));
+    }
+
+    /* 5. v1 tkhd large duration rescaling without overflow */
+    {
+      std::vector<uint8_t> tkhd_box;
+      std::vector<uint8_t> tkhd_p(104, 0);
+      tkhd_p[0] = 1; /* version 1 */
+      write_be32(tkhd_p.data() + 20, 1);
+      /* 10^15 ticks at 48000 Hz -> rescaled to 1000 Hz without uint64 overflow */
+      uint64_t big_dur = 1000000000000000ULL;
+      write_be64(tkhd_p.data() + 28, big_dur);
+      uint8_t t_tkhd[4] = {'t', 'k', 'h', 'd'};
+      append_box(tkhd_box, t_tkhd, tkhd_p.data(), tkhd_p.size());
+      std::vector<uint8_t> rebuilt;
+      assert(rebuild_box(tkhd_box.data(), tkhd_box.size(), 0, 2, 48000, 1000, 0, rebuilt));
+      uint64_t got_dur = read_be64(rebuilt.data() + 8 + 28);
+      uint64_t want_dur = (big_dur / 48000ULL) * 1000ULL + ((big_dur % 48000ULL) * 1000ULL + 24000ULL) / 48000ULL;
+      assert(got_dur == want_dur);
+    }
+  }
+
+  /* QPC 64-bit overflow safety (26 hours and 30 days uptime) + PTS clamp + 128-frame silence accuracy */
+  {
+    /* 10 MHz QPC at 26 hours and 30 days */
+    int64_t qpf10 = 10000000LL;
+    int64_t t_26h = 26LL * 3600LL * qpf10;
+    int64_t t_30d = 30LL * 86400LL * qpf10;
+    assert(rec_ticks_to_hns(t_26h, qpf10) == 26LL * 3600LL * 10000000LL);
+    assert(rec_ticks_to_hns(t_30d, qpf10) == 30LL * 86400LL * 10000000LL);
+
+    /* Non-10 MHz QPC (24 MHz and 3.579545 MHz) at 26 hours and 30 days */
+    int64_t qpf24 = 24000000LL;
+    assert(rec_ticks_to_hns(26LL * 3600LL * qpf24 + qpf24 / 2, qpf24) ==
+           26LL * 3600LL * 10000000LL + 5000000LL);
+    assert(rec_ticks_to_hns(30LL * 86400LL * qpf24, qpf24) == 30LL * 86400LL * 10000000LL);
+    int64_t qpf_ntsc = 3579545LL;
+    assert(rec_ticks_to_hns(30LL * 86400LL * qpf_ntsc, qpf_ntsc) == 30LL * 86400LL * 10000000LL);
+
+    /* PTS clamp within +-5s keeps value; beyond +-5s falls back */
+    assert(rec_clamp_mic_pts_us(12345678LL, 12000000LL) == 12345678LL);
+    assert(rec_clamp_mic_pts_us(50000000LL, 12000000LL) == 12000000LL);
+    assert(rec_clamp_mic_pts_us(-9000000LL, 1000000LL) == 1000000LL);
+
+    /* 128-frame packets (2.666... ms each): 1125 packets = 144,000 frames = exact 3.000 s */
+    RecMicMonitor mon;
+    rec_mic_monitor_init(&mon);
+    int16_t z128[128] = {0};
+    for (int i = 0; i < 1124; i++) {
+      rec_mic_monitor_on_packet(&mon, (int64_t)((i + 1) * 128 * 1000 / 48000), z128, 128, 0);
+    }
+    assert(mon.status == REC_MIC_STATUS_NORMAL);
+    rec_mic_monitor_on_packet(&mon, 3000, z128, 128, 0);
+    assert(mon.status == REC_MIC_STATUS_SILENT);
+    /* Recover with 75 loud 128-frame packets = 9,600 frames = exact 0.200 s */
+    int16_t loud128[128];
+    for (int i = 0; i < 128; i++) loud128[i] = 10000;
+    for (int i = 0; i < 74; i++) {
+      rec_mic_monitor_on_packet(&mon, 3000 + (int64_t)((i + 1) * 128 * 1000 / 48000), loud128, 128, 0);
+    }
+    assert(mon.status == REC_MIC_STATUS_SILENT);
+    rec_mic_monitor_on_packet(&mon, 3200, loud128, 128, 0);
+    assert(mon.status == REC_MIC_STATUS_NORMAL);
+  }
 }
 
 extern "C" int ps_record_shared_test() {
