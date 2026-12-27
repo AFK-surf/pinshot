@@ -60,7 +60,7 @@ phrase. The Microsoft Store handles updates. This build has no self-updater.
 
 **Keywords:** screenshot, screen capture, snipping, pin, annotate, screen recording, OCR, scrolling screenshot
 
-**What's new in this version:** Pinned images and floating toolbars on Windows now cast soft shadows. Frosted backgrounds stay inside the rounded panels, and clicks on a shadow reach the window underneath.
+**What's new in this version:** Added an Outline/Fill toggle and a 10%–100% opacity slider (100% by default) for rectangle and oval shapes. Solid rectangles snap outward to whole pixels for clean redaction with no edge leaks, and continuous slider drags collapse into a single undo step.
 
 ## 中文商店介绍
 
@@ -89,4 +89,4 @@ Enter 复制、Ctrl+S 保存、Ctrl+T 贴图——贴图会一直浮在其他窗
 
 **关键词：** 截图、截屏、贴图、标注、长截图、录屏、文字识别
 
-**新版本说明：** Windows 贴图和浮动工具栏新增柔和阴影。毛玻璃背景贴合面板圆角，点击阴影可直接操作下方窗口。
+**新版本说明：** 矩形和椭圆工具新增「描边 / 填充」切换和不透明度滑块（10%–100%，默认 100%）。实心矩形按整像素向外取整，打厚码不漏边；连续拖动滑块合并为一条撤销记录。
