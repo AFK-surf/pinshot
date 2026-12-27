@@ -13,6 +13,8 @@
 #endif
 #include "av1_obu.h"
 #include "gif_writer.h"
+#include "mp4_mux_track.h"
+#include "rec_audio_mix.h"
 #include "rec_math.h"
 #include "wgc_shm.h"
 
@@ -94,9 +96,323 @@ static void gif() {
   gifFree(&g);
 }
 
+static void audio_mix_and_monitor() {
+  /* Timeline placer: pre-start trim, +-10ms snap, gap zero-fill, overlap drop, pad */
+  FILE *fp = tmpfile();
+  assert(fp);
+  RecMicTimeline tl;
+  rec_mic_timeline_init(&tl, fp);
+
+  int16_t pkt[480]; /* 10ms */
+  for (int i = 0; i < 480; i++) pkt[i] = (int16_t)(1000 + i);
+
+  /* Packet starting at -5ms: first 240 samples trimmed, 240 written */
+  assert(rec_mic_timeline_write(&tl, -5000, pkt, 480) == 240);
+  assert(tl.written_frames == 240);
+
+  /* Packet at +7ms (336 frames, diff = +96 <= 480): snaps without gap fill */
+  assert(rec_mic_timeline_write(&tl, 7000, pkt, 480) == 480);
+  assert(tl.written_frames == 720);
+
+  /* Packet at +50ms (2400 frames, diff = 1680 > 480): zero-fills 1680 frames then writes 480 */
+  assert(rec_mic_timeline_write(&tl, 50000, pkt, 480) == 480);
+  assert(tl.written_frames == 2880);
+
+  /* Packet overlapping by 20ms (at 40ms = 1920 frames, diff = -960 < -480): fully dropped since 960 >= 480 */
+  assert(rec_mic_timeline_write(&tl, 40000, pkt, 480) == 0);
+  assert(tl.written_frames == 2880);
+
+  /* Partial overlap: 960 frames at 48ms (2304 frames, diff = -576 < -480): drops 576, writes 384 */
+  int16_t big[960];
+  for (int i = 0; i < 960; i++) big[i] = (int16_t)(5000 + i);
+  assert(rec_mic_timeline_write(&tl, 48000, big, 960) == 384);
+  assert(tl.written_frames == 3264);
+
+  /* Pad to 100ms (4800 frames) */
+  assert(rec_mic_timeline_pad_to_ms(&tl, 100));
+  assert(tl.written_frames == 4800);
+  fflush(fp);
+
+  /* Verify sidecar contents via RecMicPcmReader with trim [50ms, 120ms) (past EOF zero-fill) */
+  RecMicPcmReader rd;
+  assert(rec_mic_reader_init(&rd, fp, 50, 120));
+  int16_t read_buf[3360]; /* 70ms */
+  size_t got = rec_mic_reader_read(&rd, read_buf, 3360);
+  assert(got == 3360);
+  assert(read_buf[0] == 1000 && read_buf[479] == 1479); /* 50ms..60ms */
+  assert(read_buf[480] == (int16_t)(5000 + 576));       /* partial overlap remainder */
+  assert(read_buf[3359] == 0);                          /* past-EOF zero-filled */
+  assert(rec_mic_reader_read(&rd, read_buf, 16) == 0);
+  fclose(fp);
+
+  /* Stereo mixer: saturation, unequal EOF, all modes */
+  const int16_t sys_in[6] = {25000, -25000, 1000, -1000, 500, -500};
+  const int16_t mic_in[2] = {20000, -32768};
+  int16_t out[8];
+  rec_mix_stereo_s16(out, 4, sys_in, 3, mic_in, 2, REC_AUDIO_MODE_MERGE);
+  assert(out[0] == 32767 && out[1] == -5000);   /* L clipped to +32767, R = -5000 */
+  assert(out[2] == -31768 && out[3] == -32768); /* R clipped to -32768 */
+  assert(out[4] == 500 && out[5] == -500);      /* mic ended, sys continues */
+  assert(out[6] == 0 && out[7] == 0);           /* both ended -> silence */
+
+  rec_mix_stereo_s16(out, 3, sys_in, 3, mic_in, 2, REC_AUDIO_MODE_MIC_ONLY);
+  assert(out[0] == 20000 && out[1] == 20000 && out[4] == 0 && out[5] == 0);
+
+  rec_mix_stereo_s16(out, 3, sys_in, 3, mic_in, 2, REC_AUDIO_MODE_SYS_ONLY);
+  assert(out[0] == 25000 && out[1] == -25000);
+
+  rec_mix_stereo_s16(out, 3, sys_in, 3, mic_in, 2, REC_AUDIO_MODE_MUTE);
+  for (int i = 0; i < 6; i++) assert(out[i] == 0);
+
+  /* Peak dBFS & two-stage silence/disconnect monitor */
+  int16_t silence[4800] = {}; /* 100ms */
+  int16_t loud[4800];
+  for (int i = 0; i < 4800; i++) loud[i] = 4000; /* ~ -18 dBFS */
+  assert(rec_mic_peak_dbfs(silence, 4800) < -100.0);
+  assert(rec_mic_peak_dbfs(loud, 4800) > -20.0 && rec_mic_peak_dbfs(loud, 4800) < -17.0);
+  int16_t min_s16[1] = {-32768};
+  assert(rec_mic_peak_dbfs(min_s16, 1) > -0.1 && rec_mic_peak_dbfs(min_s16, 1) < 0.1);
+
+  RecMicMonitor mon;
+  rec_mic_monitor_init(&mon);
+  /* Initial silence: triggers silent at 3000ms */
+  for (int t = 100; t <= 2900; t += 100) {
+    rec_mic_monitor_on_packet(&mon, t, silence, 4800, 0);
+    assert(mon.status == REC_MIC_STATUS_NORMAL);
+  }
+  rec_mic_monitor_on_packet(&mon, 3000, silence, 4800, 0);
+  assert(mon.status == REC_MIC_STATUS_SILENT && !mon.had_sound);
+
+  /* Recovery requires 200ms of sound */
+  rec_mic_monitor_on_packet(&mon, 3100, loud, 4800, 0);
+  assert(mon.status == REC_MIC_STATUS_SILENT && mon.had_sound);
+  rec_mic_monitor_on_packet(&mon, 3200, loud, 4800, 0);
+  assert(mon.status == REC_MIC_STATUS_NORMAL && mon.had_sound);
+
+  /* Paused silence does not advance timer */
+  for (int t = 3300; t <= 15000; t += 100) {
+    rec_mic_monitor_on_packet(&mon, t, silence, 4800, 1);
+    assert(mon.status == REC_MIC_STATUS_NORMAL && mon.level == 0.0);
+  }
+
+  /* After sound was heard, silence threshold is 10000ms */
+  for (int t = 100; t <= 9900; t += 100) {
+    rec_mic_monitor_on_packet(&mon, 15000 + t, silence, 4800, 0);
+    assert(mon.status == REC_MIC_STATUS_NORMAL);
+  }
+  rec_mic_monitor_on_packet(&mon, 25000, silence, 4800, 0);
+  assert(mon.status == REC_MIC_STATUS_SILENT);
+
+  /* Disconnect after 2000ms without packet */
+  rec_mic_monitor_tick(&mon, 26900, 0);
+  assert(mon.status == REC_MIC_STATUS_SILENT && mon.lost_at_ms == -1);
+  rec_mic_monitor_tick(&mon, 27000, 0);
+  assert(mon.status == REC_MIC_STATUS_LOST && mon.lost_at_ms == 27000);
+  /* Packet resumes normal status while preserving first lost_at_ms */
+  rec_mic_monitor_on_packet(&mon, 27100, loud, 4800, 0);
+  assert(mon.status == REC_MIC_STATUS_NORMAL && mon.lost_at_ms == 27000);
+}
+
+static std::vector<uint8_t> make_synthetic_mp4(uint32_t mvhd_ts, uint32_t track_id, uint32_t tkhd_dur,
+                                               const uint8_t *mdat_payload, size_t mdat_len, bool use_co64,
+                                               bool moov_first) {
+  using namespace mp4mux;
+  std::vector<uint8_t> ftyp_p = {'i', 's', 'o', 'm', 0, 0, 2, 0, 'i', 's', 'o', 'm'};
+  std::vector<uint8_t> ftyp;
+  uint8_t t_ftyp[4] = {'f', 't', 'y', 'p'};
+  append_box(ftyp, t_ftyp, ftyp_p.data(), ftyp_p.size());
+
+  auto build_moov = [&](uint64_t chunk_off) {
+    std::vector<uint8_t> mvhd_p(100, 0);
+    write_be32(mvhd_p.data() + 12, mvhd_ts);
+    write_be32(mvhd_p.data() + 16, tkhd_dur);
+    write_be32(mvhd_p.data() + 96, track_id + 1);
+
+    std::vector<uint8_t> tkhd_p(84, 0);
+    write_be32(tkhd_p.data() + 12, track_id);
+    write_be32(tkhd_p.data() + 20, tkhd_dur);
+
+    std::vector<uint8_t> stbl_c;
+    if (!use_co64) {
+      std::vector<uint8_t> stco_p(12, 0);
+      write_be32(stco_p.data() + 4, 1);
+      write_be32(stco_p.data() + 8, (uint32_t)chunk_off);
+      uint8_t t_stco[4] = {'s', 't', 'c', 'o'};
+      append_box(stbl_c, t_stco, stco_p.data(), stco_p.size());
+    } else {
+      std::vector<uint8_t> co64_p(16, 0);
+      write_be32(co64_p.data() + 4, 1);
+      write_be64(co64_p.data() + 8, chunk_off);
+      uint8_t t_co64[4] = {'c', 'o', '6', '4'};
+      append_box(stbl_c, t_co64, co64_p.data(), co64_p.size());
+    }
+    std::vector<uint8_t> stbl, minf, mdia, trak_c, trak, moov_c, moov;
+    uint8_t t_stbl[4] = {'s', 't', 'b', 'l'}, t_minf[4] = {'m', 'i', 'n', 'f'}, t_mdia[4] = {'m', 'd', 'i', 'a'};
+    uint8_t t_tkhd[4] = {'t', 'k', 'h', 'd'}, t_trak[4] = {'t', 'r', 'a', 'k'};
+    uint8_t t_mvhd[4] = {'m', 'v', 'h', 'd'}, t_moov[4] = {'m', 'o', 'o', 'v'};
+    append_box(stbl, t_stbl, stbl_c.data(), stbl_c.size());
+    append_box(minf, t_minf, stbl.data(), stbl.size());
+    append_box(mdia, t_mdia, minf.data(), minf.size());
+    append_box(trak_c, t_tkhd, tkhd_p.data(), tkhd_p.size());
+    trak_c.insert(trak_c.end(), mdia.begin(), mdia.end());
+    append_box(trak, t_trak, trak_c.data(), trak_c.size());
+    append_box(moov_c, t_mvhd, mvhd_p.data(), mvhd_p.size());
+    moov_c.insert(moov_c.end(), trak.begin(), trak.end());
+    append_box(moov, t_moov, moov_c.data(), moov_c.size());
+    return moov;
+  };
+
+  std::vector<uint8_t> mdat;
+  uint8_t t_mdat[4] = {'m', 'd', 'a', 't'};
+  append_box(mdat, t_mdat, mdat_payload, mdat_len);
+
+  std::vector<uint8_t> out = ftyp;
+  if (moov_first) {
+    auto probe = build_moov(0);
+    auto moov = build_moov(ftyp.size() + probe.size() + 8);
+    out.insert(out.end(), moov.begin(), moov.end());
+    out.insert(out.end(), mdat.begin(), mdat.end());
+  } else {
+    auto moov = build_moov(ftyp.size() + 8);
+    out.insert(out.end(), mdat.begin(), mdat.end());
+    out.insert(out.end(), moov.begin(), moov.end());
+  }
+  return out;
+}
+
+static void mp4_mux_tests() {
+  using namespace mp4mux;
+  const uint8_t main_data[8] = {'V', 'I', 'D', 'E', 'O', '1', '2', '3'};
+  const uint8_t m4a_data[6] = {'S', 'Y', 'S', 'A', 'U', 'D'};
+
+  for (int tc = 0; tc < 3; tc++) {
+    bool use_co64 = (tc == 1);
+    bool moov_first = (tc == 2);
+    auto main_bytes = make_synthetic_mp4(1000, 1, 5000, main_data, sizeof main_data, use_co64, moov_first);
+    auto m4a_bytes = make_synthetic_mp4(48000, 1, 240000, m4a_data, sizeof m4a_data, use_co64, false);
+
+    FILE *f_main = tmpfile(), *f_m4a = tmpfile(), *f_out = tmpfile();
+    assert(f_main && f_m4a && f_out);
+    assert(fwrite(main_bytes.data(), 1, main_bytes.size(), f_main) == main_bytes.size());
+    assert(fwrite(m4a_bytes.data(), 1, m4a_bytes.size(), f_m4a) == m4a_bytes.size());
+    fflush(f_main);
+    fflush(f_m4a);
+
+    assert(mp4_mux_append_audio_track_fp(f_main, f_m4a, f_out));
+
+    uint64_t out_sz = 0;
+    assert(file_size64(f_out, out_sz));
+    std::vector<uint8_t> out(out_sz);
+    assert(seek64(f_out, 0) && fread(out.data(), 1, out_sz, f_out) == out_sz);
+
+    /* Parse output boxes and verify both tracks' chunk offsets point to exact payloads */
+    std::vector<TopBox> boxes;
+    assert(parse_top_boxes(f_out, out_sz, boxes));
+    int moov_idx = -1;
+    for (size_t i = 0; i < boxes.size(); i++)
+      if (tag_eq(boxes[i].type, "moov")) moov_idx = (int)i;
+    assert(moov_idx >= 0);
+
+    std::vector<uint8_t> moov;
+    assert(read_box_bytes(f_out, boxes[(size_t)moov_idx], moov));
+    size_t mh = 0, mb = 0;
+    uint8_t mt[4];
+    assert(parse_mem_box(moov.data(), moov.size(), 0, mh, mb, mt));
+
+    int trak_count = 0;
+    MvhdInfo mvhd;
+    size_t pos = mh;
+    while (pos < mb) {
+      size_t ch = 0, cb = 0;
+      uint8_t ct[4];
+      assert(parse_mem_box(moov.data(), mb, pos, ch, cb, ct));
+      if (tag_eq(ct, "mvhd")) {
+        assert(read_mvhd(moov.data() + pos + ch, cb - ch, mvhd));
+        assert(mvhd.next_track_id == 3);
+      } else if (tag_eq(ct, "trak")) {
+        trak_count++;
+        /* Inspect tkhd track_id and duration */
+        size_t tp = pos + ch, tend = pos + cb;
+        while (tp < tend) {
+          size_t th = 0, tb = 0;
+          uint8_t tt[4];
+          assert(parse_mem_box(moov.data(), tend, tp, th, tb, tt));
+          if (tag_eq(tt, "tkhd")) {
+            uint32_t tid = read_be32(moov.data() + tp + th + 12);
+            uint32_t tdur = read_be32(moov.data() + tp + th + 20);
+            assert(tid == (uint32_t)trak_count);
+            assert(tdur == 5000); /* 240000 @ 48000Hz rescaled to 5000 @ 1000Hz */
+          } else if (tag_eq(tt, "mdia")) {
+            /* Walk mdia -> minf -> stbl -> stco/co64 */
+            size_t p1 = tp + th, e1 = tp + tb;
+            size_t h1, b1;
+            uint8_t t1[4];
+            assert(parse_mem_box(moov.data(), e1, p1, h1, b1, t1) && tag_eq(t1, "minf"));
+            size_t h2, b2;
+            uint8_t t2[4];
+            assert(parse_mem_box(moov.data(), p1 + b1, p1 + h1, h2, b2, t2) && tag_eq(t2, "stbl"));
+            size_t h3, b3;
+            uint8_t t3[4];
+            size_t p3 = p1 + h1 + h2;
+            assert(parse_mem_box(moov.data(), p1 + h1 + b2, p3, h3, b3, t3));
+            uint64_t off = tag_eq(t3, "co64") ? read_be64(moov.data() + p3 + h3 + 8)
+                                              : read_be32(moov.data() + p3 + h3 + 8);
+            if (trak_count == 1) {
+              assert(off + sizeof main_data <= out.size());
+              assert(memcmp(out.data() + off, main_data, sizeof main_data) == 0);
+            } else {
+              assert(off + sizeof m4a_data <= out.size());
+              assert(memcmp(out.data() + off, m4a_data, sizeof m4a_data) == 0);
+            }
+          }
+          tp += tb;
+        }
+      }
+      pos += cb;
+    }
+    assert(trak_count == 2);
+    fclose(f_main);
+    fclose(f_m4a);
+    fclose(f_out);
+  }
+
+  /* Verify stco -> co64 promotion when offset delta pushes chunk past 4 GiB */
+  {
+    std::vector<uint8_t> stco_box;
+    std::vector<uint8_t> stco_p(12, 0);
+    write_be32(stco_p.data() + 4, 1);
+    write_be32(stco_p.data() + 8, 100);
+    uint8_t t_stco[4] = {'s', 't', 'c', 'o'};
+    append_box(stco_box, t_stco, stco_p.data(), stco_p.size());
+    std::vector<uint8_t> rebuilt;
+    int64_t huge_delta = 5000000000LL;
+    assert(rebuild_box(stco_box.data(), stco_box.size(), huge_delta, 0, 0, 0, 0, rebuilt));
+    assert(rebuilt.size() == 24 && memcmp(rebuilt.data() + 4, "co64", 4) == 0);
+    assert(read_be64(rebuilt.data() + 16) == 5000000100ULL);
+  }
+
+  /* Reject truncated / malformed inputs */
+  {
+    FILE *f_bad = tmpfile(), *f_ok = tmpfile(), *f_out = tmpfile();
+    const uint8_t junk[12] = {0, 0, 0, 99, 'f', 't', 'y', 'p', 0, 0, 0, 0};
+    auto ok_bytes = make_synthetic_mp4(1000, 1, 1000, m4a_data, sizeof m4a_data, false, false);
+    assert(fwrite(junk, 1, sizeof junk, f_bad) == sizeof junk);
+    assert(fwrite(ok_bytes.data(), 1, ok_bytes.size(), f_ok) == ok_bytes.size());
+    fflush(f_bad);
+    fflush(f_ok);
+    assert(!mp4_mux_append_audio_track_fp(f_bad, f_ok, f_out));
+    assert(!mp4_mux_append_audio_track_fp(f_ok, f_bad, f_out));
+    fclose(f_bad);
+    fclose(f_ok);
+    fclose(f_out);
+  }
+}
+
 extern "C" int ps_record_shared_test() {
   dimensions();
   obus();
+  audio_mix_and_monitor();
+  mp4_mux_tests();
   pion_enter_mt();
   std::promise<void> start;
   auto ready = start.get_future().share();

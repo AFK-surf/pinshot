@@ -119,6 +119,8 @@ frameworks = [
   "ScreenCaptureKit",
   "CoreMedia",
   "CoreVideo",
+  "CoreAudio",
+  "AudioToolbox",
   "AVFoundation",
   "VideoToolbox",
   "Vision",

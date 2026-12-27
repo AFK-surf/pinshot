@@ -51,6 +51,8 @@ pub fn main(world : World) -> Int {
       rec_window
     } else if what == "rec_fps" {
       rec_fps_window
+    } else if what == "rec_mic" {
+      rec_mic_window
     } else if what == "rec_size" {
       rec_size_window
     } else if what.starts_with("bar:") {
@@ -90,6 +92,10 @@ pub fn main(world : World) -> Int {
     if wid == rec_ui.fps_wid {
       rec_ui.fps_wid = 0
       rec_ui.fps_open.set(false)
+    }
+    if wid == rec_ui.mic_wid {
+      rec_ui.mic_wid = 0
+      rec_ui.mic_open.set(false)
     }
     if wid == rec_ui.size_wid {
       rec_ui.size_wid = 0
@@ -207,8 +213,15 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
         s("codec"),
         s("path"),
         s("err"),
+        mic_had_sound=jnum(o, "mic_had_sound", 1.0).to_int() != 0,
+        mic_lost_ms=jnum(o, "mic_lost_ms", -1.0).to_int(),
       )
     }
+    "rec-mic" => {
+      rec_mic_level_told(jnum(o, "level", 0.0), jnum(o, "status", 0.0).to_int())
+    }
+    "rec-mic-devices" => rec_mic_refresh_devices()
+    "rec-mic-perm" => rec_mic_perm_told(jnum(o, "perm", 2.0).to_int())
     "rec-av1" => {
       let v = jnum(o, "on", -1.0)
       if v >= 0.0 { rec_av1_told(v.to_int()) }
@@ -266,6 +279,8 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
           rec_cancel()
         } else if wid == rec_ui.fps_wid {
           rec_ui.fps_open.set(false)
+        } else if wid == rec_ui.mic_wid {
+          rec_ui.mic_open.set(false)
         } else if wid == rec_ui.size_wid {
           rec_ui.aspect_open.set(false)
         } else {

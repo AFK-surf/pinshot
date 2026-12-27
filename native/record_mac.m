@@ -1,9 +1,12 @@
 #include "gif_writer.h"
+#include "rec_audio_mix.h"
 #include <pion_rt.h>
 #include "test_mode.h"
 #import "mac_platform.h"
 #import <AVFoundation/AVFoundation.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <AudioToolbox/AudioToolbox.h>
+#import <CoreAudio/CoreAudio.h>
 #import <CoreMedia/CoreMedia.h>
 #import <ImageIO/ImageIO.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
@@ -16,8 +19,8 @@
 extern void mb_post(const char *, const char *, size_t, const uint8_t *, size_t);
 extern void mb_app_window_clear(int wid);
 
-static void recPost(NSString *state, int64_t ms, int frames, uint64_t bytes, uint64_t orig, int pct, int audio,
-                    NSString *codec, NSString *path, NSString *err) {
+static void recPostEx(NSString *state, int64_t ms, int frames, uint64_t bytes, uint64_t orig, int pct, int audio,
+                      NSString *codec, NSString *path, NSString *err, int micHadSound, int64_t micLostMs) {
   NSDictionary *o = @{
     @"do" : @"rec",
     @"state" : state,
@@ -29,10 +32,133 @@ static void recPost(NSString *state, int64_t ms, int frames, uint64_t bytes, uin
     @"audio" : @(audio),
     @"codec" : codec ?: @"",
     @"path" : path ?: @"",
-    @"err" : err ?: @""
+    @"err" : err ?: @"",
+    @"mic_had_sound" : @(micHadSound),
+    @"mic_lost_ms" : @(micLostMs)
   };
   NSData *json = [NSJSONSerialization dataWithJSONObject:o options:0 error:nil];
   mb_post("ps", json.bytes, json.length, NULL, 0);
+}
+
+static void recPost(NSString *state, int64_t ms, int frames, uint64_t bytes, uint64_t orig, int pct, int audio,
+                    NSString *codec, NSString *path, NSString *err) {
+  recPostEx(state, ms, frames, bytes, orig, pct, audio, codec, path, err, 1, -1);
+}
+
+static void recPostMicLevel(double level, int status) {
+  NSDictionary *o = @{@"do" : @"rec-mic", @"level" : @(level), @"status" : @(status)};
+  NSData *json = [NSJSONSerialization dataWithJSONObject:o options:0 error:nil];
+  mb_post("ps", json.bytes, json.length, NULL, 0);
+}
+
+static NSString *macDefaultMicUID(void) {
+  AudioDeviceID devId = kAudioObjectUnknown;
+  UInt32 sz = sizeof(devId);
+  AudioObjectPropertyAddress addr = {
+      kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+  if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &sz, &devId) != noErr ||
+      devId == kAudioObjectUnknown) {
+    return @"";
+  }
+  CFStringRef uid = NULL;
+  sz = sizeof(uid);
+  AudioObjectPropertyAddress uidAddr = {
+      kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+  if (AudioObjectGetPropertyData(devId, &uidAddr, 0, NULL, &sz, &uid) != noErr || !uid) {
+    return @"";
+  }
+  NSString *res = [(__bridge NSString *)uid copy];
+  CFRelease(uid);
+  return res ?: @"";
+}
+
+static NSArray<AVCaptureDevice *> *macMicDevicesList(void) {
+  NSArray<AVCaptureDeviceType> *types = nil;
+  if (@available(macOS 14.0, *)) {
+    types = @[ AVCaptureDeviceTypeMicrophone ];
+  } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    types = @[ AVCaptureDeviceTypeBuiltInMicrophone, AVCaptureDeviceTypeExternalUnknown ];
+#pragma clang diagnostic pop
+  }
+  AVCaptureDeviceDiscoverySession *sess =
+      [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:types
+                                                             mediaType:AVMediaTypeAudio
+                                                              position:AVCaptureDevicePositionUnspecified];
+  return sess.devices ?: @[];
+}
+
+int32_t ps_mic_perm(void) {
+  AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+  if (st == AVAuthorizationStatusAuthorized) return 1;
+  if (st == AVAuthorizationStatusNotDetermined) return 0;
+  return 2;
+}
+
+void ps_mic_request_perm(void) {
+  [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
+                           completionHandler:^(BOOL granted) {
+                             NSDictionary *o = @{@"do" : @"rec-mic-perm", @"perm" : @(granted ? 1 : 2)};
+                             NSData *json = [NSJSONSerialization dataWithJSONObject:o options:0 error:nil];
+                             mb_post("ps", json.bytes, json.length, NULL, 0);
+                           }];
+}
+
+uint8_t *ps_mic_devices(void) {
+  NSArray<AVCaptureDevice *> *devs = macMicDevicesList();
+  NSString *defUid = macDefaultMicUID();
+  NSString *defName = @"";
+  NSMutableArray *arr = [NSMutableArray arrayWithCapacity:devs.count];
+  for (AVCaptureDevice *d in devs) {
+    NSString *uid = d.uniqueID ?: @"";
+    NSString *name = d.localizedName ?: @"";
+    if (!uid.length || !name.length) continue;
+    [arr addObject:@{@"id" : uid, @"name" : name}];
+    if (defUid.length && [uid isEqualToString:defUid]) {
+      defName = name;
+    }
+  }
+  if (!defName.length && arr.count > 0) {
+    defUid = arr[0][@"id"];
+    defName = arr[0][@"name"];
+  }
+  NSDictionary *o = @{@"default_id" : defUid ?: @"", @"default_name" : defName ?: @"", @"devices" : arr};
+  NSData *json = [NSJSONSerialization dataWithJSONObject:o options:0 error:nil];
+  if (!json) return ps_buf_empty();
+  return ps_buf_from_bytes(json.bytes, json.length);
+}
+
+static BOOL micWatchOn = NO;
+static dispatch_queue_t micWatchQueue;
+static AudioObjectPropertyListenerBlock micWatchBlock;
+
+void ps_mic_watch(int32_t on) {
+  AudioObjectPropertyAddress defAddr = {
+      kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+  AudioObjectPropertyAddress devAddr = {
+      kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+  if (on && !micWatchOn) {
+    if (!micWatchQueue) {
+      micWatchQueue = dispatch_queue_create("pinshot.mic.watch", DISPATCH_QUEUE_SERIAL);
+    }
+    micWatchBlock = ^(UInt32 inNumberAddresses, const AudioObjectPropertyAddress *inAddresses) {
+      (void)inNumberAddresses;
+      (void)inAddresses;
+      const char *msg = "{\"do\":\"rec-mic-devices\"}";
+      mb_post("ps", msg, strlen(msg), NULL, 0);
+    };
+    AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &defAddr, micWatchQueue, micWatchBlock);
+    AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &devAddr, micWatchQueue, micWatchBlock);
+    micWatchOn = YES;
+  } else if (!on && micWatchOn) {
+    if (micWatchBlock && micWatchQueue) {
+      AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &defAddr, micWatchQueue, micWatchBlock);
+      AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &devAddr, micWatchQueue, micWatchBlock);
+    }
+    micWatchBlock = nil;
+    micWatchOn = NO;
+  }
 }
 
 static uint64_t fileSize(NSString *path) {
@@ -866,10 +992,12 @@ static PSRecorder *recorder;
 static atomic_int recRunning;
 static atomic_int recPaused;
 
-static NSString *masterPath, *masterCodec;
+static NSString *masterPath, *masterMicPath, *masterCodec;
 static uint64_t masterBytes;
 static int64_t masterMs;
 static int masterW, masterH, masterFps, masterAudio;
+static int masterMicHadSound = 1;
+static int64_t masterMicLostMs = -1;
 static NSData *masterPreview;
 
 static NSString *tempPath(void) {
@@ -879,19 +1007,33 @@ static NSString *tempPath(void) {
                                                                 (unsigned long long)(ps_now_ms() * 1000)]];
 }
 
+static NSString *tempMicPathFor(NSString *mp4Path) {
+  return [[mp4Path stringByDeletingPathExtension] stringByAppendingPathExtension:@"pcm"];
+}
+
 static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())); }
 
 @implementation PSRecorder {
  @public
   int session, fps, w, h;
-  BOOL cursor, wantAudio;
+  BOOL cursor, wantAudio, wantMic;
+  NSString *micId;
   SCStream *stream;
   dispatch_queue_t q;
   AVAssetWriter *writer;
   AVAssetWriterInput *vin, *ain;
   AVAssetWriterInputPixelBufferAdaptor *adaptor;
-  NSString *path, *codec;
-  BOOL hasAudio;
+  NSString *path, *micPath, *codec;
+  BOOL hasAudio, hasMicActive;
+  FILE *micFp;
+  RecMicTimeline micTl;
+  RecMicMonitor micMon;
+  AVAudioConverter *micConverter;
+  AVAudioFormat *micDstFmt;
+  AudioStreamBasicDescription lastMicAsbd;
+  BOOL hasMicAsbd;
+  double lastMicPostMs;
+  int lastMicPostedStatus;
   BOOL started, stopping, failed;
   CMTime origin;
   double pausedTotal;
@@ -966,11 +1108,39 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
   return [writer startWriting];
 }
 
+- (void)closeMicSidecar:(BOOL)removeFile {
+  if (micFp) {
+    fclose(micFp);
+    micFp = NULL;
+  }
+  micConverter = nil;
+  if (removeFile && micPath) {
+    [NSFileManager.defaultManager removeItemAtPath:micPath error:nil];
+    micPath = nil;
+  }
+}
+
+- (void)maybePostMicStatus:(BOOL)force {
+  if (!hasMicActive) return;
+  double now = ps_now_ms();
+  if (force || micMon.status != lastMicPostedStatus || now - lastMicPostMs >= 83.0) {
+    lastMicPostMs = now;
+    lastMicPostedStatus = micMon.status;
+    recPostMicLevel(micMon.level, micMon.status);
+  }
+}
+
 - (void)tick {
   if (stopping)
     return;
-  recPost(atomic_load(&recPaused) ? @"paused" : @"recording", [self elapsedMs], frames, 0, 0, 0, hasAudio, codec,
-          nil, nil);
+  int paused = atomic_load(&recPaused) != 0;
+  int64_t ms = [self elapsedMs];
+  if (hasMicActive && started) {
+    rec_mic_monitor_tick(&micMon, ms, paused);
+    [self maybePostMicStatus:NO];
+  }
+  int mask = (hasAudio ? 1 : 0) | (hasMicActive ? 2 : 0);
+  recPost(paused ? @"paused" : @"recording", ms, frames, 0, 0, 0, mask, codec, nil, nil);
 }
 
 - (void)begin:(SCContentFilter *)filter {
@@ -990,12 +1160,62 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
   c.sampleRate = 48000;
   c.channelCount = 2;
   c.excludesCurrentProcessAudio = YES;
+  BOOL enableMic = NO;
+  if (wantMic && ps_mic_perm() == 1) {
+    NSArray<AVCaptureDevice *> *devs = macMicDevicesList();
+    if (devs.count > 0) {
+      if (micId.length > 0) {
+        for (AVCaptureDevice *d in devs) {
+          if ([d.uniqueID isEqualToString:micId]) {
+            enableMic = YES;
+            break;
+          }
+        }
+      } else {
+        enableMic = YES;
+      }
+    }
+  }
+  if (enableMic) {
+    if (@available(macOS 15.0, *)) {
+      micPath = tempMicPathFor(path);
+      micFp = fopen(micPath.fileSystemRepresentation, "wb");
+      if (micFp) {
+        rec_mic_timeline_init(&micTl, micFp);
+        rec_mic_monitor_init(&micMon);
+        micDstFmt = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatInt16
+                                                     sampleRate:REC_AUDIO_RATE
+                                                       channels:1
+                                                    interleaved:YES];
+        c.captureMicrophone = YES;
+        if (micId.length > 0) {
+          c.microphoneCaptureDeviceID = micId;
+        }
+        hasMicActive = YES;
+      } else {
+        micPath = nil;
+        enableMic = NO;
+      }
+    } else {
+      enableMic = NO;
+    }
+  }
   stream = [[SCStream alloc] initWithFilter:filter configuration:c delegate:self];
   NSError *err = nil;
   if (![stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:q error:&err] ||
       (wantAudio && ![stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:q error:&err])) {
     [self fail:@"录屏失败"];
     return;
+  }
+  if (hasMicActive) {
+    if (@available(macOS 15.0, *)) {
+      NSError *micErr = nil;
+      if (![stream addStreamOutput:self type:SCStreamOutputTypeMicrophone sampleHandlerQueue:q error:&micErr]) {
+        NSLog(@"PinShot mic output failed (continuing video): %@", micErr);
+        hasMicActive = NO;
+        [self closeMicSidecar:YES];
+      }
+    }
   }
   [stream startCaptureWithCompletionHandler:^(NSError *e) {
     if (e) {
@@ -1018,6 +1238,7 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
     self->vin = nil;
     self->ain = nil;
     self->adaptor = nil;
+    [self closeMicSidecar:YES];
     [NSFileManager.defaultManager removeItemAtPath:self->path error:nil];
     if (self->lastFrame)
       CVPixelBufferRelease(self->lastFrame);
@@ -1034,7 +1255,19 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
 
 - (void)stream:(SCStream *)s didStopWithError:(NSError *)error {
   NSLog(@"PinShot rec stopped: %@", error);
-  [self fail:@"录屏失败"];
+  dispatch_async(q, ^{
+    if (self->stopping) return;
+    if (self->frames > 0) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        frameHide();
+        drawRecording = NO;
+        drawSync();
+      });
+      [self finish:NO];
+    } else {
+      [self fail:@"录屏失败"];
+    }
+  });
 }
 
 - (void)stopTicker {
@@ -1114,7 +1347,92 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
         [ain appendSampleBuffer:out];
       CFRelease(out);
     }
+  } else {
+    if (@available(macOS 15.0, *)) {
+      if (type == SCStreamOutputTypeMicrophone && hasMicActive && micFp && started && ![self pausedNow]) {
+        [self handleMicSampleBuffer:sb];
+      }
+    }
   }
+}
+
+- (void)handleMicSampleBuffer:(CMSampleBufferRef)sb {
+  CMFormatDescriptionRef fmtDesc = CMSampleBufferGetFormatDescription(sb);
+  if (!fmtDesc) return;
+  const AudioStreamBasicDescription *asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc);
+  if (!asbd || asbd->mSampleRate <= 0 || asbd->mChannelsPerFrame == 0) return;
+  CMItemCount numFrames = CMSampleBufferGetNumSamples(sb);
+  if (numFrames <= 0) return;
+
+  if (!micConverter || !hasMicAsbd ||
+      memcmp(&lastMicAsbd, asbd, sizeof(AudioStreamBasicDescription)) != 0) {
+    AVAudioFormat *srcFmt = [[AVAudioFormat alloc] initWithStreamDescription:asbd];
+    if (!srcFmt || !micDstFmt) return;
+    micConverter = [[AVAudioConverter alloc] initFromFormat:srcFmt toFormat:micDstFmt];
+    if (!micConverter) return;
+    lastMicAsbd = *asbd;
+    hasMicAsbd = YES;
+  }
+
+  size_t ablSize = 0;
+  CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+      sb, &ablSize, NULL, 0, NULL, NULL, kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, NULL);
+  if (ablSize == 0) return;
+  AudioBufferList *abl = (AudioBufferList *)malloc(ablSize);
+  if (!abl) return;
+  CMBlockBufferRef blockBuf = NULL;
+  OSStatus st = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+      sb, NULL, abl, ablSize, NULL, NULL, kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, &blockBuf);
+  if (st != noErr) {
+    free(abl);
+    if (blockBuf) CFRelease(blockBuf);
+    return;
+  }
+
+  AVAudioFormat *srcFmt = micConverter.inputFormat;
+  AVAudioPCMBuffer *inBuf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:srcFmt frameCapacity:(AVAudioFrameCount)numFrames];
+  inBuf.frameLength = (AVAudioFrameCount)numFrames;
+  const AudioBufferList *dstAbl = inBuf.audioBufferList;
+  UInt32 copyBufs = MIN(abl->mNumberBuffers, dstAbl->mNumberBuffers);
+  for (UInt32 i = 0; i < copyBufs; i++) {
+    UInt32 n = MIN(abl->mBuffers[i].mDataByteSize, dstAbl->mBuffers[i].mDataByteSize);
+    if (n > 0 && abl->mBuffers[i].mData && dstAbl->mBuffers[i].mData) {
+      memcpy(dstAbl->mBuffers[i].mData, abl->mBuffers[i].mData, n);
+    }
+  }
+  free(abl);
+  if (blockBuf) CFRelease(blockBuf);
+
+  double ratio = (double)REC_AUDIO_RATE / asbd->mSampleRate;
+  AVAudioFrameCount outCap = (AVAudioFrameCount)ceil((double)numFrames * ratio) + 64;
+  AVAudioPCMBuffer *outBuf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:micDstFmt frameCapacity:outCap];
+  __block BOOL provided = NO;
+  NSError *convErr = nil;
+  AVAudioConverterOutputStatus convStatus =
+      [micConverter convertToBuffer:outBuf
+                              error:&convErr
+                 withInputFromBlock:^AVAudioBuffer *(AVAudioPacketCount inNumberOfPackets,
+                                                     AVAudioConverterInputStatus *outStatus) {
+                   (void)inNumberOfPackets;
+                   if (provided) {
+                     *outStatus = AVAudioConverterInputStatus_NoDataNow;
+                     return nil;
+                   }
+                   provided = YES;
+                   *outStatus = AVAudioConverterInputStatus_HaveData;
+                   return inBuf;
+                 }];
+  if (convStatus == AVAudioConverterOutputStatus_Error || outBuf.frameLength == 0) {
+    return;
+  }
+
+  const int16_t *pcm = outBuf.int16ChannelData ? outBuf.int16ChannelData[0] : NULL;
+  if (!pcm) return;
+  CMTime t = [self recTime:CMSampleBufferGetPresentationTimeStamp(sb)];
+  int64_t ptsUs = (int64_t)llround(CMTimeGetSeconds(t) * 1000000.0);
+  rec_mic_timeline_write(&micTl, ptsUs, pcm, (size_t)outBuf.frameLength);
+  rec_mic_monitor_on_packet(&micMon, [self elapsedMs], pcm, (size_t)outBuf.frameLength, 0);
+  [self maybePostMicStatus:NO];
 }
 
 - (void)finish:(BOOL)cancel {
@@ -1124,8 +1442,9 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
       return;
     self->stopping = YES;
     int64_t ms = [self elapsedMs];
+    int mask = (self->hasAudio ? 1 : 0) | (self->hasMicActive ? 2 : 0);
     if (!cancel)
-      recPost(@"saving", ms, self->frames, 0, 0, 0, self->hasAudio, self->codec, nil, nil);
+      recPost(@"saving", ms, self->frames, 0, 0, 0, mask, self->codec, nil, nil);
     if (!self->stream) {
       [self written:cancel ms:ms];
       return;
@@ -1144,6 +1463,7 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
     self->vin = nil;
     self->ain = nil;
     self->adaptor = nil;
+    [self closeMicSidecar:YES];
     [NSFileManager.defaultManager removeItemAtPath:path error:nil];
     if (lastFrame)
       CVPixelBufferRelease(lastFrame);
@@ -1159,6 +1479,19 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
     });
     return;
   }
+  BOOL hasMic = NO;
+  if (hasMicActive && micFp) {
+    rec_mic_timeline_pad_to_ms(&micTl, ms);
+    hasMic = (micTl.written_frames > 0 && !micTl.failed);
+    [self closeMicSidecar:!hasMic];
+  } else {
+    [self closeMicSidecar:YES];
+  }
+  int audioMask = (self->hasAudio ? 1 : 0) | (hasMic ? 2 : 0);
+  int micHadSound = hasMic ? self->micMon.had_sound : 1;
+  int64_t micLostMs = hasMic ? self->micMon.lost_at_ms : -1;
+  NSString *savedMicPath = hasMic ? self->micPath : nil;
+
   CMTime end = CMTimeMakeWithSeconds(ms / 1000.0, 600);
   if (lastFrame && CMTimeCompare(end, lastPts) > 0 && vin.readyForMoreMediaData)
     [adaptor appendPixelBuffer:lastFrame withPresentationTime:end];
@@ -1183,25 +1516,33 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
         recorder = nil;
       if (!ok || bytes == 0) {
         [NSFileManager.defaultManager removeItemAtPath:self->path error:nil];
+        if (savedMicPath) [NSFileManager.defaultManager removeItemAtPath:savedMicPath error:nil];
         recPost(@"error", ms, self->frames, 0, 0, 0, 0, self->codec, nil, @"保存录屏文件失败");
         return;
       }
       if (self->session != R.session) {
         [NSFileManager.defaultManager removeItemAtPath:self->path error:nil];
+        if (savedMicPath) [NSFileManager.defaultManager removeItemAtPath:savedMicPath error:nil];
         return;
       }
       if (masterPath && ![masterPath isEqual:self->path])
         [NSFileManager.defaultManager removeItemAtPath:masterPath error:nil];
+      if (masterMicPath && ![masterMicPath isEqual:savedMicPath])
+        [NSFileManager.defaultManager removeItemAtPath:masterMicPath error:nil];
       masterPath = self->path;
+      masterMicPath = savedMicPath;
       masterBytes = bytes;
       masterMs = ms;
       masterW = self->w;
       masterH = self->h;
       masterFps = self->fps;
-      masterAudio = self->hasAudio;
+      masterAudio = audioMask;
+      masterMicHadSound = micHadSound;
+      masterMicLostMs = micLostMs;
       masterCodec = self->codec;
       masterPreview = preview;
-      recPost(@"recorded", ms, self->frames, bytes, bytes, 100, self->hasAudio, self->codec, self->path, nil);
+      recPostEx(@"recorded", ms, self->frames, bytes, bytes, 100, audioMask, self->codec, self->path, nil,
+                micHadSound, micLostMs);
     });
   }];
 }
@@ -1222,7 +1563,7 @@ int32_t ps_rec_prepare(int32_t x, int32_t y, int32_t w, int32_t h) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
       NSString *dir = NSTemporaryDirectory();
       for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
-        if (![f hasPrefix:@"PinShot_rec_"] || ![f hasSuffix:@".mp4"])
+        if (![f hasPrefix:@"PinShot_rec_"] || (![f hasSuffix:@".mp4"] && ![f hasSuffix:@".pcm"]))
           continue;
         pid_t pid = (pid_t)[[f substringFromIndex:12] intValue];
         if (pid > 0 && (kill(pid, 0) == 0 || errno == EPERM))
@@ -1236,6 +1577,9 @@ int32_t ps_rec_prepare(int32_t x, int32_t y, int32_t w, int32_t h) {
                                                 usingBlock:^(NSNotification *n) {
                                                   if (masterPath)
                                                     [NSFileManager.defaultManager removeItemAtPath:masterPath
+                                                                                             error:nil];
+                                                  if (masterMicPath)
+                                                    [NSFileManager.defaultManager removeItemAtPath:masterMicPath
                                                                                              error:nil];
                                                 }];
   }
@@ -1304,7 +1648,7 @@ void ps_rec_set_rect(int32_t x, int32_t y, int32_t w, int32_t h) {
   recDrawRegion();
 }
 
-int32_t ps_rec_start(int32_t fps, int32_t cursor, int32_t audio) {
+int32_t ps_rec_start_mic(int32_t fps, int32_t cursor, int32_t audio_mask, const uint8_t *mic_id, int64_t mic_id_len) {
   if (!R.prepared || recorder || atomic_load(&recRunning))
     return 0;
   if (!CGPreflightScreenCaptureAccess())
@@ -1313,7 +1657,9 @@ int32_t ps_rec_start(int32_t fps, int32_t cursor, int32_t audio) {
   r->session = R.session;
   r->fps = fps < 10 ? 10 : fps > 120 ? 120 : fps;
   r->cursor = cursor != 0;
-  r->wantAudio = audio != 0;
+  r->wantAudio = (audio_mask & 1) != 0;
+  r->wantMic = (audio_mask & 2) != 0;
+  r->micId = (mic_id && mic_id_len > 0) ? ps_nsstr(mic_id, mic_id_len) : @"";
   r->w = R.w;
   r->h = R.h;
   r->path = tempPath();
@@ -1363,6 +1709,10 @@ int32_t ps_rec_start(int32_t fps, int32_t cursor, int32_t audio) {
   return 1;
 }
 
+int32_t ps_rec_start(int32_t fps, int32_t cursor, int32_t audio) {
+  return ps_rec_start_mic(fps, cursor, audio ? 1 : 0, NULL, 0);
+}
+
 void ps_rec_pause(int32_t on) {
   if (!recorder)
     return;
@@ -1387,8 +1737,53 @@ void ps_rec_stop(int32_t cancel) {
 
 static BOOL expLive(int gen) { return atomic_load(&expGen) == gen; }
 
-static void exportMp4(int gen, NSString *src, NSString *dst, int fmt, int qual, int sw, int sh, int ow, int oh, int fps,
-                      int64_t totalMs, uint64_t orig, int64_t startMs, int64_t endMs) {
+static int effAudioMode(int mask, int reqMode) {
+  if (reqMode == REC_AUDIO_MODE_MUTE || mask == 0) return REC_AUDIO_MODE_MUTE;
+  if (mask == 1) return REC_AUDIO_MODE_SYS_ONLY;
+  if (mask == 2) return REC_AUDIO_MODE_MIC_ONLY;
+  if (reqMode >= 0 && reqMode <= 4) return reqMode;
+  return REC_AUDIO_MODE_MERGE;
+}
+
+static CMSampleBufferRef createStereoPcmSampleBuffer(const int16_t *pcm, int frameCount, CMTime pts) {
+  if (!pcm || frameCount <= 0) return NULL;
+  AudioStreamBasicDescription asbd = {0};
+  asbd.mSampleRate = REC_AUDIO_RATE;
+  asbd.mFormatID = kAudioFormatLinearPCM;
+  asbd.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
+  asbd.mBitsPerChannel = 16;
+  asbd.mChannelsPerFrame = 2;
+  asbd.mBytesPerFrame = 4;
+  asbd.mFramesPerPacket = 1;
+  asbd.mBytesPerPacket = 4;
+  CMAudioFormatDescriptionRef fmt = NULL;
+  if (CMAudioFormatDescriptionCreate(kCFAllocatorDefault, &asbd, 0, NULL, 0, NULL, NULL, &fmt) != noErr || !fmt) {
+    return NULL;
+  }
+  size_t byteLen = (size_t)frameCount * 4;
+  CMBlockBufferRef block = NULL;
+  OSStatus st = CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, NULL, byteLen, kCFAllocatorDefault, NULL, 0,
+                                                   byteLen, kCMBlockBufferAssureMemoryNowFlag, &block);
+  if (st != noErr || !block) {
+    CFRelease(fmt);
+    return NULL;
+  }
+  st = CMBlockBufferReplaceDataBytes(pcm, block, 0, byteLen);
+  if (st != noErr) {
+    CFRelease(block);
+    CFRelease(fmt);
+    return NULL;
+  }
+  CMSampleBufferRef sb = NULL;
+  st = CMAudioSampleBufferCreateReadyWithPacketDescriptions(kCFAllocatorDefault, block, fmt, frameCount, pts, NULL, &sb);
+  CFRelease(block);
+  CFRelease(fmt);
+  return st == noErr ? sb : NULL;
+}
+
+static void exportMp4(int gen, NSString *src, NSString *micPath, NSString *mcodec, NSString *dst, int fmt, int qual,
+                      int sw, int sh, int ow, int oh, int fps, int64_t totalMs, uint64_t orig, int64_t startMs,
+                      int64_t endMs, int effAudio) {
   NSString *cname = fmt == 0 ? @"HEVC (HW)" : @"H.264 (HW)";
   AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:src] options:nil];
   NSError *err = nil;
@@ -1404,24 +1799,52 @@ static void exportMp4(int gen, NSString *src, NSString *dst, int fmt, int qual, 
   int64_t eMs = trimmed ? MIN(totalMs, endMs > sMs ? endMs : totalMs) : totalMs;
   CMTime startT = CMTimeMake(sMs, 1000);
   CMTime endT = CMTimeMake(eMs, 1000);
+  CMTime sessionStart = trimmed ? startT : kCMTimeZero;
   if (trimmed)
     reader.timeRange = CMTimeRangeMake(startT, CMTimeSubtract(endT, startT));
-  AVAssetReaderTrackOutput *vout = [AVAssetReaderTrackOutput
-      assetReaderTrackOutputWithTrack:vt
-                       outputSettings:@{
-                         (id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
-                         (id)kCVPixelBufferIOSurfacePropertiesKey : @{}
-                       }];
+
+  BOOL sameCodec = (fmt == 0) == [mcodec hasPrefix:@"HEVC"];
+  BOOL videoPassthrough = !trimmed && qual == 0 && ow == sw && oh == sh && sameCodec;
+
+  AVAssetReaderTrackOutput *vout = nil;
+  if (videoPassthrough) {
+    vout = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:vt outputSettings:nil];
+  } else {
+    vout = [AVAssetReaderTrackOutput
+        assetReaderTrackOutputWithTrack:vt
+                         outputSettings:@{
+                           (id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+                           (id)kCVPixelBufferIOSurfacePropertiesKey : @{}
+                         }];
+  }
   vout.alwaysCopiesSampleData = NO;
   [reader addOutput:vout];
-  AVAssetReaderTrackOutput *aout = nil;
-  if (at) {
-    aout = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:at outputSettings:nil];
-    if ([reader canAddOutput:aout])
-      [reader addOutput:aout];
+
+  AVAssetReaderTrackOutput *aoutSysPass = nil;
+  AVAssetReaderTrackOutput *aoutSysPcm = nil;
+  if (at && (effAudio == REC_AUDIO_MODE_SYS_ONLY || effAudio == REC_AUDIO_MODE_SEPARATE)) {
+    aoutSysPass = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:at outputSettings:nil];
+    if ([reader canAddOutput:aoutSysPass])
+      [reader addOutput:aoutSysPass];
     else
-      aout = nil;
+      aoutSysPass = nil;
+  } else if (at && effAudio == REC_AUDIO_MODE_MERGE) {
+    NSDictionary *pcmSet = @{
+      AVFormatIDKey : @(kAudioFormatLinearPCM),
+      AVSampleRateKey : @(REC_AUDIO_RATE),
+      AVNumberOfChannelsKey : @2,
+      AVLinearPCMBitDepthKey : @16,
+      AVLinearPCMIsFloatKey : @NO,
+      AVLinearPCMIsBigEndianKey : @NO,
+      AVLinearPCMIsNonInterleavedKey : @NO
+    };
+    aoutSysPcm = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:at outputSettings:pcmSet];
+    if ([reader canAddOutput:aoutSysPcm])
+      [reader addOutput:aoutSysPcm];
+    else
+      aoutSysPcm = nil;
   }
+
   [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
   [NSFileManager.defaultManager createDirectoryAtPath:dst.stringByDeletingLastPathComponent
                           withIntermediateDirectories:YES
@@ -1430,61 +1853,109 @@ static void exportMp4(int gen, NSString *src, NSString *dst, int fmt, int qual, 
   AVAssetWriter *writer = [AVAssetWriter assetWriterWithURL:[NSURL fileURLWithPath:dst]
                                                    fileType:AVFileTypeMPEG4
                                                       error:&err];
-  NSDictionary *vs = @{
-    AVVideoCodecKey : fmt == 0 ? AVVideoCodecTypeHEVC : AVVideoCodecTypeH264,
-    AVVideoWidthKey : @(ow),
-    AVVideoHeightKey : @(oh),
-    AVVideoColorPropertiesKey : @{
-      AVVideoColorPrimariesKey : AVVideoColorPrimaries_ITU_R_709_2,
-      AVVideoTransferFunctionKey : AVVideoTransferFunction_ITU_R_709_2,
-      AVVideoYCbCrMatrixKey : AVVideoYCbCrMatrix_ITU_R_709_2
-    },
-    AVVideoCompressionPropertiesKey : @{
-      AVVideoAverageBitRateKey : @(targetBps(fmt == 0 ? 0 : 1, qual, ow, oh, fps)),
-      AVVideoExpectedSourceFrameRateKey : @(fps),
-      AVVideoMaxKeyFrameIntervalKey : @(fps * 5),
-      AVVideoProfileLevelKey : fmt == 0 ? (id)kVTProfileLevel_HEVC_Main_AutoLevel
-                                        : AVVideoProfileLevelH264HighAutoLevel,
-    }
-  };
-  if (!writer || ![writer canApplyOutputSettings:vs forMediaType:AVMediaTypeVideo]) {
+  if (!writer) {
     recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"无法启动压缩编码");
     return;
   }
   writer.shouldOptimizeForNetworkUse = YES;
-  AVAssetWriterInput *vin = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:vs];
-  [writer addInput:vin];
-  AVAssetWriterInputPixelBufferAdaptor *adaptor = [AVAssetWriterInputPixelBufferAdaptor
-      assetWriterInputPixelBufferAdaptorWithAssetWriterInput:vin
-                                 sourcePixelBufferAttributes:@{
-                                   (id)kCVPixelBufferPixelFormatTypeKey :
-                                       @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
-                                   (id)kCVPixelBufferWidthKey : @(ow),
-                                   (id)kCVPixelBufferHeightKey : @(oh),
-                                   (id)kCVPixelBufferIOSurfacePropertiesKey : @{}
-                                 }];
-  AVAssetWriterInput *ain = nil;
-  if (aout) {
-    CMFormatDescriptionRef hint = (__bridge CMFormatDescriptionRef)at.formatDescriptions.firstObject;
-    ain = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:nil sourceFormatHint:hint];
-    if ([writer canAddInput:ain])
-      [writer addInput:ain];
-    else
-      ain = nil;
+
+  AVAssetWriterInput *vin = nil;
+  AVAssetWriterInputPixelBufferAdaptor *adaptor = nil;
+  if (videoPassthrough) {
+    CMFormatDescriptionRef vhint = (__bridge CMFormatDescriptionRef)vt.formatDescriptions.firstObject;
+    vin = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:nil sourceFormatHint:vhint];
+    if (!vin || ![writer canAddInput:vin]) {
+      recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"无法启动压缩编码");
+      return;
+    }
+    [writer addInput:vin];
+  } else {
+    NSDictionary *vs = @{
+      AVVideoCodecKey : fmt == 0 ? AVVideoCodecTypeHEVC : AVVideoCodecTypeH264,
+      AVVideoWidthKey : @(ow),
+      AVVideoHeightKey : @(oh),
+      AVVideoColorPropertiesKey : @{
+        AVVideoColorPrimariesKey : AVVideoColorPrimaries_ITU_R_709_2,
+        AVVideoTransferFunctionKey : AVVideoTransferFunction_ITU_R_709_2,
+        AVVideoYCbCrMatrixKey : AVVideoYCbCrMatrix_ITU_R_709_2
+      },
+      AVVideoCompressionPropertiesKey : @{
+        AVVideoAverageBitRateKey : @(targetBps(fmt == 0 ? 0 : 1, qual, ow, oh, fps)),
+        AVVideoExpectedSourceFrameRateKey : @(fps),
+        AVVideoMaxKeyFrameIntervalKey : @(fps * 5),
+        AVVideoProfileLevelKey : fmt == 0 ? (id)kVTProfileLevel_HEVC_Main_AutoLevel
+                                          : AVVideoProfileLevelH264HighAutoLevel,
+      }
+    };
+    if (![writer canApplyOutputSettings:vs forMediaType:AVMediaTypeVideo]) {
+      recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"无法启动压缩编码");
+      return;
+    }
+    vin = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:vs];
+    [writer addInput:vin];
+    adaptor = [AVAssetWriterInputPixelBufferAdaptor
+        assetWriterInputPixelBufferAdaptorWithAssetWriterInput:vin
+                                   sourcePixelBufferAttributes:@{
+                                     (id)kCVPixelBufferPixelFormatTypeKey :
+                                         @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+                                     (id)kCVPixelBufferWidthKey : @(ow),
+                                     (id)kCVPixelBufferHeightKey : @(oh),
+                                     (id)kCVPixelBufferIOSurfacePropertiesKey : @{}
+                                   }];
   }
+
+  NSDictionary *aacSet = @{
+    AVFormatIDKey : @(kAudioFormatMPEG4AAC),
+    AVSampleRateKey : @(REC_AUDIO_RATE),
+    AVNumberOfChannelsKey : @2,
+    AVEncoderBitRateKey : @128000
+  };
+  AVAssetWriterInput *ainPcm = nil;  /* Track 1 for MERGE, MIC_ONLY, or SEPARATE (mic) */
+  AVAssetWriterInput *ainSys = nil;  /* Track 1 for SYS_ONLY, Track 2 for SEPARATE (sys) */
+  if (effAudio == REC_AUDIO_MODE_MERGE || effAudio == REC_AUDIO_MODE_MIC_ONLY || effAudio == REC_AUDIO_MODE_SEPARATE) {
+    ainPcm = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:aacSet];
+    if ([writer canAddInput:ainPcm])
+      [writer addInput:ainPcm];
+    else
+      ainPcm = nil;
+  }
+  if (aoutSysPass && (effAudio == REC_AUDIO_MODE_SYS_ONLY || effAudio == REC_AUDIO_MODE_SEPARATE)) {
+    CMFormatDescriptionRef hint = (__bridge CMFormatDescriptionRef)at.formatDescriptions.firstObject;
+    ainSys = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:nil sourceFormatHint:hint];
+    if ([writer canAddInput:ainSys])
+      [writer addInput:ainSys];
+    else
+      ainSys = nil;
+  }
+
+  FILE *micFp = NULL;
+  RecMicPcmReader micReader;
+  BOOL hasMicReader = NO;
+  if (ainPcm && micPath.length > 0) {
+    micFp = fopen(micPath.fileSystemRepresentation, "rb");
+    if (micFp && rec_mic_reader_init(&micReader, micFp, sMs, eMs)) {
+      hasMicReader = YES;
+    } else if (micFp) {
+      fclose(micFp);
+      micFp = NULL;
+    }
+  }
+
   if (![reader startReading] || ![writer startWriting]) {
+    if (micFp) fclose(micFp);
     [reader cancelReading];
     [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
     recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"初始化转码失败");
     return;
   }
-  [writer startSessionAtSourceTime:trimmed ? startT : kCMTimeZero];
-  BOOL resize = ow != sw || oh != sh;
+  [writer startSessionAtSourceTime:sessionStart];
+  BOOL resize = !videoPassthrough && (ow != sw || oh != sh);
   VTPixelTransferSessionRef xfer = NULL;
   if (resize)
     VTPixelTransferSessionCreate(kCFAllocatorDefault, &xfer);
   double startSec = sMs / 1000.0;
   double span = MAX(0.001, (eMs - sMs) / 1000.0);
+  int outAudioFlag = (ainPcm != nil || ainSys != nil) ? 1 : 0;
   __block int lastPct = -1;
   __block _Atomic BOOL bad = NO;
   __block BOOL hasLastT = NO;
@@ -1515,8 +1986,9 @@ static void exportMp4(int gen, NSString *src, NSString *dst, int fmt, int qual, 
   };
   dispatch_group_t g = dispatch_group_create();
   dispatch_queue_t vq = dispatch_queue_create("pinshot.export.v", DISPATCH_QUEUE_SERIAL);
-  dispatch_queue_t aq = dispatch_queue_create("pinshot.export.a", DISPATCH_QUEUE_SERIAL);
-  __block BOOL videoDone = NO, audioDone = NO;
+  dispatch_queue_t aq1 = dispatch_queue_create("pinshot.export.a1", DISPATCH_QUEUE_SERIAL);
+  dispatch_queue_t aq2 = dispatch_queue_create("pinshot.export.a2", DISPATCH_QUEUE_SERIAL);
+  __block BOOL videoDone = NO, audio1Done = NO, audio2Done = NO;
   void (^finishVideo)(void) = ^{
     if (videoDone) return;
     videoDone = YES;
@@ -1527,10 +1999,16 @@ static void exportMp4(int gen, NSString *src, NSString *dst, int fmt, int qual, 
     [vin markAsFinished];
     dispatch_group_leave(g);
   };
-  void (^finishAudio)(void) = ^{
-    if (audioDone) return;
-    audioDone = YES;
-    [ain markAsFinished];
+  void (^finishAudio1)(void) = ^{
+    if (audio1Done) return;
+    audio1Done = YES;
+    [ainPcm markAsFinished];
+    dispatch_group_leave(g);
+  };
+  void (^finishAudio2)(void) = ^{
+    if (audio2Done) return;
+    audio2Done = YES;
+    [ainSys markAsFinished];
     dispatch_group_leave(g);
   };
   dispatch_group_enter(g);
@@ -1544,7 +2022,7 @@ static void exportMp4(int gen, NSString *src, NSString *dst, int fmt, int qual, 
                                  }
                                  CMSampleBufferRef sb = [vout copyNextSampleBuffer];
                                  if (!sb) {
-                                   if (prePb) {
+                                   if (!videoPassthrough && prePb) {
                                      if (!emitPb(prePb, startT))
                                        atomic_store(&bad, YES);
                                      CVPixelBufferRelease(prePb);
@@ -1553,76 +2031,206 @@ static void exportMp4(int gen, NSString *src, NSString *dst, int fmt, int qual, 
                                    finishVideo();
                                    return;
                                  }
-                                 CVPixelBufferRef pb = CMSampleBufferGetImageBuffer(sb);
                                  CMTime t = CMSampleBufferGetPresentationTimeStamp(sb);
-                                 if (trimmed && CMTimeCompare(t, startT) < 0) {
-                                   if (pb) {
-                                     CVPixelBufferRetain(pb);
-                                     if (prePb) CVPixelBufferRelease(prePb);
-                                     prePb = pb;
+                                 if (videoPassthrough) {
+                                   BOOL ok = [vin appendSampleBuffer:sb];
+                                   CFRelease(sb);
+                                   if (!ok) {
+                                     atomic_store(&bad, YES);
+                                     continue;
                                    }
+                                 } else {
+                                   CVPixelBufferRef pb = CMSampleBufferGetImageBuffer(sb);
+                                   if (trimmed && CMTimeCompare(t, startT) < 0) {
+                                     if (pb) {
+                                       CVPixelBufferRetain(pb);
+                                       if (prePb) CVPixelBufferRelease(prePb);
+                                       prePb = pb;
+                                     }
+                                     CFRelease(sb);
+                                     continue;
+                                   }
+                                   if (trimmed && CMTimeCompare(t, endT) > 0) {
+                                     CFRelease(sb);
+                                     continue;
+                                   }
+                                   BOOL ok = YES;
+                                   if (prePb) {
+                                     if (CMTimeCompare(t, startT) > 0)
+                                       ok = emitPb(prePb, startT);
+                                     CVPixelBufferRelease(prePb);
+                                     prePb = NULL;
+                                   }
+                                   if (ok && pb)
+                                     ok = emitPb(pb, t);
                                    CFRelease(sb);
-                                   continue;
-                                 }
-                                 if (trimmed && CMTimeCompare(t, endT) > 0) {
-                                   CFRelease(sb);
-                                   continue;
-                                 }
-                                 BOOL ok = YES;
-                                 if (prePb) {
-                                   if (CMTimeCompare(t, startT) > 0)
-                                     ok = emitPb(prePb, startT);
-                                   CVPixelBufferRelease(prePb);
-                                   prePb = NULL;
-                                 }
-                                 if (ok && pb)
-                                   ok = emitPb(pb, t);
-                                 CFRelease(sb);
-                                 if (!ok) {
-                                   atomic_store(&bad, YES);
-                                   continue;
+                                   if (!ok) {
+                                     atomic_store(&bad, YES);
+                                     continue;
+                                   }
                                  }
                                  int pct = (int)MIN(99, MAX(0, (CMTimeGetSeconds(t) - startSec) / span * 100));
                                  if (pct != lastPct) {
                                    lastPct = pct;
-                                   recPost(@"exporting", totalMs, 0, 0, orig, pct, ain != nil, cname, dst, nil);
+                                   recPost(@"exporting", totalMs, 0, 0, orig, pct, outAudioFlag, cname, dst, nil);
                                  }
                                }
                              }];
-  if (ain) {
+  if (ainPcm) {
+    int64_t totalOutFrames = MAX(0, ((eMs - sMs) * REC_AUDIO_RATE) / 1000);
+    __block int64_t outPos = 0;
+    __block RecMicPcmReader localMic = micReader;
+    __block BOOL sysEof = (aoutSysPcm == nil);
+    __block NSMutableData *sysBuf = [NSMutableData data];
+    __block int64_t sysBufStart = 0;
     dispatch_group_enter(g);
-    [ain requestMediaDataWhenReadyOnQueue:aq
-                               usingBlock:^{
-                                 if (audioDone) return;
-                                 while (ain.readyForMoreMediaData) {
-                                   CMSampleBufferRef sb = expLive(gen) && !atomic_load(&bad) ? [aout copyNextSampleBuffer] : NULL;
-                                   if (!sb) {
-                                     finishAudio();
-                                     return;
-                                   }
-                                   if (trimmed) {
-                                     CMTime pt = CMSampleBufferGetPresentationTimeStamp(sb);
-                                     CMTime dur = CMSampleBufferGetDuration(sb);
-                                     if ((CMTIME_IS_NUMERIC(dur) && CMTimeCompare(CMTimeAdd(pt, dur), startT) <= 0) ||
-                                         CMTimeCompare(pt, endT) >= 0) {
-                                       CFRelease(sb);
-                                       continue;
-                                     }
-                                   }
-                                   if (![ain appendSampleBuffer:sb])
-                                     atomic_store(&bad, YES);
-                                   CFRelease(sb);
-                                 }
-                               }];
+    [ainPcm requestMediaDataWhenReadyOnQueue:aq1
+                                  usingBlock:^{
+                                    if (audio1Done) return;
+                                    int16_t sysChunk[1024 * 2];
+                                    int16_t micChunk[1024];
+                                    int16_t mixChunk[1024 * 2];
+                                    while (ainPcm.readyForMoreMediaData) {
+                                      if (!expLive(gen) || atomic_load(&bad) || outPos >= totalOutFrames) {
+                                        finishAudio1();
+                                        return;
+                                      }
+                                      int64_t rem = totalOutFrames - outPos;
+                                      int chunk = (int)(rem > 1024 ? 1024 : rem);
+                                      memset(sysChunk, 0, (size_t)chunk * 4);
+                                      if (effAudio == REC_AUDIO_MODE_MERGE && aoutSysPcm) {
+                                        while (!sysEof) {
+                                          int64_t haveEnd = sysBufStart + (int64_t)(sysBuf.length / 4);
+                                          if (haveEnd >= outPos + chunk) break;
+                                          CMSampleBufferRef asb = [aoutSysPcm copyNextSampleBuffer];
+                                          if (!asb) {
+                                            sysEof = YES;
+                                            break;
+                                          }
+                                          CMTime pt = CMSampleBufferGetPresentationTimeStamp(asb);
+                                          int64_t sbStart = (int64_t)llround((CMTimeGetSeconds(pt) - startSec) * REC_AUDIO_RATE);
+                                          CMBlockBufferRef bb = CMSampleBufferGetDataBuffer(asb);
+                                          size_t len = bb ? CMBlockBufferGetDataLength(bb) : 0;
+                                          if (bb && len >= 4) {
+                                            size_t sbFrames = len / 4;
+                                            NSMutableData *tmp = [NSMutableData dataWithLength:len];
+                                            CMBlockBufferCopyDataBytes(bb, 0, len, tmp.mutableBytes);
+                                            int64_t sbEnd = sbStart + (int64_t)sbFrames;
+                                            if (sbEnd > outPos) {
+                                              if (sysBuf.length == 0) {
+                                                if (sbStart < outPos) {
+                                                  size_t skipBytes = (size_t)(outPos - sbStart) * 4;
+                                                  if (skipBytes < len) {
+                                                    [sysBuf appendBytes:(const uint8_t *)tmp.bytes + skipBytes
+                                                                 length:len - skipBytes];
+                                                    sysBufStart = outPos;
+                                                  }
+                                                } else {
+                                                  [sysBuf appendData:tmp];
+                                                  sysBufStart = sbStart;
+                                                }
+                                              } else {
+                                                int64_t curEnd = sysBufStart + (int64_t)(sysBuf.length / 4);
+                                                if (sbStart > curEnd + REC_AUDIO_SNAP_FRAMES) {
+                                                  size_t gapBytes = (size_t)(sbStart - curEnd) * 4;
+                                                  [sysBuf increaseLengthBy:gapBytes];
+                                                } else if (sbStart < curEnd - REC_AUDIO_SNAP_FRAMES) {
+                                                  size_t drop = (size_t)(curEnd - sbStart) * 4;
+                                                  if (drop < len) {
+                                                    [sysBuf appendBytes:(const uint8_t *)tmp.bytes + drop
+                                                                 length:len - drop];
+                                                  }
+                                                  CFRelease(asb);
+                                                  continue;
+                                                }
+                                                [sysBuf appendData:tmp];
+                                              }
+                                            }
+                                          }
+                                          CFRelease(asb);
+                                        }
+                                        if (sysBuf.length > 0) {
+                                          int64_t bufFrames = (int64_t)(sysBuf.length / 4);
+                                          if (sysBufStart < outPos) {
+                                            int64_t dropF = MIN(bufFrames, outPos - sysBufStart);
+                                            [sysBuf replaceBytesInRange:NSMakeRange(0, (size_t)dropF * 4)
+                                                              withBytes:NULL
+                                                                 length:0];
+                                            sysBufStart += dropF;
+                                            bufFrames = (int64_t)(sysBuf.length / 4);
+                                          }
+                                          int64_t overlapStart = MAX(outPos, sysBufStart);
+                                          int64_t overlapEnd = MIN(outPos + chunk, sysBufStart + bufFrames);
+                                          if (overlapEnd > overlapStart) {
+                                            size_t dstOff = (size_t)(overlapStart - outPos);
+                                            size_t srcOff = (size_t)(overlapStart - sysBufStart);
+                                            size_t copyF = (size_t)(overlapEnd - overlapStart);
+                                            memcpy(sysChunk + dstOff * 2, (const int16_t *)sysBuf.bytes + srcOff * 2,
+                                                   copyF * 4);
+                                            int64_t consumed = overlapEnd - sysBufStart;
+                                            [sysBuf replaceBytesInRange:NSMakeRange(0, (size_t)consumed * 4)
+                                                              withBytes:NULL
+                                                                 length:0];
+                                            sysBufStart += consumed;
+                                          }
+                                        }
+                                      }
+                                      size_t gotMic = 0;
+                                      if (hasMicReader) {
+                                        gotMic = rec_mic_reader_read(&localMic, micChunk, (size_t)chunk);
+                                      }
+                                      rec_mix_stereo_s16(mixChunk, (size_t)chunk, sysChunk, (size_t)chunk, micChunk,
+                                                         gotMic, effAudio);
+                                      CMTime pts = CMTimeAdd(sessionStart, CMTimeMake(outPos, REC_AUDIO_RATE));
+                                      CMSampleBufferRef outSb = createStereoPcmSampleBuffer(mixChunk, chunk, pts);
+                                      if (!outSb || ![ainPcm appendSampleBuffer:outSb]) {
+                                        if (outSb) CFRelease(outSb);
+                                        atomic_store(&bad, YES);
+                                        finishAudio1();
+                                        return;
+                                      }
+                                      CFRelease(outSb);
+                                      outPos += chunk;
+                                    }
+                                  }];
+  }
+  if (ainSys) {
+    dispatch_group_enter(g);
+    [ainSys requestMediaDataWhenReadyOnQueue:aq2
+                                  usingBlock:^{
+                                    if (audio2Done) return;
+                                    while (ainSys.readyForMoreMediaData) {
+                                      CMSampleBufferRef sb =
+                                          expLive(gen) && !atomic_load(&bad) ? [aoutSysPass copyNextSampleBuffer] : NULL;
+                                      if (!sb) {
+                                        finishAudio2();
+                                        return;
+                                      }
+                                      if (trimmed) {
+                                        CMTime pt = CMSampleBufferGetPresentationTimeStamp(sb);
+                                        CMTime dur = CMSampleBufferGetDuration(sb);
+                                        if ((CMTIME_IS_NUMERIC(dur) && CMTimeCompare(CMTimeAdd(pt, dur), startT) <= 0) ||
+                                            CMTimeCompare(pt, endT) >= 0) {
+                                          CFRelease(sb);
+                                          continue;
+                                        }
+                                      }
+                                      if (![ainSys appendSampleBuffer:sb])
+                                        atomic_store(&bad, YES);
+                                      CFRelease(sb);
+                                    }
+                                  }];
   }
   while (dispatch_group_wait(g, dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC))) {
     if (expLive(gen) && !atomic_load(&bad) && writer.status == AVAssetWriterStatusWriting &&
         reader.status != AVAssetReaderStatusFailed) continue;
     atomic_store(&bad, YES);
     dispatch_sync(vq, finishVideo);
-    if (ain) dispatch_sync(aq, finishAudio);
+    if (ainPcm) dispatch_sync(aq1, finishAudio1);
+    if (ainSys) dispatch_sync(aq2, finishAudio2);
     break;
   }
+  if (micFp) fclose(micFp);
   if (xfer) {
     VTPixelTransferSessionInvalidate(xfer);
     CFRelease(xfer);
@@ -1651,7 +2259,7 @@ static void exportMp4(int gen, NSString *src, NSString *dst, int fmt, int qual, 
     recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"压缩编码失败");
     return;
   }
-  recPost(@"exported", totalMs, 0, bytes, orig, 100, ain != nil, cname, dst, nil);
+  recPost(@"exported", totalMs, 0, bytes, orig, 100, outAudioFlag, cname, dst, nil);
 }
 
 static void exportGif(int gen, NSString *src, NSString *dst, int ow, int oh, int gfps, int64_t totalMs, uint64_t orig,
@@ -1812,7 +2420,7 @@ static void exportGif(int gen, NSString *src, NSString *dst, int ow, int oh, int
 }
 
 int32_t ps_rec_export(const uint8_t *dest_path, int64_t dest_path_len, int32_t fmt, int32_t quality, int32_t max_side,
-                      int32_t gif_fps, int32_t start_ms, int32_t end_ms) {
+                      int32_t gif_fps, int32_t start_ms, int32_t end_ms, int32_t audio_mode) {
   if (!expGroup)
     expGroup = dispatch_group_create();
   if (atomic_load(&expRunning)) {
@@ -1825,10 +2433,12 @@ int32_t ps_rec_export(const uint8_t *dest_path, int64_t dest_path_len, int32_t f
   NSString *dst = ps_nsstr(dest_path, dest_path_len);
   if (!dst.length)
     return 0;
-  NSString *src = masterPath, *mcodec = masterCodec;
+  NSString *src = masterPath, *micP = masterMicPath, *mcodec = masterCodec;
   int64_t totalMs = masterMs;
   uint64_t orig = masterBytes;
   int sw = masterW, sh = masterH, fps = masterFps, audio = masterAudio;
+  int effAudio = effAudioMode(audio, audio_mode);
+  int masterEff = (audio & 1) != 0 ? REC_AUDIO_MODE_SYS_ONLY : REC_AUDIO_MODE_MUTE;
   int64_t sMs = start_ms > 0 ? start_ms : 0;
   int64_t eMs = (end_ms > 0 && end_ms < totalMs) ? end_ms : totalMs;
   if (sMs >= eMs) {
@@ -1849,20 +2459,20 @@ int32_t ps_rec_export(const uint8_t *dest_path, int64_t dest_path_len, int32_t f
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     @autoreleasepool {
       BOOL sameCodec = (fmt == 0) == [mcodec hasPrefix:@"HEVC"];
-      if (!trimmed && fmt != 2 && quality == 0 && ow == sw && oh == sh && sameCodec) {
+      if (!trimmed && fmt != 2 && quality == 0 && ow == sw && oh == sh && sameCodec && effAudio == masterEff) {
         [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
         [NSFileManager.defaultManager createDirectoryAtPath:dst.stringByDeletingLastPathComponent
                                 withIntermediateDirectories:YES
                                                  attributes:nil
                                                       error:nil];
         if ([NSFileManager.defaultManager copyItemAtPath:src toPath:dst error:nil]) {
-          recPost(@"exported", totalMs, 0, fileSize(dst), orig, 100, audio, mcodec, dst, nil);
+          recPost(@"exported", totalMs, 0, fileSize(dst), orig, 100, effAudio != REC_AUDIO_MODE_MUTE, mcodec, dst, nil);
         } else
           recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"保存文件失败");
       } else if (fmt == 2)
         exportGif(gen, src, dst, ow, oh, gfps, totalMs, orig, sMs, eMs);
       else
-        exportMp4(gen, src, dst, fmt, quality, sw, sh, ow, oh, fps, totalMs, orig, sMs, eMs);
+        exportMp4(gen, src, micP, mcodec, dst, fmt, quality, sw, sh, ow, oh, fps, totalMs, orig, sMs, eMs, effAudio);
     }
     atomic_store(&expRunning, 0);
     dispatch_group_leave(expGroup);
@@ -2089,21 +2699,29 @@ void ps_rec_end(void) {
   atomic_fetch_add(&expGen, 1);
   if (recorder)
     [recorder finish:YES];
+  ps_mic_watch(0);
   NSString *p = masterPath;
+  NSString *mp = masterMicPath;
   masterPath = nil;
+  masterMicPath = nil;
   masterCodec = nil;
   masterBytes = 0;
+  masterAudio = 0;
+  masterMicHadSound = 1;
+  masterMicLostMs = -1;
   masterPreview = nil;
   recScreen = nil;
   [excluded removeAllObjects];
   [recUiWids removeAllObjects];
-  if (p) {
+  if (p || mp) {
     if (expGroup && atomic_load(&expRunning)) {
       dispatch_group_notify(expGroup, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        [NSFileManager.defaultManager removeItemAtPath:p error:nil];
+        if (p) [NSFileManager.defaultManager removeItemAtPath:p error:nil];
+        if (mp) [NSFileManager.defaultManager removeItemAtPath:mp error:nil];
       });
     } else {
-      [NSFileManager.defaultManager removeItemAtPath:p error:nil];
+      if (p) [NSFileManager.defaultManager removeItemAtPath:p error:nil];
+      if (mp) [NSFileManager.defaultManager removeItemAtPath:mp error:nil];
     }
   }
 }

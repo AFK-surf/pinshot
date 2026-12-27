@@ -89,8 +89,10 @@ sign_app() {
     security find-identity -p codesigning "$kc" >&2 || true
     exit 1
   fi
+  local entitlements
+  entitlements="$(cd "$(dirname "$0")/.." && pwd)/packaging/macos/PinShot.entitlements"
   echo "sign-mac.sh: signing with $identity"
-  codesign --force --options runtime --timestamp --keychain "$kc" --sign "$identity" "$app"
+  codesign --force --options runtime --timestamp --entitlements "$entitlements" --keychain "$kc" --sign "$identity" "$app"
   codesign --verify --strict --deep -vv "$app"
 
   local stage="$work/dmg"

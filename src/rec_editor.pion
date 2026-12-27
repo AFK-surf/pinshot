@@ -168,9 +168,16 @@ fn rec_fmt_size(bytes : Double) -> String {
     "\{kb} KB"
   } else {
     let mb10 = (bytes / (1024.0 * 1024.0) * 10.0).round().to_int()
-    let whole = mb10 / 10
-    let frac = mb10 % 10
-    "\{whole}.\{frac} MB"
+    if mb10 >= 10000 {
+      let gb10 = (bytes / (1024.0 * 1024.0 * 1024.0) * 10.0).round().to_int()
+      let whole = gb10 / 10
+      let frac = gb10 % 10
+      "\{whole}.\{frac} GB"
+    } else {
+      let whole = mb10 / 10
+      let frac = mb10 % 10
+      "\{whole}.\{frac} MB"
+    }
   }
 }
 
@@ -250,6 +257,38 @@ fn rec_qual_label(q : Int) -> String {
     1 => tr("高")
     2 => tr("标准")
     _ => tr("小体积")
+  }
+}
+
+fn rec_audio_mode_label(mode : Int, mask : Int) -> String {
+  if mask == 3 {
+    match mode {
+      0 => tr("合并")
+      1 => tr("分轨")
+      2 => tr("仅麦克风")
+      3 => tr("仅系统声")
+      _ => tr("静音")
+    }
+  } else if mode == 4 {
+    tr("静音")
+  } else {
+    tr("保留")
+  }
+}
+
+fn rec_audio_badge_icon() -> String {
+  if output.fmt.get() == 2 || rec.master_audio_mask.get() == 0 {
+    return ""
+  }
+  let m = output.audio_mode.get()
+  if m == 0 {
+    return ""
+  }
+  match m {
+    1 => "layers"
+    2 => "mic"
+    3 => "speaker"
+    _ => "speaker-off"
   }
 }
 
@@ -398,6 +437,52 @@ fn rec_video(ed : view::View, idle_alpha : (view::View) -> Double) -> Unit {
         ps_glyph(play_ov, "play", 18.0, fn() { 0xFFFFFFFFL }, optical=desktop_tokens::Optical::Auto)
       })
 
+      frame.show(fn() {
+        if frame_h() < 120.0 {
+          return false
+        }
+        let has_mic = (rec.master_audio_mask.get() & 2) != 0
+        let mic_warn = has_mic && (!rec.mic_had_sound.get() || rec.mic_lost_ms.get() >= 0)
+        let play_hint = timeline.playing.get() && rec_eff_audio_mode(output.fmt.get()) != 4
+        mic_warn || play_hint
+      }, fn(hint_wrap) {
+        enter_reveal(hint_wrap, ms=130.0, dy=0.0, from_scale=0.98)
+        let has_mic = fn() { (rec.master_audio_mask.get() & 2) != 0 }
+        let is_warn = fn() { has_mic() && (!rec.mic_had_sound.get() || rec.mic_lost_ms.get() >= 0) }
+        let _ = hint_wrap
+        .over_at(view::Live::Is((Some(8.0), None, None, Some(34.0))))
+        .row(view::Live::Is(true))
+        .gap(view::Live::Is(4.0))
+        .height(view::Live::Is(Some(20.0)))
+        .padding(view::Live::Is((7.0, 0.0, 7.0, 0.0)))
+        .shrink(view::Live::Is(0.0))
+        .radius(view::Live::Is(6.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .presses(view::Live::Is(false))
+        .ground(view::Live::By(fn() { if is_warn() { 0x2A2310F5L } else { 0x0B0C10D8L } }))
+        .edge(view::Live::By(fn() { if is_warn() { (1.0, 0xF5A52488L) } else { (1.0, 0xFFFFFF1EL) } }))
+        hint_wrap.show(is_warn, fn(ic) {
+          ps_glyph(ic, "mic-off", 11.0, fn() { ps_warning })
+        }, at_once=true)
+        let _ = hint_wrap.box(fn(tx) {
+          let _ = tx
+          .shrink(view::Live::Is(0.0))
+          .words(view::Live::By(fn() {
+            if has_mic() && !rec.mic_had_sound.get() {
+              tr("麦克风没录到声音")
+            } else if has_mic() && rec.mic_lost_ms.get() >= 0 {
+              let t_str = rec_fmt_time(rec.mic_lost_ms.get())
+              let tpl = tr("麦克风 {} 后断开")
+              let parts = tpl.split("{}")
+              if parts.length() >= 2 { parts[0] + t_str + parts[1] } else { tpl }
+            } else {
+              tr("预览无声，导出有声")
+            }
+          }), look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 500, line: 14.0, wrap: false })
+          .ink(view::Live::By(fn() { if is_warn() { ps_warning } else { 0xE2E6F0FFL } }))
+        })
+      }, at_once=true)
+
       let _ = frame.box(fn(pills) {
         let _ = pills
         .over_at(view::Live::Is((Some(8.0), None, None, Some(8.0))))
@@ -428,8 +513,24 @@ fn rec_video(ed : view::View, idle_alpha : (view::View) -> Double) -> Unit {
             }), look=view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 600, line: 14.0, wrap: false })
             .ink(view::Live::Is(0xF2F4F8FFL))
           })
-          cur_pill.show(fn() { rec.master_audio.get() }, fn(sp_ic) {
+          cur_pill.show(fn() {
+            let eff = rec_eff_audio_mode(output.fmt.get())
+            eff == 0 || eff == 1 || eff == 2
+          }, fn(mc_ic) {
+            ps_glyph(mc_ic, "mic", 11.0, fn() {
+              if !rec.mic_had_sound.get() || rec.mic_lost_ms.get() >= 0 { ps_warning } else { 0xC9CED9FFL }
+            })
+          }, at_once=true)
+          cur_pill.show(fn() {
+            let eff = rec_eff_audio_mode(output.fmt.get())
+            eff == 0 || eff == 1 || eff == 3
+          }, fn(sp_ic) {
             ps_glyph(sp_ic, "speaker", 11.0, fn() { 0xC9CED9FFL })
+          }, at_once=true)
+          cur_pill.show(fn() {
+            rec_eff_audio_mode(output.fmt.get()) == 4
+          }, fn(mt_ic) {
+            ps_glyph(mt_ic, "speaker-off", 11.0, fn() { 0x8E96A6FFL })
           }, at_once=true)
         })
         pills.show(rec_is_trimmed, fn(rst) {
@@ -950,7 +1051,22 @@ fn rec_export_bar(ed : view::View, stage_w : () -> Double, idle_alpha : (view::V
         let hov = smooth_hover(chip, live=live)
         tactile_press(chip, live=live, sink_px=0.9)
         hig_focus(chip)
-        rec_tip_follow(chip, fn() { "导出参数" }, live=fn() { live() && !rec_ui.opts_open.get() })
+        rec_tip_follow(
+          chip,
+          fn() {
+            if rec_audio_badge_icon() != "" {
+              let m = rec_audio_mode_label(output.audio_mode.get(), rec.master_audio_mask.get())
+              if english.get() {
+                tr("导出参数") + ", " + tr("声音") + ": " + m
+              } else {
+                tr("导出参数") + "，" + tr("声音") + "：" + m
+              }
+            } else {
+              "导出参数"
+            }
+          },
+          live=fn() { live() && !rec_ui.opts_open.get() },
+        )
         let _ = chip
         .row(view::Live::Is(true))
         .gap(view::Live::Is(6.0))
@@ -961,7 +1077,15 @@ fn rec_export_bar(ed : view::View, stage_w : () -> Double, idle_alpha : (view::V
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .presses(view::Live::Is(true))
         .cursor(view::Live::By(fn() { if rec_exporting.get() { None } else { Some(view::Cursor::Hand) } }))
-        .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label=tr("导出参数") + " " + rec_opts_summary())) }))
+        .says(view::Live::By(fn() {
+          let base = tr("导出参数") + " " + rec_opts_summary()
+          let lbl = if rec_audio_badge_icon() != "" {
+            base + " " + tr("声音") + " " + rec_audio_mode_label(output.audio_mode.get(), rec.master_audio_mask.get())
+          } else {
+            base
+          }
+          Some(view::said(view::Role::Button, label=lbl))
+        }))
         .on_press(fn() {
           if rec.phase.untracked() != RecPhase::Exporting {
             rec_disarm_discard()
@@ -981,6 +1105,9 @@ fn rec_export_bar(ed : view::View, stage_w : () -> Double, idle_alpha : (view::V
           .words(view::Live::By(rec_opts_summary), look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 500, line: 15.0, wrap: false })
           .ink(view::Live::By(fn() { mix_rgba(0xC9CED9FFL, 0xFFFFFFFFL, if rec_ui.opts_open.get() { 1.0 } else { hov() }) }))
         })
+        chip.show(fn() { rec_audio_badge_icon() != "" }, fn(ab) {
+          ps_glyph_by(ab, rec_audio_badge_icon, 11.0, fn() { mix_rgba(0xA6ADBCFFL, 0xFFFFFFFFL, if rec_ui.opts_open.get() { 1.0 } else { hov() }) })
+        }, at_once=true)
         ps_glyph(chip, "chevron-down", 11.0, fn() { 0x8E96A6FFL })
       })
     })
@@ -1039,7 +1166,9 @@ fn rec_export_bar(ed : view::View, stage_w : () -> Double, idle_alpha : (view::V
           let _ = l2
           .shrink(view::Live::Is(0.0))
           .words(view::Live::By(fn() {
-            let max_w = dmax(110.0, stage_w() - 380.0)
+            let sum_w = ui::measure_text_width(rec_opts_summary(), 11.5, weight=500).ceil()
+            let ic_w = if rec_audio_badge_icon() != "" { 17.0 } else { 0.0 }
+            let max_w = dmax(110.0, stage_w() - 282.0 - sum_w - ic_w)
             rec_fit_line(tr("已存到 ") + rec_folder_label(output.path.get()), 10.5, 400, max_w)
           }), look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 400, line: 13.0, wrap: false })
           .ink(view::Live::Is(0x9FA6B5FFL))
@@ -1163,6 +1292,7 @@ fn rec_export_bar(ed : view::View, stage_w : () -> Double, idle_alpha : (view::V
 }
 
 fn rec_options(ed : view::View) -> Unit {
+  let show_note = fn() { rec_stage_dims(rec_ui.vid_w.get(), rec_ui.vid_h.get()).1 >= 110.0 }
   ed.show(fn() { rec_ui.opts_open.get() && !rec_exporting.get() }, fn(pop) {
     enter_reveal(pop, ms=130.0, dy=4.0, from_scale=0.98)
     let _ = pop
@@ -1201,14 +1331,41 @@ fn rec_options(ed : view::View) -> Unit {
           rec_seg_item(av1_slot, 3, views, fn() { "AV1" }, fn() { output.fmt.get() == 3 }, fn() { output.fmt.set(3) })
         }, at_once=true)
       })
-      let _ = mp4.box(fn(note) {
+      mp4.show(fn() { rec.master_audio_mask.get() == 3 }, fn(dual_row) {
+        rec_opt_row(dual_row, "声音", fn() { output.audio_mode.get() }, fn(opts, views) {
+          let add = fn(m : Int) {
+            rec_seg_item(opts, m, views, fn() { rec_audio_mode_label(m, 3) }, fn() { output.audio_mode.get() == m }, fn() { output.audio_mode.set(m) })
+          }
+          add(0)
+          add(1)
+          add(2)
+          add(3)
+          add(4)
+        })
+      }, at_once=true)
+      mp4.show(fn() {
+        let mask = rec.master_audio_mask.get()
+        mask == 1 || mask == 2
+      }, fn(single_row) {
+        rec_opt_row(single_row, "声音", fn() { if output.audio_mode.get() == 4 { 4 } else { 0 } }, fn(opts, views) {
+          rec_seg_item(opts, 0, views, fn() { tr("保留") }, fn() { output.audio_mode.get() != 4 }, fn() { output.audio_mode.set(0) })
+          rec_seg_item(opts, 4, views, fn() { tr("静音") }, fn() { output.audio_mode.get() == 4 }, fn() { output.audio_mode.set(4) })
+        })
+      }, at_once=true)
+      mp4.show(show_note, fn(note) {
         let _ = note
         .shrink(view::Live::Is(0.0))
         .words(view::Live::By(fn() {
-          if output.has_av1.get() { tr("H.264 兼容性最好；H.265 / AV1 体积更小") } else { tr("H.264 兼容性最好，H.265 体积更小") }
+          if rec.master_audio_mask.get() == 3 && output.audio_mode.get() == 1 {
+            tr("剪辑用。直接发给人，只听得到人声")
+          } else if output.has_av1.get() {
+            tr("H.264 兼容性最好；H.265 / AV1 体积更小")
+          } else {
+            tr("H.264 兼容性最好，H.265 体积更小")
+          }
         }), look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 400, line: 13.0, wrap: false })
         .ink(view::Live::Is(0x7F8796FFL))
-      })
+      }, at_once=true)
     }, at_once=true)
     pop.show(fn() { output.fmt.get() == 2 }, fn(gif) {
       let _ = gif.gap(view::Live::Is(6.0)).lines_up(view::Live::Is(Some(view::Along::Start)))
@@ -1228,6 +1385,12 @@ fn rec_options(ed : view::View) -> Unit {
         add(720)
         add(0)
       })
+      gif.show(fn() { rec.master_audio_mask.get() != 0 && show_note() }, fn(note) {
+        let _ = note
+        .shrink(view::Live::Is(0.0))
+        .words(view::Live::By(fn() { tr("GIF 不带声音") }), look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 400, line: 13.0, wrap: false })
+        .ink(view::Live::Is(0x7F8796FFL))
+      }, at_once=true)
     }, at_once=true)
   }, at_once=true)
 }

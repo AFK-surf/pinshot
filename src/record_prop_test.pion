@@ -13,9 +13,10 @@ test "prop: rec_fmt_size shows under 1024 of its unit and close to the size" {
       "B" => 1.0
       "KB" => 1024.0
       "MB" => 1048576.0
+      "GB" => 1073741824.0
       _ => -1.0
     }
-    if unit < 0.0 || v < 0.0 || (unit < 1048576.0 && v >= 1024.0) {
+    if unit < 0.0 || v < 0.0 || (unit < 1073741824.0 && v >= 1024.0) {
       fail("rec_fmt_size(\{b}) = \{s}")
     }
     if (v * unit - b).abs() > unit * 0.5 + 1.0 {
