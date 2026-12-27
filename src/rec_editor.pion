@@ -442,13 +442,15 @@ fn rec_video(ed : view::View, idle_alpha : (view::View) -> Double) -> Unit {
           return false
         }
         let has_mic = (rec.master_audio_mask.get() & 2) != 0
-        let mic_warn = has_mic && (!rec.mic_had_sound.get() || rec.mic_lost_ms.get() >= 0)
+        let want_mic = has_mic || rec.mic.get()
+        let mic_warn = want_mic && (!has_mic || !rec.mic_had_sound.get() || rec.mic_lost_ms.get() >= 0)
         let play_hint = timeline.playing.get() && rec_eff_audio_mode(output.fmt.get()) != 4
         mic_warn || play_hint
       }, fn(hint_wrap) {
         enter_reveal(hint_wrap, ms=130.0, dy=0.0, from_scale=0.98)
         let has_mic = fn() { (rec.master_audio_mask.get() & 2) != 0 }
-        let is_warn = fn() { has_mic() && (!rec.mic_had_sound.get() || rec.mic_lost_ms.get() >= 0) }
+        let want_mic = fn() { has_mic() || rec.mic.get() }
+        let is_warn = fn() { want_mic() && (!has_mic() || !rec.mic_had_sound.get() || rec.mic_lost_ms.get() >= 0) }
         let _ = hint_wrap
         .over_at(view::Live::Is((Some(8.0), None, None, Some(34.0))))
         .row(view::Live::Is(true))
@@ -468,9 +470,9 @@ fn rec_video(ed : view::View, idle_alpha : (view::View) -> Double) -> Unit {
           let _ = tx
           .shrink(view::Live::Is(0.0))
           .words(view::Live::By(fn() {
-            if has_mic() && !rec.mic_had_sound.get() {
+            if want_mic() && (!has_mic() || !rec.mic_had_sound.get()) {
               tr("麦克风没录到声音")
-            } else if has_mic() && rec.mic_lost_ms.get() >= 0 {
+            } else if want_mic() && rec.mic_lost_ms.get() >= 0 {
               let t_str = rec_fmt_time(rec.mic_lost_ms.get())
               let tpl = tr("麦克风 {} 后断开")
               let parts = tpl.split("{}")

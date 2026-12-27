@@ -229,8 +229,18 @@ static inline uint32_t scan_max_track_id(const uint8_t *moov_payload, size_t len
   return max_id;
 }
 
+static inline uint64_t rescale_u64_safe(uint64_t v, uint32_t src_ts, uint32_t dst_ts) {
+  if (src_ts == 0 || dst_ts == 0 || src_ts == dst_ts) return v;
+  uint64_t q = v / src_ts;
+  uint64_t r = v % src_ts;
+  if (q > std::numeric_limits<uint64_t>::max() / dst_ts) return std::numeric_limits<uint64_t>::max();
+  uint64_t hi = q * dst_ts;
+  uint64_t lo = (r * dst_ts + src_ts / 2) / src_ts;
+  return (lo > std::numeric_limits<uint64_t>::max() - hi) ? std::numeric_limits<uint64_t>::max() : (hi + lo);
+}
+
 /* Recursively rebuild a trak (or container) box, shifting stco/co64 offsets by `offset_delta`
- * and optionally rewriting tkhd.track_id and rescaling tkhd.duration.
+ * and optionally rewriting tkhd.track_id and rescaling tkhd.duration / elst.segment_duration.
  */
 static inline bool rebuild_box(const uint8_t *data, size_t len, int64_t offset_delta, uint32_t set_track_id,
                                uint32_t src_mvhd_ts, uint32_t dst_mvhd_ts, uint32_t set_next_track_id,
@@ -318,18 +328,32 @@ static inline bool rebuild_box(const uint8_t *data, size_t len, int64_t offset_d
       write_be32(np.data() + 20, set_track_id);
       if (src_mvhd_ts > 0 && dst_mvhd_ts > 0 && src_mvhd_ts != dst_mvhd_ts) {
         uint64_t dur = read_be64(np.data() + 28);
-        uint64_t q = dur / src_mvhd_ts;
-        uint64_t r = dur % src_mvhd_ts;
-        uint64_t ndur = std::numeric_limits<uint64_t>::max();
-        if (q <= std::numeric_limits<uint64_t>::max() / dst_mvhd_ts) {
-          uint64_t hi = q * dst_mvhd_ts;
-          uint64_t lo = (r * dst_mvhd_ts + src_mvhd_ts / 2) / src_mvhd_ts;
-          ndur = (lo > std::numeric_limits<uint64_t>::max() - hi) ? std::numeric_limits<uint64_t>::max() : (hi + lo);
-        }
-        write_be64(np.data() + 28, ndur);
+        write_be64(np.data() + 28, rescale_u64_safe(dur, src_mvhd_ts, dst_mvhd_ts));
       }
     } else {
       return false;
+    }
+    append_box(out, type, np.data(), np.size());
+    return true;
+  }
+
+  if (tag_eq(type, "elst") && set_track_id != 0 && src_mvhd_ts > 0 && dst_mvhd_ts > 0 && src_mvhd_ts != dst_mvhd_ts) {
+    if (plen < 8) return false;
+    uint8_t ver = payload[0];
+    uint32_t count = read_be32(payload + 4);
+    size_t entry_sz = (ver == 1) ? 20 : (ver == 0 ? 12 : 0);
+    if (entry_sz == 0 || plen < 8 + (size_t)count * entry_sz) return false;
+    std::vector<uint8_t> np(payload, payload + plen);
+    for (uint32_t i = 0; i < count; i++) {
+      size_t off = 8 + (size_t)i * entry_sz;
+      if (ver == 0) {
+        uint64_t sd = read_be32(np.data() + off);
+        uint64_t nsd = rescale_u64_safe(sd, src_mvhd_ts, dst_mvhd_ts);
+        write_be32(np.data() + off, nsd > 0xFFFFFFFFULL ? 0xFFFFFFFFu : (uint32_t)nsd);
+      } else {
+        uint64_t sd = read_be64(np.data() + off);
+        write_be64(np.data() + off, rescale_u64_safe(sd, src_mvhd_ts, dst_mvhd_ts));
+      }
     }
     append_box(out, type, np.data(), np.size());
     return true;
@@ -413,7 +437,7 @@ static inline bool mp4_mux_append_audio_track_fp(FILE *main_fp, FILE *m4a_fp, FI
     }
     pos += cb;
   }
-  if (!main_mvhd.found) return false;
+  if (!main_mvhd.found || main_mvhd.timescale == 0) return false;
 
   size_t m4a_trak_pos = 0, m4a_trak_sz = 0;
   pos = ah;
@@ -429,11 +453,12 @@ static inline bool mp4_mux_append_audio_track_fp(FILE *main_fp, FILE *m4a_fp, FI
     }
     pos += cb;
   }
-  if (!m4a_mvhd.found || m4a_trak_sz == 0) return false;
+  if (!m4a_mvhd.found || m4a_mvhd.timescale == 0 || m4a_trak_sz == 0) return false;
 
   uint32_t max_tid = scan_max_track_id(main_moov.data() + mh, mb - mh);
+  if (max_tid >= std::numeric_limits<uint32_t>::max() - 1) return false;
   uint32_t new_tid = main_mvhd.next_track_id > max_tid ? main_mvhd.next_track_id : (max_tid + 1);
-  if (new_tid == 0) new_tid = 1;
+  if (new_tid == 0 || new_tid >= std::numeric_limits<uint32_t>::max()) return false;
 
   /* Write all non-moov top-level boxes from main_fp first so main_mdat is placed cleanly. */
   uint64_t out_pos = 0;

@@ -1025,7 +1025,7 @@ fn rec_watch_window(root : view::View) -> Unit {
     rec_fps_sync()
   })
 
-  root.reacts(fn() { (rec.phase.get(), rec_ui.mic_open.get(), rec_ui.mic_up.get(), rec_mic_devices_get().length(), rec.mic_id.get()) }, at_start=false, fn(_) {
+  root.reacts(fn() { (rec.phase.get(), rec_ui.mic_open.get(), rec_ui.mic_up.get(), rec.mic_devices_ver.get(), rec.mic_id.get()) }, at_start=false, fn(_) {
     rec_mic_sync()
   })
 
@@ -1042,7 +1042,7 @@ fn rec_watch_window(root : view::View) -> Unit {
       rec.mic_perm.get(),
       rec.mic_asking.get(),
       rec.mic_id.get(),
-      rec_mic_devices_get().length(),
+      rec.mic_devices_ver.get(),
       rec.rec_has_mic.get(),
       rec.mic_status.get(),
       output.fmt.get(),

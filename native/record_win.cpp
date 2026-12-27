@@ -1497,11 +1497,62 @@ struct MmcssGuard {
   }
 };
 
+struct RecPauseClock {
+  SRWLOCK lock = SRWLOCK_INIT;
+  bool paused = false;
+  bool frozen = false;
+  LONGLONG pause_began = 0;
+  LONGLONG paused_ticks = 0;
+  LONGLONG last_resume_ticks = 0;
+
+  void set_paused(bool on, LONGLONG now_ticks) {
+    AcquireSRWLockExclusive(&lock);
+    if (!frozen) {
+      if (on && !paused) {
+        paused = true;
+        pause_began = now_ticks;
+      } else if (!on && paused) {
+        if (now_ticks > pause_began) paused_ticks += (now_ticks - pause_began);
+        paused = false;
+        last_resume_ticks = now_ticks;
+      }
+    }
+    ReleaseSRWLockExclusive(&lock);
+  }
+
+  void freeze(LONGLONG now_ticks) {
+    AcquireSRWLockExclusive(&lock);
+    if (!frozen) {
+      if (paused && now_ticks > pause_began) paused_ticks += (now_ticks - pause_began);
+      frozen = true;
+    }
+    ReleaseSRWLockExclusive(&lock);
+  }
+
+  void snapshot(LONGLONG now_ticks, bool &out_paused, bool &out_frozen, LONGLONG &out_paused_ticks,
+                LONGLONG &out_last_resume_ticks) {
+    AcquireSRWLockShared(&lock);
+    out_paused = paused;
+    out_frozen = frozen;
+    out_paused_ticks = paused_ticks;
+    out_last_resume_ticks = last_resume_ticks;
+    if (paused && !frozen && now_ticks > pause_began) out_paused_ticks += (now_ticks - pause_began);
+    ReleaseSRWLockShared(&lock);
+  }
+
+  bool is_paused_or_frozen() {
+    AcquireSRWLockShared(&lock);
+    bool r = paused || frozen;
+    ReleaseSRWLockShared(&lock);
+    return r;
+  }
+};
+
 struct SysAudioPump {
   Mp4Encoder *enc = NULL;
   HANDLE thread = NULL;
   HANDLE stop_ev = NULL;
-  volatile LONG *pause_flag = NULL;
+  RecPauseClock *pause_clock = NULL;
   bool active = false;
 
   static int16_t clamp_s16(float v) {
@@ -1603,7 +1654,7 @@ struct SysAudioPump {
         DWORD flags = 0;
         if (FAILED(cap->GetBuffer(&data, &num_frames, &flags, NULL, NULL))) break;
 
-        bool paused = self->pause_flag && InterlockedCompareExchange(self->pause_flag, 0, 0) != 0;
+        bool paused = self->pause_clock && self->pause_clock->is_paused_or_frozen();
         if (!paused && num_frames > 0) {
           stereo_in.resize((size_t)num_frames * 2);
           if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data) {
@@ -1675,9 +1726,9 @@ struct SysAudioPump {
     return 0;
   }
 
-  void start(Mp4Encoder *encoder, volatile LONG *pause_ptr) {
+  void start(Mp4Encoder *encoder, RecPauseClock *pclock) {
     enc = encoder;
-    pause_flag = pause_ptr;
+    pause_clock = pclock;
     stop_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
     thread = CreateThread(NULL, 0, audio_proc, this, 0, NULL);
     active = (thread != NULL);
@@ -1699,42 +1750,6 @@ struct SysAudioPump {
   }
 };
 
-struct RecPauseClock {
-  SRWLOCK lock = SRWLOCK_INIT;
-  bool paused = false;
-  LONGLONG pause_began = 0;
-  LONGLONG paused_ticks = 0;
-
-  void set_paused(bool on, LONGLONG now_ticks) {
-    AcquireSRWLockExclusive(&lock);
-    if (on && !paused) {
-      paused = true;
-      pause_began = now_ticks;
-    } else if (!on && paused) {
-      if (now_ticks > pause_began) paused_ticks += (now_ticks - pause_began);
-      paused = false;
-    }
-    ReleaseSRWLockExclusive(&lock);
-  }
-
-  void finalize(LONGLONG now_ticks) {
-    AcquireSRWLockExclusive(&lock);
-    if (paused) {
-      if (now_ticks > pause_began) paused_ticks += (now_ticks - pause_began);
-      paused = false;
-    }
-    ReleaseSRWLockExclusive(&lock);
-  }
-
-  void snapshot(LONGLONG now_ticks, bool &out_paused, LONGLONG &out_paused_ticks) {
-    AcquireSRWLockShared(&lock);
-    out_paused = paused;
-    out_paused_ticks = paused_ticks;
-    if (paused && now_ticks > pause_began) out_paused_ticks += (now_ticks - pause_began);
-    ReleaseSRWLockShared(&lock);
-  }
-};
-
 struct MicAudioPump {
   std::wstring mic_path;
   std::wstring mic_id;
@@ -1750,14 +1765,19 @@ struct MicAudioPump {
   int had_sound = 1;
   int64_t lost_at_ms = -1;
 
-  int64_t current_rec_ms(bool *out_paused = NULL, LONGLONG *out_paused_ticks = NULL) const {
+  int64_t current_rec_ms(bool *out_paused = NULL, bool *out_frozen = NULL, LONGLONG *out_paused_ticks = NULL,
+                         LONGLONG *out_last_resume_ticks = NULL) const {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     bool paused = false;
+    bool frozen = false;
     LONGLONG pt = 0;
-    if (pause_clock) pause_clock->snapshot(now.QuadPart, paused, pt);
+    LONGLONG rt = 0;
+    if (pause_clock) pause_clock->snapshot(now.QuadPart, paused, frozen, pt, rt);
     if (out_paused) *out_paused = paused;
+    if (out_frozen) *out_frozen = frozen;
     if (out_paused_ticks) *out_paused_ticks = pt;
+    if (out_last_resume_ticks) *out_last_resume_ticks = rt;
     LONGLONG elapsed = now.QuadPart - t_start - pt;
     if (elapsed < 0) elapsed = 0;
     return rec_ticks_to_hns(elapsed, qpf > 0 ? qpf : 1) / 10000LL;
@@ -1768,16 +1788,23 @@ struct MicAudioPump {
     MmcssGuard mmcss(L"Audio");
     HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
 
+    RecMicMonitor mon;
+    rec_mic_monitor_init(&mon);
+
     FILE *fp = _wfopen(self->mic_path.c_str(), L"wb");
     if (!fp) {
+      int64_t rms = self->current_rec_ms();
+      rec_mic_monitor_mark_lost(&mon, rms);
+      rec_post_mic_level(0.0, REC_MIC_STATUS_LOST);
+      self->had_data = false;
+      self->had_sound = 0;
+      self->lost_at_ms = mon.lost_at_ms >= 0 ? mon.lost_at_ms : 0;
       if (SUCCEEDED(co)) CoUninitialize();
       return 0;
     }
 
     RecMicTimeline tl;
-    RecMicMonitor mon;
     rec_mic_timeline_init(&tl, fp);
-    rec_mic_monitor_init(&mon);
 
     WAVEFORMATEX wf = {};
     wf.wFormatTag = WAVE_FORMAT_PCM;
@@ -1793,8 +1820,16 @@ struct MicAudioPump {
     bool posted_pause_zero = false;
 
     auto maybe_post = [&](bool force, bool paused) {
+      if (tl.failed) {
+        if (last_posted_status != REC_MIC_STATUS_LOST) {
+          last_post_tick = GetTickCount64();
+          last_posted_status = REC_MIC_STATUS_LOST;
+          rec_post_mic_level(0.0, REC_MIC_STATUS_LOST);
+        }
+        return;
+      }
       if (paused) {
-        if (!posted_pause_zero) {
+        if (!posted_pause_zero || mon.status != last_posted_status) {
           posted_pause_zero = true;
           last_post_tick = GetTickCount64();
           last_posted_status = mon.status;
@@ -1811,7 +1846,7 @@ struct MicAudioPump {
       }
     };
 
-    while (WaitForSingleObject(self->stop_ev, 0) == WAIT_TIMEOUT) {
+    while (WaitForSingleObject(self->stop_ev, 0) == WAIT_TIMEOUT && !tl.failed) {
       ComPtr<IMMDeviceEnumerator> enumerator;
       ComPtr<IMMDevice> dev;
       ComPtr<IAudioClient> cap_client;
@@ -1860,11 +1895,16 @@ struct MicAudioPump {
         continue;
       }
 
+      ULONGLONG open_tick = GetTickCount64();
+      ULONGLONG last_pkt_tick = open_tick;
+      bool got_pkt_this_open = false;
       bool dev_lost = false;
-      while (WaitForSingleObject(self->stop_ev, 10) == WAIT_TIMEOUT) {
+      while (WaitForSingleObject(self->stop_ev, 10) == WAIT_TIMEOUT && !tl.failed) {
         bool paused = false;
+        bool frozen = false;
         LONGLONG pt = 0;
-        int64_t rec_ms = self->current_rec_ms(&paused, &pt);
+        LONGLONG resume_t = 0;
+        int64_t rec_ms = self->current_rec_ms(&paused, &frozen, &pt, &resume_t);
         UINT32 pkt_len = 0;
         HRESULT hr = cap->GetNextPacketSize(&pkt_len);
         if (FAILED(hr)) {
@@ -1881,16 +1921,10 @@ struct MicAudioPump {
             dev_lost = true;
             break;
           }
-          rec_ms = self->current_rec_ms(&paused, &pt);
-          if (!paused && num_frames > 0) {
-            int64_t fallback_us = rec_ms * 1000LL;
-            int64_t pts_us = fallback_us;
-            if ((flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) == 0 && qpc_pos > 0 && self->qpf > 0) {
-              int64_t start_hns = rec_ticks_to_hns(self->t_start, self->qpf);
-              int64_t paused_hns = rec_ticks_to_hns(pt, self->qpf);
-              int64_t raw_pts_us = ((int64_t)qpc_pos - start_hns - paused_hns) / 10LL;
-              pts_us = rec_clamp_mic_pts_us(raw_pts_us, fallback_us);
-            }
+          got_pkt_this_open = true;
+          last_pkt_tick = GetTickCount64();
+          rec_ms = self->current_rec_ms(&paused, &frozen, &pt, &resume_t);
+          if (!paused && !frozen && num_frames > 0) {
             const int16_t *samples = NULL;
             if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data) {
               if (zeros.size() < num_frames) zeros.assign(num_frames, 0);
@@ -1898,24 +1932,66 @@ struct MicAudioPump {
             } else {
               samples = (const int16_t *)data;
             }
-            if (rec_mic_timeline_write(&tl, pts_us, samples, (size_t)num_frames) < 0) {
-              tl.failed = 1;
+            UINT32 keep_frames = num_frames;
+            bool drop_pkt = false;
+            int64_t fallback_us = rec_ms * 1000LL;
+            int64_t pts_us = fallback_us;
+            if ((flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) == 0 && qpc_pos > 0 && self->qpf > 0) {
+              int64_t qpc_hns = (int64_t)qpc_pos;
+              if (resume_t > 0) {
+                int64_t resume_hns = rec_ticks_to_hns(resume_t, self->qpf);
+                int64_t pkt_dur_hns = ((int64_t)num_frames * 10000000LL) / REC_AUDIO_RATE;
+                if (qpc_hns + pkt_dur_hns <= resume_hns) {
+                  drop_pkt = true;
+                } else if (qpc_hns < resume_hns) {
+                  int64_t skip_f = ((resume_hns - qpc_hns) * REC_AUDIO_RATE) / 10000000LL;
+                  if (skip_f >= (int64_t)num_frames) {
+                    drop_pkt = true;
+                  } else if (skip_f > 0) {
+                    samples += skip_f;
+                    keep_frames = num_frames - (UINT32)skip_f;
+                    qpc_hns = resume_hns;
+                  }
+                }
+              }
+              if (!drop_pkt) {
+                int64_t start_hns = rec_ticks_to_hns(self->t_start, self->qpf);
+                int64_t paused_hns = rec_ticks_to_hns(pt, self->qpf);
+                int64_t raw_pts_us = (qpc_hns - start_hns - paused_hns) / 10LL;
+                pts_us = rec_clamp_mic_pts_us(raw_pts_us, fallback_us);
+              }
             }
-            rec_mic_monitor_on_packet(&mon, rec_ms, samples, (size_t)num_frames, 0);
-            maybe_post(false, false);
+            if (!drop_pkt && keep_frames > 0) {
+              if (rec_mic_timeline_write(&tl, pts_us, samples, (size_t)keep_frames) < 0) {
+                tl.failed = 1;
+                rec_mic_monitor_mark_lost(&mon, rec_ms);
+                last_posted_status = REC_MIC_STATUS_LOST;
+                rec_post_mic_level(0.0, REC_MIC_STATUS_LOST);
+              } else {
+                rec_mic_monitor_on_packet(&mon, rec_ms, samples, (size_t)keep_frames, 0);
+                maybe_post(false, false);
+              }
+            }
           }
           cap->ReleaseBuffer(num_frames);
+          if (tl.failed) break;
           if (FAILED(cap->GetNextPacketSize(&pkt_len))) {
             dev_lost = true;
             break;
           }
         }
-        if (dev_lost) break;
-        int prev_status = mon.status;
-        rec_mic_monitor_tick(&mon, self->current_rec_ms(&paused), paused ? 1 : 0);
-        maybe_post(false, paused);
-        if (!paused && prev_status != REC_MIC_STATUS_LOST && mon.status == REC_MIC_STATUS_LOST) {
-          /* No packets for REC_MIC_LOST_MS even without explicit WASAPI error: attempt reopen. */
+        if (dev_lost || tl.failed) break;
+        ULONGLONG now_tick = GetTickCount64();
+        int64_t tick_ms = self->current_rec_ms(&paused, &frozen);
+        if (paused || frozen) {
+          open_tick = now_tick;
+          last_pkt_tick = now_tick;
+        }
+        rec_mic_monitor_tick(&mon, tick_ms, (paused || frozen) ? 1 : 0);
+        maybe_post(false, paused || frozen);
+        if (!paused && !frozen &&
+            (got_pkt_this_open ? (now_tick - last_pkt_tick) : (now_tick - open_tick)) >= (ULONGLONG)REC_MIC_LOST_MS) {
+          /* No packets for REC_MIC_LOST_MS even without explicit WASAPI error: keep retrying locked_mic_id. */
           dev_lost = true;
           break;
         }
@@ -1926,6 +2002,7 @@ struct MicAudioPump {
       cap_client.Reset();
       dev.Reset();
       enumerator.Reset();
+      if (tl.failed) break;
       if (dev_lost && WaitForSingleObject(self->stop_ev, 0) == WAIT_TIMEOUT) {
         bool paused = false;
         rec_mic_monitor_mark_lost(&mon, self->current_rec_ms(&paused));
@@ -1936,11 +2013,11 @@ struct MicAudioPump {
 
     int64_t pad_ms = (int64_t)InterlockedCompareExchange64(&self->stop_pad_ms, 0, 0);
     if (pad_ms < 0) pad_ms = self->current_rec_ms();
-    if (!rec_mic_timeline_pad_to_ms(&tl, pad_ms)) tl.failed = 1;
+    if (!tl.failed && !rec_mic_timeline_pad_to_ms(&tl, pad_ms)) tl.failed = 1;
     if (fclose(fp) != 0) tl.failed = 1;
     self->had_data = (tl.written_frames > 0 && !tl.failed);
-    self->had_sound = mon.had_sound;
-    self->lost_at_ms = mon.lost_at_ms;
+    self->had_sound = tl.failed ? 0 : mon.had_sound;
+    self->lost_at_ms = (tl.failed && mon.lost_at_ms < 0) ? 0 : mon.lost_at_ms;
     if (SUCCEEDED(co)) CoUninitialize();
     return 0;
   }
@@ -2367,7 +2444,7 @@ static DWORD WINAPI rec_worker(LPVOID arg) {
 
   SysAudioPump audio_pump;
   if (mp4.has_audio) {
-    audio_pump.start(&mp4, &R.pause_req);
+    audio_pump.start(&mp4, &pause_clock);
   }
   MicAudioPump mic_pump;
   if (want_mic) {
@@ -2408,8 +2485,9 @@ static DWORD WINAPI rec_worker(LPVOID arg) {
     } else if (was_paused) {
       was_paused = false;
       pause_clock.set_paused(false, t_now.QuadPart);
-      bool dummy_p = false;
-      pause_clock.snapshot(t_now.QuadPart, dummy_p, paused_ticks);
+      bool dummy_p = false, dummy_f = false;
+      LONGLONG dummy_r = 0;
+      pause_clock.snapshot(t_now.QuadPart, dummy_p, dummy_f, paused_ticks, dummy_r);
       rec_post("recording", last_elapsed_ms, frames, 0, 0, 0, live_audio_mask, mp4.codec_name.c_str(), L"", "");
     }
 
@@ -2554,7 +2632,7 @@ static DWORD WINAPI rec_worker(LPVOID arg) {
 
   if (pace_timer) CloseHandle(pace_timer);
   QueryPerformanceCounter(&t_now);
-  pause_clock.finalize(t_now.QuadPart);
+  pause_clock.freeze(t_now.QuadPart);
   bool cancel = InterlockedCompareExchange(&R.stop_req, 0, 0) == 2;
   int64_t recorded_ms = frames > 0 ? last_frame_ms : 0;
   if (audio_pump.active) audio_pump.stop();
@@ -2567,6 +2645,10 @@ static DWORD WINAPI rec_worker(LPVOID arg) {
     mic_had_sound = mic_pump.had_sound;
     mic_lost_ms = mic_pump.lost_at_ms;
     if (!had_mic) DeleteFileW(mic_path.c_str());
+  }
+  if (want_mic && !had_mic) {
+    mic_had_sound = 0;
+    mic_lost_ms = mic_lost_ms >= 0 ? mic_lost_ms : 0;
   }
   int final_audio_mask = (mp4.has_audio ? 1 : 0) | (had_mic ? 2 : 0);
   if (!cancel && !write_failed_stop) {
@@ -2764,32 +2846,16 @@ static bool encode_sys_audio_to_m4a(const std::wstring &src_mp4, const std::wstr
         break;
       }
       int64_t total_f = (int64_t)(alen / 4);
-      LONGLONG dur = total_f > 0 ? ((total_f * 10000000LL) / REC_AUDIO_RATE) : 0;
-      if (ts + dur <= start_hns) {
-        abuf->Unlock();
-        continue;
-      }
       if (ts >= end_hns) {
         abuf->Unlock();
         break;
       }
-      int64_t skip_f = 0;
-      if (ts < start_hns) {
-        skip_f = ((start_hns - ts) * REC_AUDIO_RATE) / 10000000LL;
-        if (skip_f > total_f) skip_f = total_f;
-      }
-      int64_t keep_f = total_f - skip_f;
-      if (ts + dur > end_hns) {
-        int64_t max_end_f = ((end_hns - ts) * REC_AUDIO_RATE) / 10000000LL;
-        if (max_end_f < skip_f) max_end_f = skip_f;
-        if (max_end_f - skip_f < keep_f) keep_f = max_end_f - skip_f;
-      }
-      LONGLONG rel_ts = (ts > start_hns ? ts - start_hns : 0) + pts_offset_hns;
-      if (keep_f <= 0) {
+      int64_t skip_f = 0, keep_f = 0, rel_ts = 0;
+      if (!rec_trim_stereo_pcm_hns(total_f, ts, start_hns, end_hns, &skip_f, &keep_f, &rel_ts)) {
         abuf->Unlock();
         continue;
       }
-      out_sample = make_stereo_pcm_sample((const int16_t *)(ap + skip_f * 4), (int)keep_f, rel_ts);
+      out_sample = make_stereo_pcm_sample((const int16_t *)(ap + skip_f * 4), (int)keep_f, rel_ts + pts_offset_hns);
       abuf->Unlock();
       if (!out_sample) {
         ok = false;
@@ -2968,6 +3034,13 @@ static DWORD export_work(const ExportJob &job) {
       }
     }
 
+    if ((need_sys_reader && !has_src_audio) || (eff_audio == REC_AUDIO_MODE_SYS_ONLY && (src_audio_mask & 1) == 0)) {
+      reader.Reset();
+      InterlockedExchange(&R.exporting, 0);
+      rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "读取系统音轨失败");
+      return 0;
+    }
+
     bool need_mic_reader =
         (eff_audio == REC_AUDIO_MODE_MERGE || eff_audio == REC_AUDIO_MODE_MIC_ONLY || eff_audio == REC_AUDIO_MODE_SEPARATE);
     FILE *mic_fp = NULL;
@@ -3076,14 +3149,19 @@ static DWORD export_work(const ExportJob &job) {
     std::vector<int16_t> sys_buf;
     int64_t sys_buf_start = 0;
     bool audio_write_err = false;
+    bool cancelled = false;
 
     auto write_mixed_audio_up_to = [&](int64_t target_frame, bool flush_all) {
-      if (!use_pcm_mixer || audio_write_err) return;
+      if (!use_pcm_mixer || audio_write_err || cancelled) return;
       if (target_frame > total_out_audio_frames) target_frame = total_out_audio_frames;
       int16_t sys_chunk[1024 * 2];
       int16_t mic_chunk[1024];
       int16_t mix_chunk[1024 * 2];
       while (audio_out_pos < target_frame && !audio_write_err) {
+        if (export_called_off(job)) {
+          cancelled = true;
+          break;
+        }
         int64_t rem = target_frame - audio_out_pos;
         int chunk = (int)(rem > 1024 ? 1024 : rem);
         if (!flush_all && chunk < 1024) break;
@@ -3281,25 +3359,28 @@ static DWORD export_work(const ExportJob &job) {
           rec_post("exporting", total_ms, 0, 0, orig_bytes, pct, enc_has_audio ? 1 : 0, enc_codec.c_str(), dst, "");
         }
       } else if (enc_has_audio && !audio_done) {
-        if (trimmed) {
-          LONGLONG adur = 0;
-          sample->GetSampleDuration(&adur);
-          if (ts + adur <= start_hns) continue;
-          if (ts >= end_hns) {
+        if (use_pcm_mixer && eff_audio == REC_AUDIO_MODE_MERGE) {
+          if (trimmed && ts >= end_hns) {
             audio_done = true;
             continue;
           }
-          sample->SetSampleTime(ts > start_hns ? ts - start_hns : 0);
-        }
-        if (use_pcm_mixer && eff_audio == REC_AUDIO_MODE_MERGE) {
-          LONGLONG rel_ts = trimmed ? (ts > start_hns ? ts - start_hns : 0) : ts;
-          int64_t sb_start = (rel_ts * REC_AUDIO_RATE) / 10000000LL;
           ComPtr<IMFMediaBuffer> abuf;
           BYTE *ap = NULL;
           DWORD alen = 0;
-          if (SUCCEEDED(sample->ConvertToContiguousBuffer(&abuf)) && SUCCEEDED(abuf->Lock(&ap, NULL, &alen))) {
-            size_t sb_frames = alen / 4;
-            const int16_t *sp = (const int16_t *)ap;
+          if (FAILED(sample->ConvertToContiguousBuffer(&abuf)) || FAILED(abuf->Lock(&ap, NULL, &alen))) {
+            audio_write_err = true;
+            break;
+          }
+          int64_t total_f = (int64_t)(alen / 4);
+          int64_t skip_f = 0, keep_f = total_f, rel_ts = ts;
+          bool in_range = true;
+          if (trimmed) {
+            in_range = rec_trim_stereo_pcm_hns(total_f, ts, start_hns, end_hns, &skip_f, &keep_f, &rel_ts) != 0;
+          }
+          if (in_range && keep_f > 0) {
+            int64_t sb_start = (rel_ts * REC_AUDIO_RATE) / 10000000LL;
+            size_t sb_frames = (size_t)keep_f;
+            const int16_t *sp = (const int16_t *)(ap + skip_f * 4);
             int64_t sb_end = sb_start + (int64_t)sb_frames;
             if (sb_end > audio_out_pos && sb_frames > 0) {
               if (sys_buf.empty()) {
@@ -3328,19 +3409,48 @@ static DWORD export_work(const ExportJob &job) {
                 }
               }
             }
-            abuf->Unlock();
           }
+          abuf->Unlock();
           int64_t have_end = sys_buf_start + (int64_t)(sys_buf.size() / 2);
           write_mixed_audio_up_to(have_end, false);
-          if (audio_write_err) break;
+          if (audio_write_err || cancelled) break;
         } else {
-          if (!(use_nvenc ? nvenc.write_audio_sample(sample.Get()) : enc.write_audio_sample(sample.Get()))) break;
+          ComPtr<IMFSample> out_sample = sample;
+          if (trimmed) {
+            if (ts >= end_hns) {
+              audio_done = true;
+              continue;
+            }
+            ComPtr<IMFMediaBuffer> abuf;
+            BYTE *ap = NULL;
+            DWORD alen = 0;
+            if (FAILED(sample->ConvertToContiguousBuffer(&abuf)) || FAILED(abuf->Lock(&ap, NULL, &alen))) {
+              audio_write_err = true;
+              break;
+            }
+            int64_t total_f = (int64_t)(alen / 4);
+            int64_t skip_f = 0, keep_f = 0, rel_ts = 0;
+            if (!rec_trim_stereo_pcm_hns(total_f, ts, start_hns, end_hns, &skip_f, &keep_f, &rel_ts)) {
+              abuf->Unlock();
+              continue;
+            }
+            out_sample = make_stereo_pcm_sample((const int16_t *)(ap + skip_f * 4), (int)keep_f, rel_ts);
+            abuf->Unlock();
+            if (!out_sample) {
+              audio_write_err = true;
+              break;
+            }
+          }
+          if (!(use_nvenc ? nvenc.write_audio_sample(out_sample.Get()) : enc.write_audio_sample(out_sample.Get()))) {
+            audio_write_err = true;
+            break;
+          }
         }
       }
     }
     single_nv12.Reset();
 
-    bool cancelled = export_called_off(job);
+    cancelled = cancelled || export_called_off(job);
     if (!cancelled && !audio_write_err && use_pcm_mixer) {
       write_mixed_audio_up_to(total_out_audio_frames, true);
     }
@@ -3348,6 +3458,7 @@ static DWORD export_work(const ExportJob &job) {
       fclose(mic_fp);
       mic_fp = NULL;
     }
+    cancelled = cancelled || export_called_off(job);
     bool abort = cancelled || audio_write_err || !video_done || !audio_done || !has_last_vts ||
                  (want_enc_audio && !enc_has_audio);
     LONGLONG audio_pts_offset = use_nvenc ? nvenc.pts_offset() : 0;
@@ -3385,7 +3496,7 @@ static DWORD export_work(const ExportJob &job) {
           }
           if (f_main) fclose(f_main);
           if (f_m4a) fclose(f_m4a);
-          if (f_out) fclose(f_out);
+          if (f_out && fclose(f_out) != 0) sep_ok = false;
         }
         DeleteFileW(enc_out_path.c_str());
         DeleteFileW(tmp_m4a_path.c_str());

@@ -48,7 +48,8 @@ struct RecSession {
   mic_name : signals::Signal[String]
   mic_perm : signals::Signal[Int]
   mic_asking : signals::Signal[Bool]
-  mut mic_ask_from_off : Bool
+  mut mic_perm_req_gen : Int
+  mut mic_perm_pending_gen : Int
   mut mic_devices : Array[RecMicDevice]
   mic_devices_ver : signals::Signal[Int]
   mic_default_id : signals::Signal[String]
@@ -93,7 +94,8 @@ let rec : RecSession = RecSession::{
   mic_name: signals::signal(""),
   mic_perm: signals::signal(1),
   mic_asking: signals::signal(false),
-  mic_ask_from_off: false,
+  mic_perm_req_gen: 0,
+  mic_perm_pending_gen: 0,
   mic_devices: [],
   mic_devices_ver: signals::signal(0),
   mic_default_id: signals::signal(""),
@@ -656,7 +658,8 @@ fn rec_mic_toggle_click() -> Unit {
   let perm = unsafe { ps_mic_perm() }
   rec.mic_perm.set(perm)
   if perm == 0 {
-    rec.mic_ask_from_off = true
+    rec.mic_perm_req_gen += 1
+    rec.mic_perm_pending_gen = rec.mic_perm_req_gen
     rec.mic_asking.set(true)
     unsafe { ps_mic_request_perm() }
   } else {
@@ -674,7 +677,8 @@ fn rec_mic_enable_click() -> Unit {
   }
   let perm = rec.mic_perm.untracked()
   if perm == 0 {
-    rec.mic_ask_from_off = false
+    rec.mic_perm_req_gen += 1
+    rec.mic_perm_pending_gen = rec.mic_perm_req_gen
     rec.mic_asking.set(true)
     unsafe { ps_mic_request_perm() }
   } else {
@@ -682,9 +686,14 @@ fn rec_mic_enable_click() -> Unit {
   }
 }
 
-fn rec_mic_perm_told(perm : Int) -> Unit {
-  let from_off = rec.mic_ask_from_off
-  rec.mic_ask_from_off = false
+fn rec_mic_perm_told(perm : Int, req_gen~ : Int = -1) -> Unit {
+  if req_gen >= 0 && req_gen != rec.mic_perm_req_gen {
+    return
+  }
+  if !rec.mic_asking.untracked() || rec.mic_perm_pending_gen == 0 || rec.mic_perm_pending_gen != rec.mic_perm_req_gen {
+    return
+  }
+  rec.mic_perm_pending_gen = 0
   signals::start_batch()
   rec.mic_asking.set(false)
   rec.mic_perm.set(perm)
@@ -694,10 +703,9 @@ fn rec_mic_perm_told(perm : Int) -> Unit {
     rec_mic_refresh_devices()
     save_settings()
   } else {
-    if from_off {
-      rec.mic.set(false)
-    }
+    rec.mic.set(false)
     signals::end_batch()
+    save_settings()
   }
 }
 
@@ -1298,6 +1306,7 @@ fn rec_arm_discard() -> Unit {
 fn rec_cancel() -> Unit {
   let ph = rec.phase.untracked()
   if ph == RecPhase::Exporting {
+    output.copy_after_export = false
     rec_disarm_discard()
     unsafe { ps_rec_export_cancel() }
     return
@@ -1377,7 +1386,8 @@ fn rec_gone() -> Unit {
   rec.mic_level.set(0.0)
   rec.mic_status.set(0)
   rec.mic_asking.set(false)
-  rec.mic_ask_from_off = false
+  rec.mic_perm_req_gen += 1
+  rec.mic_perm_pending_gen = 0
   rec_clear_exports()
   rec_clear_preview()
   rec_trim_clear_media()
@@ -1504,10 +1514,11 @@ fn rec_told(
       signals::end_batch()
     }
     "exported" => {
+      let was_exporting = rec.phase.untracked() == RecPhase::Exporting
       shutter()
       let final_path = if path != "" { path } else { output.path.untracked() }
       let k = output.exporting_key
-      let copy_now = output.copy_after_export
+      let copy_now = was_exporting && output.copy_after_export
       output.copy_after_export = false
       signals::start_batch()
       if k != "" && final_path != "" {

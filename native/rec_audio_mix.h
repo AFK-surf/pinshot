@@ -40,6 +40,35 @@ static inline int64_t rec_ticks_to_hns(int64_t ticks, int64_t qpf) {
   return sec * 10000000LL + (rem * 10000000LL) / qpf;
 }
 
+/* Sample-accurate trim of a 48 kHz stereo S16 packet against [start_hns, end_hns).
+ * Returns 1 if any frames fall inside the range (setting out_skip_frames, out_keep_frames, out_rel_ts_hns),
+ * or 0 if the entire packet lies outside [start_hns, end_hns).
+ */
+static inline int rec_trim_stereo_pcm_hns(int64_t total_frames, int64_t pkt_ts_hns, int64_t start_hns,
+                                          int64_t end_hns, int64_t *out_skip_frames, int64_t *out_keep_frames,
+                                          int64_t *out_rel_ts_hns) {
+  if (total_frames <= 0 || end_hns <= start_hns) return 0;
+  int64_t dur_hns = (total_frames * 10000000LL) / REC_AUDIO_RATE;
+  if (pkt_ts_hns + dur_hns <= start_hns || pkt_ts_hns >= end_hns) return 0;
+  int64_t skip_f = 0;
+  if (pkt_ts_hns < start_hns) {
+    skip_f = ((start_hns - pkt_ts_hns) * REC_AUDIO_RATE) / 10000000LL;
+    if (skip_f > total_frames) skip_f = total_frames;
+  }
+  int64_t keep_f = total_frames - skip_f;
+  if (pkt_ts_hns + dur_hns > end_hns) {
+    int64_t max_end_f = ((end_hns - pkt_ts_hns) * REC_AUDIO_RATE) / 10000000LL;
+    if (max_end_f < skip_f) max_end_f = skip_f;
+    if (max_end_f - skip_f < keep_f) keep_f = max_end_f - skip_f;
+  }
+  if (keep_f <= 0) return 0;
+  int64_t rel_ts = (pkt_ts_hns > start_hns) ? (pkt_ts_hns - start_hns) : 0;
+  if (out_skip_frames) *out_skip_frames = skip_f;
+  if (out_keep_frames) *out_keep_frames = keep_f;
+  if (out_rel_ts_hns) *out_rel_ts_hns = rel_ts;
+  return 1;
+}
+
 /* Sanity-clamp packet PTS (us) against wall/recording fallback (us): if drift exceeds +-5 s, use fallback. */
 static inline int64_t rec_clamp_mic_pts_us(int64_t pts_us, int64_t fallback_us) {
   int64_t diff = pts_us - fallback_us;

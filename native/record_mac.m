@@ -132,6 +132,7 @@ uint8_t *ps_mic_devices(void) {
 static BOOL micWatchOn = NO;
 static dispatch_queue_t micWatchQueue;
 static AudioObjectPropertyListenerBlock micWatchBlock;
+static void recNotifyMicDevicesChanged(void);
 
 void ps_mic_watch(int32_t on) {
   AudioObjectPropertyAddress defAddr = {
@@ -147,6 +148,7 @@ void ps_mic_watch(int32_t on) {
       (void)inAddresses;
       const char *msg = "{\"do\":\"rec-mic-devices\"}";
       mb_post("ps", msg, strlen(msg), NULL, 0);
+      recNotifyMicDevicesChanged();
     };
     AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &defAddr, micWatchQueue, micWatchBlock);
     AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &devAddr, micWatchQueue, micWatchBlock);
@@ -1018,7 +1020,10 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
   int session, fps, w, h;
   BOOL cursor, wantAudio, wantMic;
   NSString *micId;
+  NSString *lockedMicId;
   SCStream *stream;
+  SCStreamConfiguration *streamCfg;
+  BOOL micRebinding;
   dispatch_queue_t q;
   AVAssetWriter *writer;
   AVAssetWriterInput *vin, *ain;
@@ -1123,9 +1128,17 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
 
 - (void)maybePostMicStatus:(BOOL)force {
   if (!hasMicActive) return;
+  if (micTl.failed) {
+    if (lastMicPostedStatus != REC_MIC_STATUS_LOST) {
+      lastMicPostMs = ps_now_ms();
+      lastMicPostedStatus = REC_MIC_STATUS_LOST;
+      recPostMicLevel(0.0, REC_MIC_STATUS_LOST);
+    }
+    return;
+  }
   int paused = atomic_load(&recPaused) != 0;
   if (paused) {
-    if (!postedPauseMicZero) {
+    if (!postedPauseMicZero || micMon.status != lastMicPostedStatus) {
       postedPauseMicZero = YES;
       lastMicPostMs = ps_now_ms();
       lastMicPostedStatus = micMon.status;
@@ -1142,14 +1155,51 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
   }
 }
 
+- (void)tryRebindMicIfLost {
+  dispatch_async(q, ^{
+    if (self->stopping || !self->hasMicActive || self->micTl.failed || !self->stream || !self->streamCfg ||
+        self->micRebinding)
+      return;
+    if (self->micMon.status != REC_MIC_STATUS_LOST)
+      return;
+    if (@available(macOS 15.0, *)) {
+      if (self->lockedMicId.length > 0) {
+        BOOL present = NO;
+        for (AVCaptureDevice *d in macMicDevicesList()) {
+          if ([d.uniqueID isEqualToString:self->lockedMicId]) {
+            present = YES;
+            break;
+          }
+        }
+        if (!present) return;
+        self->streamCfg.microphoneCaptureDeviceID = self->lockedMicId;
+      }
+      self->micRebinding = YES;
+      self->streamCfg.captureMicrophone = YES;
+      [self->stream updateConfiguration:self->streamCfg
+                      completionHandler:^(NSError *err) {
+                        dispatch_async(self->q, ^{
+                          self->micRebinding = NO;
+                          if (err) {
+                            NSLog(@"PinShot mic rebind failed: %@", err);
+                          }
+                        });
+                      }];
+    }
+  });
+}
+
 - (void)tick {
   if (stopping)
     return;
   int paused = atomic_load(&recPaused) != 0;
   int64_t ms = [self elapsedMs];
-  if (hasMicActive && started) {
+  if (hasMicActive && started && !micTl.failed) {
     rec_mic_monitor_tick(&micMon, ms, paused);
     [self maybePostMicStatus:NO];
+    if (!paused && micMon.status == REC_MIC_STATUS_LOST) {
+      [self tryRebindMicIfLost];
+    }
   }
   int mask = (hasAudio ? 1 : 0) | (hasMicActive ? 2 : 0);
   recPost(paused ? @"paused" : @"recording", ms, frames, 0, 0, 0, mask, codec, nil, nil);
@@ -1185,34 +1235,58 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
             break;
           }
         }
-        /* Selected mic unplugged while other mics exist: fall back to system default (nil). */
+        /* Selected mic unplugged while other mics exist: fall back to system default. */
+      }
+      if (!resolvedMicId.length) {
+        NSString *defUid = macDefaultMicUID();
+        if (defUid.length > 0) {
+          for (AVCaptureDevice *d in devs) {
+            if ([d.uniqueID isEqualToString:defUid]) {
+              resolvedMicId = defUid;
+              break;
+            }
+          }
+        }
+        if (!resolvedMicId.length && devs.count > 0) {
+          resolvedMicId = devs.firstObject.uniqueID;
+        }
       }
     }
   }
+  rec_mic_monitor_init(&micMon);
   if (enableMic) {
     if (@available(macOS 15.0, *)) {
       micPath = tempMicPathFor(path);
       micFp = fopen(micPath.fileSystemRepresentation, "wb");
       if (micFp) {
         rec_mic_timeline_init(&micTl, micFp);
-        rec_mic_monitor_init(&micMon);
         micDstFmt = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatInt16
                                                      sampleRate:REC_AUDIO_RATE
                                                        channels:1
                                                     interleaved:YES];
         c.captureMicrophone = YES;
-        if (resolvedMicId.length > 0) {
-          c.microphoneCaptureDeviceID = resolvedMicId;
+        lockedMicId = resolvedMicId.length > 0 ? [resolvedMicId copy] : nil;
+        if (lockedMicId.length > 0) {
+          c.microphoneCaptureDeviceID = lockedMicId;
         }
         hasMicActive = YES;
       } else {
         micPath = nil;
         enableMic = NO;
+        hasMicActive = NO;
+        rec_mic_monitor_mark_lost(&micMon, 0);
+        lastMicPostedStatus = REC_MIC_STATUS_LOST;
+        recPostMicLevel(0.0, REC_MIC_STATUS_LOST);
       }
     } else {
       enableMic = NO;
     }
+  } else if (wantMic) {
+    rec_mic_monitor_mark_lost(&micMon, 0);
+    lastMicPostedStatus = REC_MIC_STATUS_LOST;
+    recPostMicLevel(0.0, REC_MIC_STATUS_LOST);
   }
+  streamCfg = c;
   stream = [[SCStream alloc] initWithFilter:filter configuration:c delegate:self];
   NSError *err = nil;
   if (![stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:q error:&err] ||
@@ -1227,6 +1301,9 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
         NSLog(@"PinShot mic output failed (continuing video): %@", micErr);
         hasMicActive = NO;
         [self closeMicSidecar:YES];
+        rec_mic_monitor_mark_lost(&micMon, 0);
+        lastMicPostedStatus = REC_MIC_STATUS_LOST;
+        recPostMicLevel(0.0, REC_MIC_STATUS_LOST);
       }
     }
   }
@@ -1370,6 +1447,7 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
 }
 
 - (void)handleMicSampleBuffer:(CMSampleBufferRef)sb {
+  if (micTl.failed) return;
   CMFormatDescriptionRef fmtDesc = CMSampleBufferGetFormatDescription(sb);
   if (!fmtDesc) return;
   const AudioStreamBasicDescription *asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc);
@@ -1440,11 +1518,15 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
   }
 
   const int16_t *pcm = outBuf.int16ChannelData ? outBuf.int16ChannelData[0] : NULL;
-  if (!pcm) return;
+  if (!pcm || micTl.failed) return;
   CMTime t = [self recTime:CMSampleBufferGetPresentationTimeStamp(sb)];
   int64_t ptsUs = (int64_t)llround(CMTimeGetSeconds(t) * 1000000.0);
   if (rec_mic_timeline_write(&micTl, ptsUs, pcm, (size_t)outBuf.frameLength) < 0) {
     micTl.failed = 1;
+    rec_mic_monitor_mark_lost(&micMon, [self elapsedMs]);
+    lastMicPostedStatus = REC_MIC_STATUS_LOST;
+    recPostMicLevel(0.0, REC_MIC_STATUS_LOST);
+    return;
   }
   rec_mic_monitor_on_packet(&micMon, [self elapsedMs], pcm, (size_t)outBuf.frameLength, 0);
   [self maybePostMicStatus:NO];
@@ -1496,7 +1578,7 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
   }
   BOOL hasMic = NO;
   if (hasMicActive && micFp) {
-    if (!rec_mic_timeline_pad_to_ms(&micTl, ms)) micTl.failed = 1;
+    if (!micTl.failed && !rec_mic_timeline_pad_to_ms(&micTl, ms)) micTl.failed = 1;
     [self closeMicSidecar:NO];
     hasMic = (micTl.written_frames > 0 && !micTl.failed);
     if (!hasMic && micPath) {
@@ -1507,8 +1589,9 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
     [self closeMicSidecar:YES];
   }
   int audioMask = (self->hasAudio ? 1 : 0) | (hasMic ? 2 : 0);
-  int micHadSound = hasMic ? self->micMon.had_sound : 1;
-  int64_t micLostMs = hasMic ? self->micMon.lost_at_ms : -1;
+  int micHadSound = hasMic ? self->micMon.had_sound : (self->wantMic ? 0 : 1);
+  int64_t micLostMs =
+      hasMic ? self->micMon.lost_at_ms : (self->wantMic ? (self->micMon.lost_at_ms >= 0 ? self->micMon.lost_at_ms : 0) : -1);
   NSString *savedMicPath = hasMic ? self->micPath : nil;
 
   CMTime end = CMTimeMakeWithSeconds(ms / 1000.0, 600);
@@ -1566,6 +1649,14 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
   }];
 }
 @end
+
+static void recNotifyMicDevicesChanged(void) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (recorder) {
+      [recorder tryRebindMicIfLost];
+    }
+  });
+}
 
 static atomic_int expGen;
 static atomic_int expRunning;
@@ -1962,9 +2053,10 @@ static void exportMp4(int gen, NSString *src, NSString *micPath, NSString *mcode
       micFp = NULL;
     }
   }
-  if ((needMicTrack && (!ainPcm || !hasMicReader)) ||
-      (effAudio == REC_AUDIO_MODE_SEPARATE && (!ainPcm || !ainSys)) ||
-      (effAudio == REC_AUDIO_MODE_SYS_ONLY && at != nil && !ainSys)) {
+  if ((effAudio == REC_AUDIO_MODE_MERGE && (!at || !aoutSysPcm || !ainPcm || !hasMicReader)) ||
+      (effAudio == REC_AUDIO_MODE_MIC_ONLY && (!ainPcm || !hasMicReader)) ||
+      (effAudio == REC_AUDIO_MODE_SEPARATE && (!at || !ainPcm || !hasMicReader || !ainSys)) ||
+      (effAudio == REC_AUDIO_MODE_SYS_ONLY && (!at || !ainSys))) {
     if (micFp) fclose(micFp);
     [NSFileManager.defaultManager removeItemAtPath:tmpDst error:nil];
     recPost(@"export-error", totalMs, 0, 0, orig, 0, 0, @"", dst, @"音轨初始化失败");

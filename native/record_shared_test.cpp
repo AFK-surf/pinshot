@@ -428,6 +428,61 @@ static void mp4_mux_tests() {
       fclose(f_out);
     }
 
+    /* 1b. Mid-transfer cancel (returns true on 2nd callback) aborts cleanly and sets *out_cancelled */
+    {
+      std::vector<uint8_t> big_payload(200000, 0x5A);
+      auto big_main = make_synthetic_mp4(1000, 1, 5000, big_payload.data(), big_payload.size(), false, false);
+      FILE *f_main = tmpfile(), *f_m4a = tmpfile(), *f_out = tmpfile();
+      assert(fwrite(big_main.data(), 1, big_main.size(), f_main) == big_main.size());
+      assert(fwrite(ok_m4a.data(), 1, ok_m4a.size(), f_m4a) == ok_m4a.size());
+      fflush(f_main);
+      fflush(f_m4a);
+      int calls = 0;
+      auto second_cancel = [](void *ctx) -> bool { return ++(*(int *)ctx) >= 2; };
+      bool cancelled = false;
+      assert(!mp4_mux_append_audio_track_fp(f_main, f_m4a, f_out, second_cancel, &calls, &cancelled));
+      assert(cancelled && calls == 2);
+      fclose(f_main);
+      fclose(f_m4a);
+      fclose(f_out);
+    }
+
+    /* 1c. elst v0 & v1 segment_duration rescaling when timescales differ */
+    {
+      std::vector<uint8_t> elst_box;
+      std::vector<uint8_t> elst_p(8 + 12, 0);
+      elst_p[0] = 0; /* v0 */
+      write_be32(elst_p.data() + 4, 1);
+      write_be32(elst_p.data() + 8, 96000); /* 2s @ 48000 Hz */
+      uint8_t t_elst[4] = {'e', 'l', 's', 't'};
+      append_box(elst_box, t_elst, elst_p.data(), elst_p.size());
+      std::vector<uint8_t> rebuilt;
+      assert(rebuild_box(elst_box.data(), elst_box.size(), 0, 2, 48000, 1000, 0, rebuilt));
+      assert(read_be32(rebuilt.data() + 8 + 8) == 2000);
+    }
+
+    /* 1d. Sample-accurate stereo PCM trim across start & end boundaries (zero out-of-range leakage) */
+    {
+      /* Packet of 4800 frames (100ms) starting at 950ms (9500000 hns), trimmed to [1000ms, 1020ms) */
+      int64_t skip_f = -1, keep_f = -1, rel_ts = -1;
+      assert(rec_trim_stereo_pcm_hns(4800, 9500000LL, 10000000LL, 10200000LL, &skip_f, &keep_f, &rel_ts) == 1);
+      assert(skip_f == 2400);  /* first 50ms skipped */
+      assert(keep_f == 960);   /* exact 20ms kept, last 30ms trimmed */
+      assert(rel_ts == 0);
+      /* Verify impulse samples outside [2400, 3360) never leak into kept slice */
+      std::vector<int16_t> pkt(4800 * 2, 0);
+      pkt[2399 * 2] = 30000; /* just before start */
+      pkt[2400 * 2] = 1234;  /* first kept sample */
+      pkt[3359 * 2] = 5678;  /* last kept sample */
+      pkt[3360 * 2] = 30000; /* just after end */
+      const int16_t *kept = pkt.data() + skip_f * 2;
+      assert(kept[0] == 1234 && kept[(keep_f - 1) * 2] == 5678);
+      for (int64_t i = 0; i < keep_f; i++) assert(kept[i * 2] != 30000);
+      /* Packet completely outside returns 0 */
+      assert(rec_trim_stereo_pcm_hns(4800, 8000000LL, 10000000LL, 10200000LL, &skip_f, &keep_f, &rel_ts) == 0);
+      assert(rec_trim_stereo_pcm_hns(4800, 10200000LL, 10000000LL, 10200000LL, &skip_f, &keep_f, &rel_ts) == 0);
+    }
+
     /* 2. Reject size == 0 trailing mdat */
     {
       std::vector<uint8_t> sz0_m4a = ok_m4a;

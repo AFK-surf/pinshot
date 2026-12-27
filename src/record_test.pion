@@ -1547,3 +1547,93 @@ test "record: mic device menu (2-row and 8-row) passes 3-sigma shadow_clip audit
   }
   rec_mic_devices_set([])
 }
+
+test "record: cancel clears auto-copy, stale mic perm ignored, and missing-mic preview warning visible" {
+  let saved_wid = rec_ui.wid
+  let saved_skip = rec_ui.mic_skip_native_refresh
+  rec_ui.mic_skip_native_refresh = true
+  rec_ui.wid = 77
+
+  // 1. rec_cancel() during Exporting clears copy_after_export; late "exported" when not Exporting does not auto-copy
+  rec.phase.set(RecPhase::Exporting)
+  output.copy_after_export = true
+  output.copied_note.set(false)
+  rec_cancel()
+  assert_false(output.copy_after_export)
+  rec.phase.set(RecPhase::Editing)
+  output.copy_after_export = true
+  rec_told("exported", 3000, 90, 50000.0, 50000.0, 100, 1, "HEVC", "/tmp/pinshot_r2_nocopy.mp4", "")
+  assert_false(output.copy_after_export)
+  assert_false(output.copied_note.untracked())
+
+  // 2. Stale mic permission callback ignored after rec_gone() or mismatched req_gen; first denial turns off rec.mic
+  rec.mic.set(true)
+  rec.mic_perm.set(0)
+  rec.mic_perm_req_gen += 1
+  let g1 = rec.mic_perm_req_gen
+  rec.mic_perm_pending_gen = g1
+  rec.mic_asking.set(true)
+  // Stale gen ignored
+  rec_mic_perm_told(1, req_gen=g1 - 1)
+  assert_true(rec.mic_asking.untracked())
+  assert_eq(rec.mic_perm.untracked(), 0)
+  // Close window invalidates pending request; late callback ignored
+  rec_gone()
+  rec_ui.wid = 77
+  rec.mic.set(false)
+  rec.mic_perm.set(0)
+  rec_mic_perm_told(1, req_gen=g1)
+  assert_false(rec.mic.untracked())
+  assert_eq(rec.mic_perm.untracked(), 0)
+  // First denial (including from Enable button when perm == 0) turns off rec.mic
+  rec.mic.set(true)
+  rec.mic_perm.set(0)
+  rec.mic_perm_req_gen += 1
+  let g2 = rec.mic_perm_req_gen
+  rec.mic_perm_pending_gen = g2
+  rec.mic_asking.set(true)
+  rec_mic_perm_told(2, req_gen=g2)
+  assert_false(rec.mic_asking.untracked())
+  assert_eq(rec.mic_perm.untracked(), 2)
+  assert_false(rec.mic.untracked())
+
+  // 3. Preview amber warning visible when rec.mic == true && (master_audio_mask & 2) == 0
+  rec.part.set(Rect::{ x: 0, y: 0, w: 640, h: 400 })
+  rec.scale = 1.0
+  rec.phase.set(RecPhase::Editing)
+  rec.mic.set(true)
+  rec.master_audio_mask.set(1)
+  rec.master_audio.set(true)
+  rec.mic_had_sound.set(false)
+  rec.mic_lost_ms.set(0)
+  timeline.ms.set(4000)
+  timeline.start.set(0)
+  timeline.end.set(4000)
+  timeline.playing.set(false)
+  let t = ui::Tester::tree(rec_window, w=680.0, h=520.0)
+  t.frames_unjudged(true)
+  t.frame(ms=200.0)
+  match t.find(tr("麦克风没录到声音")) {
+    Some(_) => ()
+    None => panic("expected preview amber mic warning when rec.mic=true and master_audio_mask lacks bit1")
+  }
+  // When rec.mic == false and master_audio_mask lacks bit1, warning is hidden
+  rec.mic.set(false)
+  t.frame(ms=200.0)
+  match t.find(tr("麦克风没录到声音")) {
+    Some(_) => panic("unexpected mic warning when rec.mic=false and master_audio_mask lacks bit1")
+    None => ()
+  }
+  t.frames_unjudged(false)
+  t.dispose()
+
+  rec_ui.mic_skip_native_refresh = saved_skip
+  rec_ui.wid = saved_wid
+  rec.mic.set(false)
+  rec.mic_perm.set(1)
+  rec.master_audio_mask.set(0)
+  rec.mic_had_sound.set(true)
+  rec.mic_lost_ms.set(-1)
+  rec_ui.root = None
+  rec_ui.content = None
+}
