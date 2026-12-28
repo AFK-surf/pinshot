@@ -7,8 +7,12 @@
 #import "mac_platform.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <Security/Security.h>
+#include <errno.h>
+#include <fcntl.h>
 #import <spawn.h>
 #import <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
 #import <sys/stat.h>
 
 extern char **environ;
@@ -373,6 +377,40 @@ static int runTool(NSString *tool, NSArray<NSString *> *args) {
   return t.terminationStatus;
 }
 
+// Atomically swaps `fresh_path` into `app_path` on the same volume using renameatx_np(RENAME_SWAP).
+// Keeps `app_path` valid at every instant (preserving TCC permissions tied to the bundle path).
+// Returns:
+//   1: swapped (`app_path` now holds the new app; `fresh_path`, or `backup_path` on fallback, holds the old app)
+//   0: failed before altering `app_path`, or cleanly rolled back (`app_path` intact)
+//  -2: fallback rename failed AND rollback failed; caller must NOT delete staging/backup
+int32_t ps_mac_atomic_swap_app(const char *app_path, const char *fresh_path, const char *backup_path) {
+  if (!app_path || !app_path[0] || !fresh_path || !fresh_path[0]) return 0;
+  if (strcmp(app_path, fresh_path) == 0) return 0;
+  struct stat app_st, fresh_st;
+  if (lstat(app_path, &app_st) != 0 || !S_ISDIR(app_st.st_mode)) return 0;
+  if (lstat(fresh_path, &fresh_st) != 0 || !S_ISDIR(fresh_st.st_mode)) return 0;
+
+  if (renameatx_np(AT_FDCWD, fresh_path, AT_FDCWD, app_path, RENAME_SWAP) == 0) {
+    return 1;
+  }
+  int swap_err = errno;
+  if (swap_err != ENOTSUP && swap_err != EINVAL) {
+    return 0;
+  }
+  // Filesystem does not support RENAME_SWAP: fall back to safe backup + rollback without deleting backup on failure.
+  if (!backup_path || !backup_path[0]) return 0;
+  if (rename(app_path, backup_path) != 0) {
+    return 0;
+  }
+  if (rename(fresh_path, app_path) != 0) {
+    if (rename(backup_path, app_path) != 0) {
+      return -2;
+    }
+    return 0;
+  }
+  return 1;
+}
+
 // Puts the release at `path` (a zip: PinShot.app) in the installed app's place, and ends this run for it: 1 done (not
 // returned: this run has ended), -1 not the release signed (its SHA-256, or its app's code signature), 0 it could not.
 int32_t ps_swap_exe(const uint8_t *path, int64_t path_len, const uint8_t *sha256, int64_t sha256_len) {
@@ -401,22 +439,24 @@ int32_t ps_swap_exe(const uint8_t *path, int64_t path_len, const uint8_t *sha256
     return -1;
   }
   NSString *old = [staging stringByAppendingPathComponent:@"PinShot-old.app"];
-  if (rename(app.fileSystemRepresentation, old.fileSystemRepresentation) != 0) {
-    [fm removeItemAtPath:staging error:nil];
-    return 0;
-  }
-  if (rename(fresh.fileSystemRepresentation, app.fileSystemRepresentation) != 0) {
-    rename(old.fileSystemRepresentation, app.fileSystemRepresentation);
-    [fm removeItemAtPath:staging error:nil];
+  int32_t swapped = ps_mac_atomic_swap_app(app.fileSystemRepresentation,
+                                           fresh.fileSystemRepresentation,
+                                           old.fileSystemRepresentation);
+  if (swapped != 1) {
+    // Only remove staging if rollback did not have to preserve the backup (-2).
+    if (swapped == 0) [fm removeItemAtPath:staging error:nil];
     return 0;
   }
   [fm removeItemAtPath:zip error:nil];
   // (started once this run has ended: before, it would find this run's session lock and only hand it a capture)
   // (a test run's next run is started as itself, with its environment: open would start it as anyone's)
-  NSString *script = testHooksAllowed() ? @"while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; rm -rf \"$3\"; "
-                                 @"exec \"$2/Contents/MacOS/PinShot\" --updated"
-                               : @"while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; rm -rf \"$3\"; "
-                                 @"/usr/bin/open -n \"$2\" --args --updated";
+  NSString *script = testHooksAllowed()
+                         ? @"while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; "
+                           @"case \"$3\" in */.PinShot-update) rm -rf -- \"$3\" ;; esac; "
+                           @"exec \"$2/Contents/MacOS/PinShot\" --updated"
+                         : @"while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; "
+                           @"case \"$3\" in */.PinShot-update) rm -rf -- \"$3\" ;; esac; "
+                           @"/usr/bin/open -n \"$2\" --args --updated";
   NSString *pid = [NSString stringWithFormat:@"%d", getpid()];
   const char *argv[] = {"/bin/sh", "-c", script.UTF8String, "pinshot-update", pid.UTF8String, app.fileSystemRepresentation,
                         staging.fileSystemRepresentation, NULL};

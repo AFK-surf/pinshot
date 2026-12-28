@@ -36,7 +36,7 @@ enum Update {
   Unasked
   Checking
   Latest
-  Found(String, Bool)
+  Found(String)
   Fetching(String, Int)
   Ready(String)
   Installing
@@ -209,7 +209,7 @@ fn update_tick() -> Unit {
   }
   match update.untracked() {
     Ready(_) => install_when_idle()
-    Found(_, false) => download_update()
+    Found(_) => download_update()
     _ => {
       let now = ps_epoch_s()
       let last = last_checked()
@@ -306,8 +306,8 @@ fn latest_read(body : Option[Bytes]) -> Unit {
     update.set(Failed("检查更新失败"))
     return
   }
-  set_last_checked(ps_epoch_s())
   if !newer(version, app_version) {
+    set_last_checked(ps_epoch_s())
     log("update: \{app_version} is the latest")
     update.set(Latest)
     return
@@ -319,18 +319,22 @@ fn latest_read(body : Option[Bytes]) -> Unit {
     Release::{ version, setup_sha: s("setup_sha256"), exe_sha: s("exe_sha256") }
   }
   let signature = s(if is_mac() { "mac_signature" } else { "signature" })
-  release.v = Some(r)
-  let by_hand = !(plain_sha(r.setup_sha) &&
+  let signed_ok = plain_sha(r.setup_sha) &&
     plain_sha(r.exe_sha) &&
-    ps_release_signed(version, r.setup_sha, r.exe_sha, signature) == 1)
-  log("update: \{version} found\{if by_hand { " (not signed: by hand)" } else { "" }}")
-  update.set(Found(version, by_hand))
+    ps_release_signed(version, r.setup_sha, r.exe_sha, signature) == 1
+  if !signed_ok {
+    // Fail-closed: never fall back to a download prompt or tray notification for an unverified manifest.
+    log("update: \{version} rejected (signature check failed)")
+    release.v = None
+    update.set(Failed("检查更新失败"))
+    return
+  }
+  set_last_checked(ps_epoch_s())
+  release.v = Some(r)
+  log("update: \{version} found")
+  update.set(Found(version))
   if !update_asked.v {
-    if by_hand {
-      ps_tray_note(tr("PinShot 有新版本：") + version, tr("点这里打开设置更新。"))
-    } else {
-      download_update()
-    }
+    download_update()
   }
 }
 
@@ -397,8 +401,7 @@ fn update_button_words() -> String {
   match update.get() {
     Unasked | Latest | Failed(_) => tr("检查更新")
     Checking => tr("正在检查…")
-    Found(_, true) => tr("前往下载")
-    Found(_, false) => tr("立即更新")
+    Found(_) => tr("立即更新")
     Fetching(_, p) => if p >= 0 { tr("下载中 ") + p.to_string() + "%" } else { tr("下载中…") }
     Ready(_) => if pins.length() > 0 { tr("关闭贴图并更新") } else { tr("重启并更新") }
     Installing => tr("正在更新…")
@@ -408,8 +411,7 @@ fn update_button_words() -> String {
 fn update_button_pressed() -> Unit {
   match update.untracked() {
     Unasked | Latest | Failed(_) => check_update(true)
-    Found(_, true) => ps_open_url(site_url)
-    Found(_, false) => {
+    Found(_) => {
       update_asked.v = true
       download_update()
     }
@@ -431,7 +433,7 @@ fn update_note() -> String {
     Unasked => ver
     Checking => ver + " · " + tr("正在检查…")
     Latest => ver + " · " + tr("已是最新版本")
-    Found(v, _) | Fetching(v, _) => ver + " · " + tr("发现新版本 ") + v
+    Found(v) | Fetching(v, _) => ver + " · " + tr("发现新版本 ") + v
     Ready(v) => ver + " · " + tr("新版本 ") + v + tr(" 已下载")
     Installing => ver + " · " + tr("正在更新…")
     Failed(why) => ver + " · " + tr(why)
@@ -450,7 +452,7 @@ fn update_settings(g : view::View) -> Unit {
     if updates_here() {
       small_button(r, fn() { tr("更新内容") }, fn() { ps_open_url(update_notes_url()) }, shown=fn() {
         match update.get() {
-          Found(_, _) | Fetching(_, _) | Ready(_) => true
+          Found(_) | Fetching(_, _) | Ready(_) => true
           _ => false
         }
       })

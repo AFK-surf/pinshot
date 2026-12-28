@@ -82,3 +82,37 @@ test "update: auxiliary windows delay install" {
     assert_true(!idle)
   }
 }
+
+test "update: unsigned or invalid-signature manifest fails closed without download prompt" {
+  let prev_update = update.untracked()
+  let prev_release = release.v
+  let prev_asked = update_asked.v
+  let bad_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let bad_sig = bad_sha + bad_sha
+  let manifest = "{\"version\":\"99.9.9\",\"setup_sha256\":\"\{bad_sha}\",\"exe_sha256\":\"\{bad_sha}\",\"signature\":\"\{bad_sig}\",\"mac_sha256\":\"\{bad_sha}\",\"mac_signature\":\"\{bad_sig}\"}"
+  for asked in [false, true] {
+    update.set(Update::Checking)
+    release.v = None
+    update_asked.v = asked
+    latest_read(Some(manifest.to_bytes()))
+    let st = update.untracked()
+    let words = signals::untracked(update_button_words)
+    let rel_none = release.v is None
+    update.set(prev_update)
+    release.v = prev_release
+    update_asked.v = prev_asked
+    match st {
+      Update::Found(_) => panic("unsigned manifest (asked=\{asked}) entered Found state: \{words}")
+      Update::Failed(_) => ()
+      _ => panic("unsigned manifest (asked=\{asked}) entered unexpected state")
+    }
+    assert_true(words != "前往下载" && words != "Download")
+    assert_true(rel_none)
+  }
+}
+
+extern "C" fn test_update_mac_swap() -> Int = "ps_test_update_mac_swap"
+
+test "update: macOS atomic app swap exchanges atomically and preserves app on failure" {
+  assert_eq(unsafe { test_update_mac_swap() }, 0)
+}
