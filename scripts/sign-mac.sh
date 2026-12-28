@@ -1,7 +1,7 @@
 #!/bin/bash
 # Signs PinShot.app with AFK AI's Developer ID ("Developer ID Application: AFK AI, Inc. (D9AAN3VJK8)", hardened
 # runtime, secure timestamp), has Apple notarize it and staples the ticket, so Gatekeeper opens it as downloaded and
-# update_mac.m takes it as a release. The identity and the notarytool profile (AFK-Developer-ID-Keychain) are in AFK's
+# the desktop updater uses it as an archive. The identity and the notarytool profile (AFK-Developer-ID-Keychain) are in AFK's
 # signing keychain: in CI its base64 in two halves, MACOS_DEVELOPER_ID_KEYCHAIN_B64_1 and _2 (a secret holds 48 KB at
 # most), opened with KEYCHAIN_PASSWORD_AFK, the same three secrets AFK-surf/monoid signs still.fail with.
 # The dmg (PinShot-mac.dmg, drag-to-Applications installer) and zip (PinShot-mac.zip, for in-app auto-updates) next to

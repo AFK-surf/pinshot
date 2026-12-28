@@ -16,6 +16,7 @@ on:
       - 'scripts/check-no-moonbit-bridge.sh'
       - 'scripts/check-ui-contracts.py'
       - 'scripts/check-release.py'
+      - 'scripts/release-config.py'
       - 'packaging/pack-msix.ps1'
       - '.github/scripts/pack_ci_cas.py'
       - '.github/workflows/windows.yml'
@@ -33,6 +34,7 @@ on:
       - 'scripts/check-no-moonbit-bridge.sh'
       - 'scripts/check-ui-contracts.py'
       - 'scripts/check-release.py'
+      - 'scripts/release-config.py'
       - 'packaging/pack-msix.ps1'
       - '.github/scripts/pack_ci_cas.py'
       - '.github/workflows/windows.yml'
@@ -203,6 +205,12 @@ jobs:
       # (the runtime, runtime/pion_rt.c, is compiled for MSVC's ABI by pionc itself from the sources beside it;
       # Invar's packages fetched as pion.lock pins them, WebView2's SDK put beside its host package; -Test then runs
       # src/*_test.pion)
+      - name: Set the release update public key
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          PION_RELEASE_PUBKEY: ${{ vars.PION_RELEASE_PUBKEY }}
+        run: python pinshot/scripts/release-config.py
+
       - name: Build pinshot.exe
         shell: pwsh
         run: |

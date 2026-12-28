@@ -3,11 +3,9 @@ param(
   [Parameter(Mandatory = $true)][string]$SetupSha,
   [Parameter(Mandatory = $true)][string]$ExeSha
 )
-# Signs a release for PinShot's updates and prints the signature (hex, r then s): the bytes
-# "pinshot-update\n<version>\n<setup_sha256>\n<exe_sha256>\n" signed with the release key (ECDSA P-256, SHA-256), which
-# app/update_win.c checks with the public half it holds. The key's PEM file is at $env:PINSHOT_SIGN_KEY: kept in the
-# owner's still.fail vault (「PinShot 更新签名私钥（ECDSA P-256）」), given to the command that publishes as a file of its
-# own, never kept in the repository or on a machine. Uses `openssl` from PATH (or Git for Windows on Windows).
+# Signs the legacy upgrade feed with its original ECDSA P-256 key.
+# PINSHOT_SIGN_KEY points to a PEM file. Clients through v1.0.69 verify
+# "pinshot-update\n<version>\n<setup_sha256>\n<exe_sha256>\n" (SHA-256).
 $ErrorActionPreference = 'Stop'
 if (-not $env:PINSHOT_SIGN_KEY -or -not (Test-Path $env:PINSHOT_SIGN_KEY)) {
   throw "PINSHOT_SIGN_KEY names no key file: run this with the release key from the vault"

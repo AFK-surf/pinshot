@@ -1135,7 +1135,10 @@
       m.parentNode.insertBefore(m, win);
     })();
 
-    fetch("/dl/latest.json").then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+    fetch("/dl/download.json").then(function (r) {
+      if (r.ok) return r.json();
+      return fetch("/dl/latest.json").then(function (legacy) { return legacy.ok ? legacy.json() : null; });
+    }).then(function (j) {
       if (!j) return;
       var mb = function (n) { return (n / 1048576).toFixed(1) + " MB"; };
       document.querySelectorAll(".ver").forEach(function (e) { e.textContent = j.version; });

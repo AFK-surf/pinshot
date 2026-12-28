@@ -72,12 +72,20 @@ test "update failures and platform labels have English translations" {
 test "network update failures render in English" {
   let was = english.untracked()
   let saved = update.untracked()
+  let saved_kind = install_kind.v
+  install_kind.v = 0
   english.set(true)
-  for head in ["检查更新失败", "下载更新失败"] {
-    fetch_failed(jobj("{\"error\":\"timeout\"}"), head)
+  for item in [
+    (Update::Checking, UpdateReply::Feed(Err("检查更新失败，请检查网络")), "检查更新失败，请检查网络"),
+    (Update::Fetching("2.0.0", -1), UpdateReply::Downloaded(Err("下载更新失败，请检查网络")), "下载更新失败，请检查网络"),
+  ] {
+    let (state, reply, note) = item
+    update.set(state)
+    update_told(reply)
     match update.untracked() {
       Failed(why) => {
-        assert_eq(why, head + "，请检查网络")
+        assert_eq(why, note)
+        assert_true(update_note().contains(tr(why)))
         assert_true(tr(why) != why)
       }
       _ => fail("missing update failure")
@@ -85,6 +93,7 @@ test "network update failures render in English" {
   }
   english.set(was)
   update.set(saved)
+  install_kind.v = saved_kind
 }
 
 test "capture OCR omits Reading label and keeps translation progress visible" {

@@ -11,6 +11,7 @@ PIONC="${PIONC:-pionc}"
 echo "build-mac.sh: out/Release/PinShot"
 
 ver=$(sed -n 's/^let app_version : String = "\(.*\)"$/\1/p' "$root/src/main.pion")
+build=$(python3 "$root/scripts/release_build.py" "$ver")
 app="$root/out/build/PinShot.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -27,8 +28,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>PinShot</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>${ver:-1.0.0}</string>
-  <key>CFBundleVersion</key><string>${ver:-1.0.0}</string>
+  <key>CFBundleShortVersionString</key><string>${ver}</string>
+  <key>CFBundleVersion</key><string>${build}</string>
   <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
   <key>NSMicrophoneUsageDescription</key><string>录屏时录下你的讲解。只在你打开麦克风并开始录制后使用。</string>
   <key>NSHighResolutionCapable</key><true/>

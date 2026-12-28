@@ -226,6 +226,20 @@ rev = "19cd11c5dd4a220ddf6c2c671f28d0cf1a01efa5"
 subdir = "packages/unicode_props"
 
 [[package]]
+name = "updater"
+git = "https://github.com/AFK-surf/pion-packages.git"
+ref = "tag:updater-v0.3.9"
+rev = "5fbb0c19da9312bc5f6473d4d3c5a217227a2cd0"
+subdir = "packages/updater"
+
+[[package]]
+name = "updater_sys"
+git = "https://github.com/AFK-surf/pion-native.git"
+ref = "tag:updater_sys-v0.1.1"
+rev = "c5bf12240f6700e95c8d534b04377ff769c4c647"
+subdir = "packages/updater_sys"
+
+[[package]]
 name = "url"
 git = "https://github.com/AFK-surf/pion-packages.git"
 ref = "tag:url-v0.1.6"
