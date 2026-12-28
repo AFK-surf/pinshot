@@ -1,64 +1,6 @@
-test "update: only a plain version names the file and folder fetched" {
-  let r = rng(79)
-  let alphabet = ["0", "1", "9", ".", ".", "/", "\\", "-", "a", "v", " ", "１", "%2e", ":"]
-  for _ in 0..<3000 {
-    let parts = r.int(2, 4)
-    let sb = StringBuilder::new()
-    for i in 0..<parts {
-      if i > 0 {
-        sb.write_char('.')
-      }
-      sb.write_string(r.int(0, 999999999).to_string())
-    }
-    let good = sb.to_string()
-    if !plain_version(good) {
-      panic("'\{good}' not taken as a version")
-    }
-    let mut s = ""
-    for _ in 0..<r.int(0, 12) {
-      s = s + alphabet[r.int(0, alphabet.length() - 1)]
-    }
-    if plain_version(s) {
-      let ps = s.split(".")
-      for p in ps {
-        if p == "" || p.length() > 9 {
-          panic("'\{s}' taken as a version")
-        }
-        for c in str_chars(p) {
-          if c < '0' || c > '9' {
-            panic("'\{s}' taken as a version")
-          }
-        }
-      }
-      if ps.length() < 2 || ps.length() > 4 {
-        panic("'\{s}' taken as a version")
-      }
-    }
-  }
-  for bad in ["", "1", "1..2", ".1.2", "1.2.", "1.0/../../x", "1.0.0-beta", "v1.2", "1.2.3.4.5", "1.2\\..\\x", "1234567890.1", " 1.2"] {
-    if plain_version(bad) {
-      panic("'\{bad}' taken as a version")
-    }
-  }
-}
-
-test "update: a file is fetched only against a whole lower-case SHA-256" {
-  let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  assert_true(plain_sha(hash))
-  for bad in ["", "0", str_slice_bytes(hash, 0, 63), hash + "0", hash + hash] {
-    assert_false(plain_sha(bad))
-  }
-  for i in 0..<64 {
-    let left = str_slice_bytes(hash, 0, i)
-    let right = str_slice_bytes(hash, i + 1, 64)
-    for c in ["0", "9", "a", "f"] {
-      assert_true(plain_sha(left + c + right))
-    }
-    for c in ["/", ":", "A", "F", "g", " ", "\n", "\t", "é"] {
-      assert_false(plain_sha(left + c + right))
-    }
-  }
-}
+import "json"
+import "updater"
+import "updater_sys"
 
 test "update: no update ticks while automatic updates are off" {
   assert_true(update_ticks_for(false, false) == (0, 0))
@@ -83,36 +25,137 @@ test "update: auxiliary windows delay install" {
   }
 }
 
-test "update: unsigned or invalid-signature manifest fails closed without download prompt" {
-  let prev_update = update.untracked()
-  let prev_release = release.v
-  let prev_asked = update_asked.v
-  let bad_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  let bad_sig = bad_sha + bad_sha
-  let manifest = "{\"version\":\"99.9.9\",\"setup_sha256\":\"\{bad_sha}\",\"exe_sha256\":\"\{bad_sha}\",\"signature\":\"\{bad_sig}\",\"mac_sha256\":\"\{bad_sha}\",\"mac_signature\":\"\{bad_sig}\"}"
-  for asked in [false, true] {
-    update.set(Update::Checking)
-    release.v = None
-    update_asked.v = asked
-    latest_read(Some(manifest.to_bytes()))
-    let st = update.untracked()
-    let words = signals::untracked(update_button_words)
-    let rel_none = release.v is None
-    update.set(prev_update)
-    release.v = prev_release
-    update_asked.v = prev_asked
-    match st {
-      Update::Found(_) => panic("unsigned manifest (asked=\{asked}) entered Found state: \{words}")
-      Update::Failed(_) => ()
-      _ => panic("unsigned manifest (asked=\{asked}) entered unexpected state")
+test "update: missing trust key and invalid signature fail closed" {
+  assert_true(update_key_ring("") is Err(_))
+  assert_true(update_key_ring("not-a-key") is Err(_))
+  let key = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+  guard update_key_ring(key) is Ok(ring) else { panic("fixture key rejected") }
+  let hash = updater::artifact_sha256_hex("staged".to_bytes())
+  for mac in [false, true] {
+    let payload = updater::json_obj([
+      ("kind", json::JStr("pinshot")),
+      ("channel", json::JStr("stable")),
+      ("version", json::JStr("999.0.0")),
+      ("build", json::JInt(999L)),
+      ("file", json::JStr(update_archive_name(mac, 999L))),
+      ("sha256", json::JStr(hash)),
+      ("size", json::JInt(6L)),
+      ("min_os", json::JStr("")),
+      ("notes_url", json::JStr("")),
+    ])
+    // RFC 8032 test vector 1. This key is used only by the test.
+    let bytes = [
+      0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60, 0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c, 0xc4,
+      0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19, 0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae, 0x7f, 0x60,
+    ]
+    let seed = Bytes::new(bytes.length())
+    for i in 0..<bytes.length() { seed[i] = bytes[i].to_byte() }
+    guard updater::sign_canonical_payload(seed, payload) is Ok(signed) else { panic("fixture signing failed") }
+    let envelope = fn(signature : String) {
+      updater::json_obj([("signed", updater::json_obj([
+        ("key", json::JStr(signed.key_id)),
+        ("release", json::JStr(signed.release_b64)),
+        ("signature", json::JStr(signature)),
+      ]))])
     }
-    assert_true(words != "前往下载" && words != "Download")
-    assert_true(rel_none)
+    let valid = updater::stringify_strict_json(envelope(signed.signature_b64)).unwrap_or("")
+    let invalid = updater::stringify_strict_json(envelope("AAAA")).unwrap_or("")
+    guard verify_update_feed(valid, ring, mac) is Ok(Some(artifact)) else {
+      panic("signed fixture did not reach PinShot's update entry")
+    }
+    assert_eq(artifact.file, update_archive_name(mac, 999L))
+    let previous = update.untracked()
+    update.set(Checking)
+    update_told(UpdateReply::Feed(verify_update_feed(invalid, ring, mac)))
+    assert_true(update.untracked() is Failed(_))
+    update.set(previous)
+    assert_true(verify_update_feed(valid, ring, !mac) is Err(_))
   }
 }
 
-extern "C" fn test_update_mac_swap() -> Int = "ps_test_update_mac_swap"
+test "update: executable staging rejects wrong bytes and replacement rolls back on failure" {
+  let dir = ps_data_dir() + "/update-test-" + updater_sys::random_hex(16)
+  assert_true(updater_sys::mkdir_p(dir))
+  let target = dir + "/pinshot.exe"
+  let staged = dir + "/staged.exe"
+  let backup = dir + "/pinshot.exe.old"
+  assert_true(updater_sys::write_text_atomic(target, "old"))
+  let hash = updater::artifact_sha256_hex("staged".to_bytes())
+  assert_false(update_archive_matches(target, hash))
+  assert_false(update_replace_windows(target, staged, backup))
+  assert_eq(updater_sys::read_file_text(target), Some("old"))
+  assert_false(updater_sys::exists(backup))
+  assert_true(updater_sys::write_text_atomic(staged, "staged"))
+  assert_true(update_archive_matches(staged, hash))
+  assert_true(update_replace_windows(target, staged, backup))
+  assert_eq(updater_sys::read_file_text(target), Some("staged"))
+  assert_eq(updater_sys::read_file_text(backup), Some("old"))
+  assert_true(updater_sys::rm_rf(dir))
+}
 
-test "update: macOS atomic app swap exchanges atomically and preserves app on failure" {
-  assert_eq(unsafe { test_update_mac_swap() }, 0)
+test "update: feed basename matches the platform publisher" {
+  assert_eq(update_feed_name(true), "latest-macos-aarch64.json")
+  assert_eq(update_feed_name(false), "latest-windows-x86_64.json")
+  assert_eq(update_archive_name(true, 10000000070L), "macos-aarch64-10000000070-PinShot-mac.zip")
+  assert_eq(update_archive_name(false, 10000000070L), "windows-x86_64-10000000070-pinshot.exe")
+}
+
+test "update: Mac bundle replacement exchanges staged and installed bytes" {
+  if updater_sys::os_name() != "darwin" { return }
+  let dir = ps_data_dir() + "/update-test-" + updater_sys::random_hex(16)
+  let target = dir + "/PinShot.app"
+  let staged = dir + "/Stage/PinShot.app"
+  assert_true(updater_sys::mkdir_p(target))
+  assert_true(updater_sys::mkdir_p(staged))
+  assert_true(updater_sys::write_text_atomic(target + "/build", "old"))
+  assert_true(updater_sys::write_text_atomic(staged + "/build", "staged"))
+  assert_true(update_replace_mac(target, staged + "-missing") is Err(_))
+  assert_eq(updater_sys::read_file_text(target + "/build"), Some("old"))
+  assert_true(update_replace_mac(target, staged) is Ok(_))
+  assert_eq(updater_sys::read_file_text(target + "/build"), Some("staged"))
+  assert_eq(updater_sys::read_file_text(staged + "/build"), Some("old"))
+  assert_true(updater_sys::rm_rf(dir))
+}
+
+test "update: staging removes previous files before a retry and at startup" {
+  let dir = ps_data_dir() + "/update-test-" + updater_sys::random_hex(16)
+  assert_true(updater_sys::mkdir_p(dir))
+  for file in ["PinShot.app", "pinshot.exe"] {
+    let target = dir + "/" + file
+    guard prepare_update_stage(target) is Some(stage) else { panic("could not stage update") }
+    assert_true(updater_sys::write_text_atomic(stage + "/old-download", "stale"))
+    assert_eq(prepare_update_stage(target), Some(stage))
+    assert_false(updater_sys::exists(stage + "/old-download"))
+    assert_true(updater_sys::write_text_atomic(stage + "/old-download", "stale"))
+    clear_update_stage(target)
+    assert_false(updater_sys::exists(stage))
+  }
+  assert_true(updater_sys::rm_rf(dir))
+}
+
+test "update: macOS verifies that the staged bundle matches the signed build" {
+  if updater_sys::os_name() != "darwin" { return }
+  let dir = ps_data_dir() + "/update-test-" + updater_sys::random_hex(16)
+  let fresh = dir + "/Stage/PinShot.app"
+  let target = dir + "/PinShot.app"
+  assert_true(updater_sys::mkdir_p(fresh + "/Contents/MacOS"))
+  assert_true(updater_sys::write_file_atomic(fresh + "/Contents/MacOS/PinShot", "test".to_bytes()))
+  assert_true(updater_sys::set_exec(fresh + "/Contents/MacOS/PinShot"))
+  let stage = UpdateStage::{ target, directory: dir, archive: "", build: 10000000070L }
+  let plist = fn(build : String) {
+    "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>" +
+    "<key>CFBundleIdentifier</key><string>io.github.pinshot.test</string>" +
+    "<key>CFBundleExecutable</key><string>PinShot</string>" +
+    "<key>CFBundleVersion</key><string>" + build + "</string></dict></plist>"
+  }
+  let path = fresh + "/Contents/Info.plist"
+  assert_true(updater_sys::write_text_atomic(path, plist("10000000070")))
+  assert_true(verify_mac_update(stage, fresh, false) is Ok(_))
+  assert_true(updater_sys::write_text_atomic(path, plist("1.0.70")))
+  guard verify_mac_update(stage, fresh, false) is Err(dotted) else { panic("accepted a dotted build") }
+  assert_true(dotted.contains("invalid CFBundleVersion"))
+  assert_true(updater_sys::write_text_atomic(path, plist("10000000071")))
+  guard verify_mac_update(stage, fresh, false) is Err(mismatch) else { panic("accepted a mismatched build") }
+  assert_true(mismatch.contains("!= expected"))
+  assert_true(updater_sys::rm_rf(dir))
 }

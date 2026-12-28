@@ -126,7 +126,9 @@ pub fn main(world : World) -> Int {
   })
   scope(world, fn(s : Scope) -> Unit {
     http_start(world, s)
+    update_worker_start(world, s)
     ui::run("PinShot", overlay_window, theme=app_theme)
+    update_worker_stop()
     http_stop(world)
   })
   0
@@ -258,7 +260,6 @@ fn told(json : String, bytes : Option[Bytes]) -> Unit {
       let how = jstr(o, "how", "cancel")
       key_pressed(how, n("mods"), n("vk"))
     }
-    "fetching" | "fetched" => update_told(what, o, bytes)
     "update-tick" => update_tick()
     "close" => {
       let w = jnum(o, "wid", -1.0)

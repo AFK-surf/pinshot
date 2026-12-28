@@ -4,6 +4,8 @@ import plistlib
 import re
 import sys
 
+from release_build import release_build
+
 root = Path(__file__).resolve().parents[1]
 
 
@@ -22,6 +24,8 @@ versions = {
 }
 if len(set(versions.values())) != 1:
     raise SystemExit(f"Inconsistent release versions: {versions}")
+
+expected_build = str(release_build(versions["app_version"]))
 
 target = read_value(".github/workflows/macos.yml", r"^\s*MACOSX_DEPLOYMENT_TARGET: '([0-9]+\.[0-9]+)'$")
 build = "scripts/build-mac.sh"
@@ -42,10 +46,15 @@ if ent.get("com.apple.security.device.audio-input") is not True:
 
 if len(sys.argv) > 1:
     plist = plistlib.loads(Path(sys.argv[1]).read_bytes())
+    if plist.get("CFBundleShortVersionString") != versions["app_version"]:
+        raise SystemExit("Packaged CFBundleShortVersionString differs from the release version")
+    actual_build = plist.get("CFBundleVersion")
+    if actual_build != expected_build:
+        raise SystemExit(f"Packaged CFBundleVersion {actual_build!r} must be the positive integer string {expected_build}")
     actual = plist["LSMinimumSystemVersion"]
     if actual != os.environ["MACOSX_DEPLOYMENT_TARGET"] or actual != target:
         raise SystemExit(f"Packaged LSMinimumSystemVersion {actual} differs from target {target}")
     mic_desc = plist.get("NSMicrophoneUsageDescription", "")
     if not isinstance(mic_desc, str) or not mic_desc.strip():
         raise SystemExit("Packaged Info.plist is missing NSMicrophoneUsageDescription")
-print(f"PinShot {versions['app_version']}, macOS {target}")
+print(f"PinShot {versions['app_version']}, macOS {target}, build {expected_build}")

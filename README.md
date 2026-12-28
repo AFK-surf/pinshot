@@ -85,7 +85,7 @@ Settings and logs live in `~/Library/Application Support/PinShot/`. Releases are
 
 ### Updates (direct downloads)
 
-On Windows and macOS, **Settings › About** provides **Check for updates** and an **Automatic updates** toggle (off by default). When enabled, PinShot checks [`latest.json`](https://pin-shot.pages.dev/dl/latest.json) once a day, verifies the **ECDSA P-256** release signature against the built-in public key, downloads and verifies SHA-256 in the background, and installs once idle (no capture, no open pins, 2 minutes idle). On macOS, PinShot also checks the new app’s Developer ID signature. Failed updates leave the current version intact. The Microsoft Store build is updated exclusively by the Store.
+On Windows and macOS, **Settings › About** provides **Check for updates** and an **Automatic updates** toggle (off by default). When enabled, PinShot checks the platform’s release feed once a day, verifies the **Ed25519** release signature against the built-in public key, downloads and verifies SHA-256 in the background, and installs once idle (no capture, no open pins, 2 minutes idle). On macOS, PinShot also checks the new app’s Developer ID signature. Failed updates leave the current version intact. The Microsoft Store build is updated exclusively by the Store.
 
 ## How It Works
 
@@ -116,6 +116,10 @@ bash scripts/build-mac.sh        # out/build/PinShot.app, .dmg and .zip
 ```
 
 A pushed `v<version>` tag makes the release (`.github/workflows/release.yml`): the **Windows package** and **macOS package** workflows build `pinshot.exe`, `PinShot-mac.dmg` (drag-to-Applications installer), and `PinShot-mac.zip` (in-app auto-update archive) from the tag and put them on its GitHub release; then, once approved in the `release` environment (which alone holds the update-signing key and the Cloudflare token), `packaging/publish.ps1` signs `latest.json`, puts the downloads in R2 and deploys the site. The **macOS package** workflow builds `PinShot-mac.dmg` and `PinShot-mac.zip`, signed with AFK AI's Developer ID and notarized (`scripts/sign-mac.sh`, from the `MACOS_DEVELOPER_ID_KEYCHAIN_B64_1` / `_2` and `KEYCHAIN_PASSWORD_AFK` secrets); both package workflows also run on demand.
+
+The release workflow also publishes `latest-macos-aarch64.json` and `latest-windows-x86_64.json` in the same R2 bucket. Tag builds require the repository variable `PION_RELEASE_PUBKEY` with the base64 Ed25519 public key for both packages. In the release environment, set `PION_RELEASE_ED25519_SEED`, `PION_RELEASE_S3_ACCESS_KEY_ID`, and `PION_RELEASE_S3_SECRET_ACCESS_KEY`. Set `PION_RELEASE_CONFIG` for the S3 backend with the R2 HTTPS endpoint, region `auto`, bucket `pinshot`, an empty prefix, public base `https://pin-shot.pages.dev/dl`, kind `pinshot`, and channel `stable`. Use `PION_RELEASE_INITIAL=true` for the first publish. The unified publish skips when its configuration is incomplete.
+
+Keep legacy publishing enabled until a release containing the configured public key has shipped on both platforms and both new feeds have been verified. Then set `PINSHOT_FREEZE_LEGACY_FEED=true` to keep the ECDSA-signed `latest.json` pointing to that bridge release permanently. Retain its versioned ZIP and Windows executables in R2. The website reads `download.json` for current download metadata.
 
 ## Sponsor
 

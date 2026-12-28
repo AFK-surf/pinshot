@@ -185,7 +185,8 @@ extern "C" fn ps_rec_master_size() -> Double = "ps_rec_master_size"
 extern "C" fn c_ps_rec_master_read(offset : Double, length : Int) -> Ptr = "ps_rec_master_read"
 
 extern "C" fn ps_install_kind() -> Int = "ps_install_kind"
-extern "C" fn ps_update_cleanup() -> Unit = "ps_update_cleanup"
+extern "C" fn ps_update_test_allowed() -> Int = "ps_update_test_allowed"
+extern "C" fn ps_run_handover() -> Unit = "ps_run_handover"
 extern "C" fn ps_idle_ms() -> Int = "ps_idle_ms"
 extern "C" fn ps_update_ticks(first_ms : Int, every_ms : Int) -> Unit = "ps_update_ticks"
 
@@ -203,12 +204,8 @@ extern "C" fn c_ps_ocr(id : Int, png : Ptr, pl : Int64) -> Int = "ps_ocr"
 extern "C" fn c_ps_ocr_now(png : Ptr, pl : Int64) -> Ptr = "ps_ocr_now"
 extern "C" fn c_ps_rec_export(dest : Ptr, dl : Int64, fmt : Int, quality : Int, max_side : Int, gif_fps : Int, start_ms : Int, end_ms : Int, audio_mode : Int) -> Int = "ps_rec_export"
 extern "C" fn c_ps_rec_reuse(src : Ptr, sl : Int64, dst : Ptr, dl : Int64) -> Int = "ps_rec_reuse"
-extern "C" fn c_ps_update_path(name : Ptr, nl : Int64) -> Ptr = "ps_update_path"
-extern "C" fn c_ps_fetch(u : Ptr, ul : Int64, p : Ptr, pl : Int64, s : Ptr, sl : Int64, a : Ptr, al : Int64) -> Int = "ps_fetch"
-extern "C" fn c_ps_release_signed(v : Ptr, vl : Int64, ss : Ptr, ssl : Int64, es : Ptr, esl : Int64, sg : Ptr, sgl : Int64) -> Int = "ps_release_signed"
 extern "C" fn c_ps_install_cli(v : Ptr, vl : Int64) -> Int = "ps_install_cli"
 extern "C" fn c_ps_install_sync_meta(v : Ptr, vl : Int64) -> Unit = "ps_install_sync_meta"
-extern "C" fn c_ps_swap_exe(p : Ptr, pl : Int64, s : Ptr, sl : Int64) -> Int = "ps_swap_exe"
 extern "C" fn c_ps_tr_render(id : Int, p : Ptr, pl : Int64, s : Ptr, sl : Int64, zh : Int) -> Int = "ps_tr_render"
 
 fn is_mac() -> Bool { hostapi::platform() == 0 }
@@ -420,33 +417,11 @@ fn ps_rec_export(dest_path : String, fmt : Int, quality : Int, max_side : Int, g
 fn ps_rec_reuse(src_path : String, dst_path : String) -> Int {
   unsafe { c_ps_rec_reuse(str_data_ptr(src_path), src_path.length().to_int64(), str_data_ptr(dst_path), dst_path.length().to_int64()) }
 }
-fn ps_update_path(name : String) -> String {
-  unsafe { take_ps_buf(c_ps_update_path(str_data_ptr(name), name.length().to_int64())) }.to_string()
-}
-fn ps_fetch(url : String, path : String, sha256 : String, agent : String) -> Int {
-  unsafe { c_ps_fetch(
-    str_data_ptr(url), url.length().to_int64(),
-    str_data_ptr(path), path.length().to_int64(),
-    str_data_ptr(sha256), sha256.length().to_int64(),
-    str_data_ptr(agent), agent.length().to_int64(),
-  ) }
-}
-fn ps_release_signed(version : String, setup_sha : String, exe_sha : String, sig : String) -> Int {
-  unsafe { c_ps_release_signed(
-    str_data_ptr(version), version.length().to_int64(),
-    str_data_ptr(setup_sha), setup_sha.length().to_int64(),
-    str_data_ptr(exe_sha), exe_sha.length().to_int64(),
-    str_data_ptr(sig), sig.length().to_int64(),
-  ) }
-}
 fn ps_install_cli(version : String) -> Int {
   unsafe { c_ps_install_cli(str_data_ptr(version), version.length().to_int64()) }
 }
 fn ps_install_sync_meta(version : String) -> Unit {
   unsafe { c_ps_install_sync_meta(str_data_ptr(version), version.length().to_int64()) }
-}
-fn ps_swap_exe(path : String, sha256 : String) -> Int {
-  unsafe { c_ps_swap_exe(str_data_ptr(path), path.length().to_int64(), str_data_ptr(sha256), sha256.length().to_int64()) }
 }
 fn ps_open_url(s : String) -> Unit {
   if s.starts_with("https://") {

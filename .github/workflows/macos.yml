@@ -20,6 +20,8 @@ on:
       - 'scripts/check-no-moonbit-bridge.sh'
       - 'scripts/check-ui-contracts.py'
       - 'scripts/check-release.py'
+      - 'scripts/release-config.py'
+      - 'scripts/release_build.py'
       - 'packaging/pack-msix.ps1'
       - '.github/scripts/pack_ci_cas.py'
       - '.github/workflows/macos.yml'
@@ -40,6 +42,8 @@ on:
       - 'scripts/check-no-moonbit-bridge.sh'
       - 'scripts/check-ui-contracts.py'
       - 'scripts/check-release.py'
+      - 'scripts/release-config.py'
+      - 'scripts/release_build.py'
       - 'packaging/pack-msix.ps1'
       - '.github/scripts/pack_ci_cas.py'
       - '.github/workflows/macos.yml'
@@ -194,6 +198,13 @@ jobs:
       - name: Check no MoonBit bridge
         timeout-minutes: 1
         run: bash pinshot/scripts/check-no-moonbit-bridge.sh
+
+      - name: Set the release update public key
+        timeout-minutes: 1
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          PION_RELEASE_PUBKEY: ${{ vars.PION_RELEASE_PUBKEY }}
+        run: python3 pinshot/scripts/release-config.py
 
       - name: Build PinShot.app
         timeout-minutes: 3

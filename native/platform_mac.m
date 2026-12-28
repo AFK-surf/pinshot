@@ -2,6 +2,7 @@
 #import "mac_platform.h"
 #import <AVFoundation/AVFoundation.h>
 #import <Carbon/Carbon.h>
+#import <Security/Security.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <sys/file.h>
 #import <mach/mach.h>
@@ -934,3 +935,69 @@ void ps_hit_inset(int32_t wid, int32_t l, int32_t t, int32_t r, int32_t b) {
 }
 int32_t ps_install_cli(const uint8_t *version, int64_t version_len) { (void)version; (void)version_len; return 0; }
 void ps_install_sync_meta(const uint8_t *version, int64_t version_len) { (void)version; (void)version_len; }
+
+// Desktop update scheduling and signed-bundle eligibility.
+#define PS_TEAM "D9AAN3VJK8"
+static NSString *installedApp(void) {
+  NSString *path = NSBundle.mainBundle.bundlePath;
+  return [path.pathExtension isEqualToString:@"app"] ? path : nil;
+}
+
+static SecRequirementRef productionSignerRequirement(void) {
+  SecRequirementRef req = NULL;
+  SecRequirementCreateWithString(CFSTR("anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and "
+                                       "certificate leaf[field.1.2.840.113635.100.6.1.13] and "
+                                       "certificate leaf[subject.OU] = \"" PS_TEAM "\""),
+                                 kSecCSDefaultFlags, &req);
+  return req;
+}
+
+static BOOL isProductionSignedSelf(void) {
+  static int cached = -1;
+  if (cached >= 0) return cached != 0;
+  SecCodeRef me = NULL;
+  SecRequirementRef req = productionSignerRequirement();
+  BOOL ok = req && SecCodeCopySelf(kSecCSDefaultFlags, &me) == errSecSuccess &&
+            SecCodeCheckValidity(me, kSecCSDefaultFlags, req) == errSecSuccess;
+  if (req) CFRelease(req);
+  if (me) CFRelease(me);
+  cached = ok ? 1 : 0;
+  return ok;
+}
+
+static BOOL testHooksAllowed(void) {
+  return ps_test_run() && !isProductionSignedSelf();
+}
+
+int32_t ps_install_kind(void) {
+  if (!installedApp()) return 3;
+  if (isProductionSignedSelf()) return 0;
+  if (testHooksAllowed()) return getenv("PINSHOT_UPDATE_URL") ? 0 : 3;
+  return 3;
+}
+
+int32_t ps_idle_ms(void) {
+  double s = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType);
+  if (!(s >= 0)) return 0;
+  return s * 1000 >= 0x7FFFFFFF ? 0x7FFFFFFF : (int32_t)(s * 1000);
+}
+
+void ps_update_ticks(int32_t first_ms, int32_t every_ms) {
+  static dispatch_source_t timer;
+  if (every_ms <= 0) {
+    if (timer) dispatch_source_cancel(timer);
+    timer = nil;
+    return;
+  }
+  if (timer) return;
+  timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+  dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)first_ms * NSEC_PER_MSEC),
+                            (uint64_t)every_ms * NSEC_PER_MSEC, NSEC_PER_SEC);
+  dispatch_source_set_event_handler(timer, ^{
+    mb_post("ps", "{\"do\":\"update-tick\"}", 20, NULL, 0);
+  });
+  dispatch_resume(timer);
+}
+
+int32_t ps_update_test_allowed(void) { return testHooksAllowed(); }
+void ps_run_handover(void) {}

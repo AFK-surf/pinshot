@@ -1,24 +1,38 @@
+import "fetch"
 import "json"
 import "signals"
 import "ui"
+import "updater"
+import "updater_sys"
 import "view"
 
 fn download_base() -> String {
   let here = ui::env("PINSHOT_UPDATE_URL")
-  if test_run() && here != "" {
+  if update_test() && here != "" {
     here
   } else {
     "https://pin-shot.pages.dev/dl/"
   }
 }
 
-// (what a release is downloaded as here: the Windows executable, or on macOS the zip of PinShot.app)
-fn release_file() -> String {
-  if is_mac() {
-    "PinShot-mac.zip"
-  } else {
-    "pinshot.exe"
-  }
+fn update_platform(mac : Bool) -> String {
+  if mac { "macos-aarch64" } else { "windows-x86_64" }
+}
+
+fn release_file(mac : Bool) -> String {
+  if mac { "PinShot-mac.zip" } else { "pinshot.exe" }
+}
+
+fn update_feed_name(mac : Bool) -> String {
+  "latest-" + update_platform(mac) + ".json"
+}
+
+fn update_archive_name(mac : Bool, build : Int64) -> String {
+  update_platform(mac) + "-" + build.to_string() + "-" + release_file(mac)
+}
+
+fn update_test() -> Bool {
+  unsafe { ps_update_test_allowed() } != 0
 }
 
 fn test_run() -> Bool {
@@ -26,7 +40,7 @@ fn test_run() -> Bool {
 }
 
 fn update_now_test() -> Bool {
-  test_run() && ui::env("PINSHOT_TEST_UPDATE_NOW") != ""
+  update_test() && ui::env("PINSHOT_TEST_UPDATE_NOW") != ""
 }
 
 let site_url : String = "https://pin-shot.pages.dev"
@@ -45,52 +59,9 @@ enum Update {
 
 let update : signals::Signal[Update] = signals::signal_by(Update::Unasked, same=fn(a, b) { a == b })
 
-#derive(Eq)
-struct Release {
-  version : String
-  setup_sha : String
-  exe_sha : String
-}
+let release : signals::Ref[Option[UpdateRelease]] = signals::ref_new(None)
 
-fn plain_version(v : String) -> Bool {
-  let parts = v.split(".")
-  if parts.length() < 2 || parts.length() > 4 {
-    return false
-  }
-  for p in parts {
-    if p.length() == 0 || p.length() > 9 {
-      return false
-    }
-    let mut i = 0
-    while i < p.length() {
-      let c = p.code_unit_at(i)
-      if c < 48 || c > 57 {
-        return false
-      }
-      i += 1
-    }
-  }
-  true
-}
-
-fn plain_sha(h : String) -> Bool {
-  if h.length() != 64 {
-    return false
-  }
-  let mut i = 0
-  while i < h.length() {
-    let c = h.code_unit_at(i)
-    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
-      return false
-    }
-    i += 1
-  }
-  true
-}
-
-let release : signals::Ref[Option[Release]] = signals::ref_new(None)
-
-let update_file : signals::Ref[String] = signals::ref_new("")
+let update_file : signals::Ref[Option[UpdateStage]] = signals::ref_new(None)
 
 let update_asked : signals::Ref[Bool] = signals::ref_new(false)
 
@@ -133,32 +104,6 @@ fn set_last_checked(at : Double) -> Unit {
   let _ = ps_write_file(update_state_path(), json_stringify(json_obj_map(o)).to_bytes())
 }
 
-fn version_parts(v : String) -> Array[Int] {
-  let out : Array[Int] = []
-  for p in v.trim().split(".") {
-    out.push(parse_int_or(p, 0))
-  }
-  out
-}
-
-fn newer(a : String, b : String) -> Bool {
-  let x = version_parts(a)
-  let y = version_parts(b)
-  let n = if x.length() > y.length() { x.length() } else { y.length() }
-  for i in 0..<n {
-    let p = if i < x.length() { x[i] } else { 0 }
-    let q = if i < y.length() { y[i] } else { 0 }
-    if p != q {
-      return p > q
-    }
-  }
-  false
-}
-
-fn agent() -> String {
-  "PinShot/" + app_version + (if is_mac() { " (macOS)" } else { " (Windows)" })
-}
-
 fn update_busy() -> Bool {
   match update.untracked() {
     Checking | Fetching(_, _) | Installing => true
@@ -178,7 +123,11 @@ fn start_updates(updated : Bool, installed~ : Bool = false) -> Unit {
   if !updates_here() || (test_run() && ui::env("PINSHOT_UPDATE_URL") == "") {
     return
   }
-  unsafe { ps_update_cleanup() }
+  let mac = is_mac()
+  if update_target(mac) is Some(target) {
+    clear_update_stage(target)
+    if !mac { let _ = updater_sys::rm_rf(target + ".old") }
+  }
   if updated {
     log("update: now \{app_version}")
     ps_tray_note(tr("PinShot 已更新到 ") + app_version, tr("点这里打开设置。"))
@@ -221,155 +170,308 @@ fn update_tick() -> Unit {
   }
 }
 
+struct UpdateStage {
+  target : String
+  directory : String
+  archive : String
+  build : Int64
+}
+
+struct UpdateRelease {
+  version : String
+  build : Int64
+  file : String
+  sha256 : String
+  size : Int64
+}
+
+enum UpdateJob {
+  ReadFeed(String, String, Bool)
+  Download(String, UpdateRelease, Bool)
+}
+
+enum UpdateReply {
+  Feed(Result[Option[UpdateRelease], String])
+  Downloaded(Result[UpdateStage, String])
+}
+
+struct UpdateWorker {
+  mut worker : Option[ui::Worker[UpdateJob, UpdateReply]]
+}
+
+let update_worker : UpdateWorker = UpdateWorker::{ worker: None }
+
+fn update_worker_start(w : World, s : Scope) -> Unit {
+  let (worker, ctx) : (ui::Worker[UpdateJob, UpdateReply], ui::WorkerCtx[UpdateJob, UpdateReply]) = ui::Worker::pair()
+  update_worker.worker = Some(worker)
+  worker.bind(update_told)
+  spawn(s, fn() -> Unit {
+    ctx.run_loop(fn(job : UpdateJob, emit : (UpdateReply) -> Unit) {
+      match job {
+        ReadFeed(base, key, mac) => emit(UpdateReply::Feed(read_update_feed(w, base, key, mac)))
+        Download(base, artifact, mac) => emit(UpdateReply::Downloaded(stage_update(base, artifact, mac)))
+      }
+    })
+  })
+}
+
+fn update_worker_stop() -> Unit {
+  if update_worker.worker is Some(worker) { worker.close() }
+  update_worker.worker = None
+}
+
+fn send_update_job(job : UpdateJob) -> Bool {
+  match update_worker.worker {
+    Some(worker) => worker.send(job)
+    None => false
+  }
+}
+
+fn update_key_ring(key : String) -> Result[updater::KeyRing, String] {
+  if key == "" { return Err("更新签名公钥未配置") }
+  match updater::KeyRing::from_base64_keys([key]) {
+    Ok(ring) => Ok(ring)
+    Err(_) => Err("更新签名公钥无效")
+  }
+}
+
 fn check_update(asked : Bool) -> Unit {
-  if !updates_here() || update_busy() {
-    return
-  }
-  if update.untracked() is Ready(_) {
-    return
-  }
+  if !updates_here() || update_busy() || update.untracked() is Ready(_) { return }
+  let test_key = if update_test() { ui::env("PINSHOT_TEST_RELEASE_KEY") } else { "" }
+  let key = if test_key != "" { test_key } else { release_public_key }
+  release.v = None
   update_asked.v = asked
   last_tried.v = ps_epoch_s()
-  if ps_fetch(download_base() + "latest.json", "", "", agent()) == 1 {
+  if send_update_job(UpdateJob::ReadFeed(download_base(), key, is_mac())) {
     update.set(Checking)
   } else {
     update.set(Failed("正在下载，请稍后再试"))
   }
 }
 
-fn update_told(what : String, o : Array[json::JsonField], body : Option[Bytes]) -> Unit {
-  let ok = jbool(o, "ok", false)
-  match what {
-    "fetching" => {
-      let v = match update.untracked() {
-        Update::Fetching(v, _) => v
-        _ => return
-      }
-      let total = jnum(o, "total", 0.0)
-      let pct = if total > 0.0 { (jnum(o, "got", 0.0) * 100.0 / total).to_int() } else { -1 }
-      update.set(Update::Fetching(v, pct))
-    }
-    "fetched" =>
-      match update.untracked() {
-        Update::Checking => if ok { latest_read(body) } else { fetch_failed(o, "检查更新失败") }
-        Update::Fetching(v, _) =>
-          if ok {
-            log("update: \{v} downloaded")
-            ready_at.v = ps_epoch_s()
-            ready_noted.v = false
-            update.set(Update::Ready(v))
-            if update_asked.v {
-              install_update()
-            } else {
-              install_when_idle()
-            }
-          } else {
-            fetch_failed(o, "下载更新失败")
-          }
-        _ => ()
-      }
-    _ => ()
+fn read_update_feed(w : World, base : String, key : String, mac : Bool) -> Result[Option[UpdateRelease], String] {
+  let ring = update_key_ring(key)?
+  if !base.starts_with("https://") { return Err("更新地址必须使用 HTTPS") }
+  let request = fetch::minimal("GET", base + update_feed_name(mac))
+  fetch::use_system_proxy(request)
+  request.connect_timeout_ms = 15000
+  request.read_timeout_ms = 15000
+  request.timeout_ms = 30000
+  request.max_body_bytes = 1048576L
+  match fetch::send(w, request) {
+    Ok(response) if response.status == 200 => verify_update_feed(response.body.to_string(), ring, mac)
+    _ => Err("检查更新失败，请检查网络")
   }
 }
 
-fn fetch_failed(o : Array[json::JsonField], head : String) -> Unit {
-  let why = jstr(o, "error", "")
-  log("update: \{head}: \{why}")
-  update.set(
-    Update::Failed(
-      match why {
-        "checksum" => "下载的文件校验失败"
-        "cannot write" => "无法写入程序所在的文件夹"
-        s if s.starts_with("http ") => head
-        _ => if head == "下载更新失败" { "下载更新失败，请检查网络" } else { "检查更新失败，请检查网络" }
-      },
-    ),
+fn verify_update_feed(text : String, ring : updater::KeyRing, mac : Bool) -> Result[Option[UpdateRelease], String] {
+  let policy = updater::VerifyPolicy::new(
+    "pinshot", app_version, expected_channel="stable", target=update_platform(mac),
+    current_os=updater_sys::os_version(),
   )
+  match updater::verify_desktop_feed(text, ring, policy) {
+    Err(e) => {
+      log("update: rejected manifest: " + e.to_string())
+      Err("检查更新失败")
+    }
+    Ok(updater::UpdateDecision::UpdateAvailable(artifact)) if
+      artifact.build <= 0L || artifact.download_file != update_archive_name(mac, artifact.build) => Err("检查更新失败")
+    Ok(updater::UpdateDecision::UpToDate) => Ok(None)
+    Ok(updater::UpdateDecision::UpdateAvailable(artifact)) =>
+      Ok(Some(UpdateRelease::{
+        version: artifact.version,
+        build: artifact.build,
+        file: artifact.download_file,
+        sha256: artifact.download_sha256,
+        size: artifact.download_size,
+      }))
+  }
 }
 
-fn latest_read(body : Option[Bytes]) -> Unit {
-  let text = match body {
-    Some(b) => b.to_string()
-    None => ""
-  }
-  let o = match json_of(text) {
-    Some(json::JsonValue::JObj(o)) => o
-    _ => {
-      update.set(Update::Failed("检查更新失败"))
-      return
+fn update_told(reply : UpdateReply) -> Unit {
+  match reply {
+    Feed(result) => {
+      guard update.untracked() is Checking else { return }
+      match result {
+        Ok(None) => {
+          set_last_checked(ps_epoch_s())
+          update.set(Latest)
+        }
+        Ok(Some(artifact)) => {
+          set_last_checked(ps_epoch_s())
+          release.v = Some(artifact)
+          update.set(Found(artifact.version))
+          if !update_asked.v { download_update() }
+        }
+        Err(why) => update.set(Failed(why))
+      }
     }
-  }
-  let s = fn(k : String) { str_to_ascii_lower(jstr(o, k, "").trim()) }
-  let version = s("version")
-  if !plain_version(version) {
-    log("update: latest.json names no plain version")
-    update.set(Failed("检查更新失败"))
-    return
-  }
-  if !newer(version, app_version) {
-    set_last_checked(ps_epoch_s())
-    log("update: \{app_version} is the latest")
-    update.set(Latest)
-    return
-  }
-  // (on macOS the release's zip, named twice where Windows names its setup and its executable: signed as those are)
-  let r = if is_mac() {
-    Release::{ version, setup_sha: s("mac_sha256"), exe_sha: s("mac_sha256") }
-  } else {
-    Release::{ version, setup_sha: s("setup_sha256"), exe_sha: s("exe_sha256") }
-  }
-  let signature = s(if is_mac() { "mac_signature" } else { "signature" })
-  let signed_ok = plain_sha(r.setup_sha) &&
-    plain_sha(r.exe_sha) &&
-    ps_release_signed(version, r.setup_sha, r.exe_sha, signature) == 1
-  if !signed_ok {
-    // Fail-closed: never fall back to a download prompt or tray notification for an unverified manifest.
-    log("update: \{version} rejected (signature check failed)")
-    release.v = None
-    update.set(Failed("检查更新失败"))
-    return
-  }
-  set_last_checked(ps_epoch_s())
-  release.v = Some(r)
-  log("update: \{version} found")
-  update.set(Found(version))
-  if !update_asked.v {
-    download_update()
+    Downloaded(result) => {
+      guard update.untracked() is Fetching(v, _) else { return }
+      match result {
+        Err(why) => update.set(Failed(why))
+        Ok(stage) => {
+          update_file.v = Some(stage)
+          ready_at.v = ps_epoch_s()
+          ready_noted.v = false
+          update.set(Ready(v))
+          if update_asked.v { install_update() } else { install_when_idle() }
+        }
+      }
+    }
   }
 }
 
 fn download_update() -> Unit {
-  let r = match release.v {
-    Some(_v) => _v
-    None => { return }
-  }
-  let url = download_base() + "v\{r.version}/" + release_file()
-  let path = ps_update_path(release_file())
-  update_file.v = path
-  if path != "" &&
-    ps_fetch(url, path, r.exe_sha, agent()) == 1 {
-    log("update: downloading \{url}")
-    update.set(Fetching(r.version, -1))
+  guard release.v is Some(artifact) else { return }
+  if send_update_job(UpdateJob::Download(download_base(), artifact, is_mac())) {
+    update.set(Fetching(artifact.version, -1))
   } else {
     update.set(Failed("下载更新失败"))
   }
 }
 
+fn update_target(mac : Bool) -> Option[String] {
+  guard updater_sys::pid_exe_path(updater_sys::pid()) is Some(exe) else { return None }
+  if !mac { return Some(exe) }
+  let suffix = "/Contents/MacOS/PinShot"
+  if !exe.ends_with(".app" + suffix) { return None }
+  Some(str_slice_bytes(exe, 0, exe.length() - suffix.length()))
+}
+
+fn clear_update_stage(target : String) -> Unit {
+  let _ = updater_sys::rm_rf(target + ".update")
+}
+
+fn prepare_update_stage(target : String) -> Option[String] {
+  clear_update_stage(target)
+  let directory = target + ".update"
+  if updater_sys::exists(directory) || !updater_sys::mkdir_p(directory) {
+    return None
+  }
+  Some(directory)
+}
+
+fn stage_update(base : String, artifact : UpdateRelease, mac : Bool) -> Result[UpdateStage, String] {
+  if !base.starts_with("https://") { return Err("更新地址必须使用 HTTPS") }
+  guard update_target(mac) is Some(target) else { return Err("无法写入程序所在的文件夹") }
+  guard prepare_update_stage(target) is Some(directory) else { return Err("无法写入程序所在的文件夹") }
+  let archive = directory + (if mac { "/" } else { "\\" }) + release_file(mac)
+  match updater_sys::http_download(base + artifact.file, archive, expected_size=artifact.size) {
+    Err(why) => {
+      log("update: download failed: " + why)
+      let _ = updater_sys::rm_rf(directory)
+      Err("下载更新失败，请检查网络")
+    }
+    Ok(_) => {
+      if !update_archive_matches(archive, artifact.sha256) {
+        let _ = updater_sys::rm_rf(directory)
+        return Err("下载的文件校验失败")
+      }
+      Ok(UpdateStage::{ target, directory, archive, build: artifact.build })
+    }
+  }
+}
+
+fn update_archive_matches(path : String, hash : String) -> Bool {
+  updater_sys::file_sha256(path) == Some(hash)
+}
+
+fn update_replace_windows(target : String, staged : String, backup : String) -> Bool {
+  if !updater_sys::rename_retry(target, backup) { return false }
+  if updater_sys::rename_retry(staged, target) { return true }
+  if !updater_sys::rename_retry(backup, target) { log("update: original executable remains at " + backup) }
+  false
+}
+
+fn update_replace_mac(target : String, staged : String) -> Result[Unit, String] {
+  updater_sys::atomic_swap(target, staged)
+}
+
+fn verify_mac_update(stage : UpdateStage, fresh : String, require_signed : Bool) -> Result[Unit, String] {
+  updater_sys::mac_verify_bundle(fresh, stage.target, stage.build, 0L, require_signed)
+}
+
+fn install_mac_update(stage : UpdateStage, test : Bool) -> Result[Unit, String] {
+  let result = updater_sys::run_capture(
+    "/bin/sh", ["sh", "-c", "exec /usr/bin/ditto -x -k \"$1\" \"$2\" 2>&1", "pinshot-update", stage.archive, stage.directory],
+    30000L,
+  )
+  match result {
+    Ok(run) => {
+      if run.exit_code != 0 { return Err(run.output.to_string()) }
+    }
+    Err(_) => return Err("could not unpack the update archive")
+  }
+  let fresh = stage.directory + "/PinShot.app"
+  verify_mac_update(stage, fresh, !test)?
+  updater_sys::strip_quarantine(fresh)?
+  update_replace_mac(stage.target, fresh)?
+  let script = if test {
+    "while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; /bin/rm -rf -- \"$3\"; exec \"$2/Contents/MacOS/PinShot\" --updated"
+  } else {
+    "while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; /bin/rm -rf -- \"$3\"; exec /usr/bin/open -n \"$2\" --args --updated"
+  }
+  match updater_sys::spawn_detached(
+    "/bin/sh", ["sh", "-c", script, "pinshot-update", updater_sys::pid().to_string(), stage.target, stage.directory],
+  ) {
+    Ok(_) => {
+      updater_sys::exit_process(0)
+      Ok(())
+    }
+    Err(why) => {
+      match update_replace_mac(stage.target, fresh) {
+        Ok(_) => Err(why)
+        Err(rollback) => Err(why + "; rollback failed: " + rollback)
+      }
+    }
+  }
+}
+
+fn install_windows_update(stage : UpdateStage) -> Result[Unit, String] {
+  let backup = stage.target + ".old"
+  if !update_replace_windows(stage.target, stage.archive, backup) { return Err("could not replace executable") }
+  unsafe { ps_run_handover() }
+  match updater_sys::spawn_detached(stage.target, [stage.target, "--updated"]) {
+    Ok(_) => {
+      let _ = updater_sys::rm_rf(stage.directory)
+      updater_sys::exit_process(0)
+    }
+    Err(why) => {
+      if updater_sys::rename_retry(stage.target, stage.archive) &&
+        updater_sys::rename_retry(backup, stage.target) {
+        let _ = updater_sys::spawn_detached(stage.target, [stage.target])
+      } else {
+        log("update: original executable remains at " + backup)
+      }
+      log("update: restart failed: " + why)
+      updater_sys::exit_process(1)
+    }
+  }
+  Ok(())
+}
+
 fn install_update() -> Unit {
   guard update.untracked() is Ready(v) else { return }
-  let r = match release.v {
-    Some(_v) => _v
-    None => { return }
-  }
-  log("update: installing \{v}")
+  guard release.v is Some(artifact) && update_file.v is Some(stage) else { return }
+  update_file.v = None
   update.set(Installing)
-  let done = ps_swap_exe(update_file.v, r.exe_sha)
-  if done == -1 {
-    log("update: \{v} is not the file signed")
+  if !update_archive_matches(stage.archive, artifact.sha256) {
+    let _ = updater_sys::rm_rf(stage.directory)
     update.set(Failed("下载的文件校验失败"))
-  } else if done != 1 {
-    log("update: could not install \{v}")
-    update.set(Failed("无法安装更新"))
+    return
+  }
+  log("update: installing " + v)
+  let mac = is_mac()
+  match if mac { install_mac_update(stage, update_test() && ui::env("PINSHOT_TEST_ANY_SIGNER") != "") }
+      else { install_windows_update(stage) } {
+    Ok(_) => ()
+    Err(why) => {
+      // Keep the staged bundle if the installed bundle could not be restored.
+      if !why.contains("rollback failed") { let _ = updater_sys::rm_rf(stage.directory) }
+      log("update: install failed: " + why)
+      update.set(Failed("无法安装更新"))
+    }
   }
 }
 

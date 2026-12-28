@@ -1,11 +1,11 @@
-param([string]$Version = "", [switch]$NoMac)
+param([string]$Version = "", [switch]$NoMac, [switch]$FreezeLegacyFeed)
 # Puts a release's downloads in the R2 bucket `pinshot`
 # and the download page (site/) on Cloudflare Pages: https://pin-shot.pages.dev. PinShot on Windows is a single
 # self-installing executable (out/Release/pinshot.exe); it is uploaded as pinshot.exe (and mirrored as PinShot-Setup*.exe
 # with matching setup_sha256 so existing <= 1.0.24 Inno Setup installs upgrade seamlessly via /UPDATE into the
 # single-file install), along with signed latest.json (packaging/sign-release.ps1, key in $env:PINSHOT_SIGN_KEY).
 # The macOS build is the tag's: PinShot-mac.dmg (for website/user downloads) and PinShot-mac.zip (for in-app auto-update
-# via native/update_mac.m), both signed with AFK AI's Developer ID and notarized by the macOS package workflow and
+# via the desktop updater), both signed with Developer ID and notarized by the macOS package workflow and
 # attached to the GitHub release v<version> (gh, logged in), waited for here, uploaded to R2 and recorded in latest.json
 # with mac_sha256 / mac_signature (for the zip) and mac_dmg / mac_dmg_sha256 (for the dmg) (-NoMac: Windows alone).
 $ErrorActionPreference = 'Stop'
@@ -62,14 +62,16 @@ $latest = @{
   exe = $exeSize
   setup_sha256 = $exeSha
   exe_sha256 = $exeSha
-  signature = & $signScript -Version $Version -SetupSha $exeSha -ExeSha $exeSha
+  signature = if (-not $FreezeLegacyFeed) { & $signScript -Version $Version -SetupSha $exeSha -ExeSha $exeSha }
 }
 if ($mac) {
-  # (the zip named as both files Windows names: what update_mac.m checks the signature of)
+  # Legacy clients verify the ZIP hash in both signed hash fields.
   $macSha = (Get-FileHash -Algorithm SHA256 $mac).Hash.ToLower()
   $latest.mac = (Get-Item $mac).Length
   $latest.mac_sha256 = $macSha
-  $latest.mac_signature = & $signScript -Version $Version -SetupSha $macSha -ExeSha $macSha
+  if (-not $FreezeLegacyFeed) {
+    $latest.mac_signature = & $signScript -Version $Version -SetupSha $macSha -ExeSha $macSha
+  }
 }
 if ($macDmg) {
   $latest.mac_dmg = (Get-Item $macDmg).Length
@@ -90,7 +92,14 @@ if ($macDmg) {
   Put $macDmg "v$Version/PinShot-mac.dmg" "application/x-apple-diskimage"
   Put $macDmg "PinShot-mac.dmg" "application/x-apple-diskimage"
 }
-Put $json "latest.json" "application/json"
+if (-not $FreezeLegacyFeed) {
+  Put $json "latest.json" "application/json"
+}
+$latest.Remove('signature')
+$latest.Remove('mac_signature')
+$latest | ConvertTo-Json -Compress |
+  Set-Content -NoNewline -Encoding ascii $json
+Put $json "download.json" "application/json"
 
 Push-Location (Join-Path $repo 'site')
 try {

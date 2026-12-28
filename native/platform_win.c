@@ -3043,3 +3043,36 @@ void ps_update_region_frame(HWND hwnd, int rx, int ry, int rw, int rh, COLORREF 
   DeleteDC(mem);
   ReleaseDC(NULL, scr);
 }
+
+// Desktop update scheduling and Store eligibility.
+int32_t ps_install_kind(void) {
+  return ps_packaged() ? 2 : 0;
+}
+
+int32_t ps_idle_ms(void) {
+  LASTINPUTINFO li;
+  li.cbSize = sizeof li;
+  if (!GetLastInputInfo(&li)) return 0;
+  // (a DWORD's difference, right across GetTickCount's wrap; past 24.8 days, as long as an Int says)
+  DWORD idle = GetTickCount() - li.dwTime;
+  return idle > 0x7FFFFFFFu ? 0x7FFFFFFF : (int32_t)idle;
+}
+
+static void CALLBACK update_tick(void *arg, BOOLEAN fired) {
+  (void)arg;
+  (void)fired;
+  ps_tell("{\"do\":\"update-tick\"}");
+}
+
+void ps_update_ticks(int32_t first_ms, int32_t every_ms) {
+  static HANDLE timer;
+  if (every_ms <= 0) {
+    if (timer) DeleteTimerQueueTimer(NULL, timer, NULL);
+    timer = NULL;
+    return;
+  }
+  if (timer) return;
+  if (!CreateTimerQueueTimer(&timer, NULL, update_tick, NULL, (DWORD)first_ms, (DWORD)every_ms, WT_EXECUTEDEFAULT))
+    timer = NULL;
+}
+int32_t ps_update_test_allowed(void) { return ps_test_run(); }

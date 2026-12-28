@@ -1,0 +1,2 @@
+// Release packaging injects the public key. Local builds fail closed.
+let release_public_key : String = ""
