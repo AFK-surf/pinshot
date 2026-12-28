@@ -20,6 +20,9 @@ on:
       - 'scripts/check-no-moonbit-bridge.sh'
       - 'scripts/check-ui-contracts.py'
       - 'scripts/check-release.py'
+      - 'scripts/publish_feeds.py'
+      - 'scripts/test-publish-feeds.py'
+      - '.github/workflows/release.yml'
       - 'scripts/release-config.py'
       - 'scripts/release_build.py'
       - 'packaging/pack-msix.ps1'
@@ -42,6 +45,9 @@ on:
       - 'scripts/check-no-moonbit-bridge.sh'
       - 'scripts/check-ui-contracts.py'
       - 'scripts/check-release.py'
+      - 'scripts/publish_feeds.py'
+      - 'scripts/test-publish-feeds.py'
+      - '.github/workflows/release.yml'
       - 'scripts/release-config.py'
       - 'scripts/release_build.py'
       - 'packaging/pack-msix.ps1'
@@ -92,6 +98,7 @@ jobs:
         run: |
           python3 pinshot/scripts/check-ui-contracts.py
           python3 pinshot/scripts/check-release.py
+          PATH="$(brew --prefix openssl@3)/bin:$PATH" python3 -B pinshot/scripts/test-publish-feeds.py -v
 
       # (the compiler AFK-surf/pion's CI built and published for PION_SHA, a few seconds; fail-open: on a miss pionc2 is
       # bootstrapped from source below, or taken from this workflow's own cache of it)

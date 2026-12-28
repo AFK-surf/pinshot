@@ -101,7 +101,8 @@ jobs:
   # The key and Cloudflare's token are the `release` environment's alone: a v* tag's run, once its reviewer has
   # approved it.
   publish:
-    needs: release
+    needs: [release, publish-unified]
+    if: needs.publish-unified.outputs.ready == 'true' || needs.publish-unified.outputs.legacy_frozen == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     environment: release
@@ -127,7 +128,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           GH_TOKEN: ${{ github.token }}
-          FREEZE_LEGACY_FEED: ${{ vars.PINSHOT_FREEZE_LEGACY_FEED }}
+          FREEZE_LEGACY_FEED: ${{ needs.publish-unified.outputs.legacy_frozen }}
         run: |
           if (-not $env:SIGN_KEY -or -not $env:CLOUDFLARE_API_TOKEN) { throw "the release environment has no PINSHOT_SIGN_KEY or CLOUDFLARE_API_TOKEN" }
           $version = $env:GITHUB_REF_NAME -replace '^v', ''
@@ -161,6 +162,9 @@ jobs:
 
   publish-unified:
     needs: release
+    outputs:
+      ready: ${{ steps.configured.outputs.ready }}
+      legacy_frozen: ${{ steps.configured.outputs.legacy_frozen }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     environment: release
@@ -170,16 +174,27 @@ jobs:
       - name: Check update publishing configuration
         id: configured
         env:
+          FREEZE_LEGACY_FEED: ${{ vars.PINSHOT_FREEZE_LEGACY_FEED }}
           SIGNING_SEED: ${{ secrets.PION_RELEASE_ED25519_SEED }}
           PION_RELEASE_PUBKEY: ${{ vars.PION_RELEASE_PUBKEY }}
           PION_RELEASE_CONFIG: ${{ vars.PION_RELEASE_CONFIG }}
+          PION_RELEASE_PREV_PUBKEY: ${{ vars.PION_RELEASE_PREV_PUBKEY }}
           R2_ACCESS_KEY: ${{ secrets.PION_RELEASE_S3_ACCESS_KEY_ID }}
           R2_SECRET_KEY: ${{ secrets.PION_RELEASE_S3_SECRET_ACCESS_KEY }}
         run: |
+          if [[ "$FREEZE_LEGACY_FEED" == true ]]; then
+            echo "legacy_frozen=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ -z "$SIGNING_SEED" && -z "$PION_RELEASE_PUBKEY" && -z "$PION_RELEASE_CONFIG" &&
+                -z "$R2_ACCESS_KEY" && -z "$R2_SECRET_KEY" && -z "$PION_RELEASE_PREV_PUBKEY" ]]; then
+            echo "::notice title=Unified updates skipped::No unified publishing configuration. The legacy feed will not advance."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ -z "$SIGNING_SEED" || -z "$PION_RELEASE_PUBKEY" || -z "$PION_RELEASE_CONFIG" ||
                 -z "$R2_ACCESS_KEY" || -z "$R2_SECRET_KEY" ]]; then
-            echo "::notice title=Unified updates skipped::The Ed25519 or R2 publishing configuration is incomplete."
-            exit 0
+            echo "::error::The Ed25519 or R2 publishing configuration is incomplete."
+            exit 1
           fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
@@ -206,8 +221,8 @@ jobs:
             echo "::error::The pinned Pion release toolchain is unavailable."
             exit 1
           fi
-          git clone --depth 1 --branch pion_release-v0.1.0 https://github.com/AFK-surf/pion-native.git "$RUNNER_TEMP/pion-native"
-          test "$(git -C "$RUNNER_TEMP/pion-native" rev-parse HEAD)" = de6f5dc4c086db51a6612f6213382a3849529b23
+          git clone --depth 1 --branch pion_release-v0.1.1 https://github.com/AFK-surf/pion-native.git "$RUNNER_TEMP/pion-native"
+          test "$(git -C "$RUNNER_TEMP/pion-native" rev-parse HEAD)" = 3cffac0134a2669824eec54f591eff14a90b82d2
           "$TOOLCHAIN/bin/pionc" build --release --locked "$RUNNER_TEMP/pion-native/packages/pion_release" -o "$RUNNER_TEMP/pion-release"
       - name: Publish and verify both Ed25519 feeds
         if: steps.configured.outputs.ready == 'true'
@@ -215,10 +230,10 @@ jobs:
           PION_RELEASE_ED25519_SEED: ${{ secrets.PION_RELEASE_ED25519_SEED }}
           PION_RELEASE_PUBKEY: ${{ vars.PION_RELEASE_PUBKEY }}
           PION_RELEASE_CONFIG: ${{ vars.PION_RELEASE_CONFIG }}
-          PION_RELEASE_INITIAL: ${{ vars.PION_RELEASE_INITIAL }}
+          PION_RELEASE_PREV_PUBKEY: ${{ vars.PION_RELEASE_PREV_PUBKEY }}
           AWS_ACCESS_KEY_ID: ${{ secrets.PION_RELEASE_S3_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.PION_RELEASE_S3_SECRET_ACCESS_KEY }}
-        run: bash scripts/publish-feeds.sh "$RUNNER_TEMP/pion-release" assets "$GITHUB_REF_NAME"
+        run: python3 -B scripts/publish_feeds.py "$RUNNER_TEMP/pion-release" assets "$GITHUB_REF_NAME"
       - name: Check 60s duration target
         if: always()
         run: |
