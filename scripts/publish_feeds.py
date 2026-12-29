@@ -20,8 +20,8 @@ MANIFEST_LIMIT = 1024 * 1024
 MAX_BUILD = 2**53 - 1
 PUBLIC_BASE = "https://pin-shot.pages.dev/dl"
 PLATFORMS = (
-    ("macos", "aarch64", "PinShot-mac.zip", "15.0"),
-    ("windows", "x86_64", "pinshot.exe", "10.0.19041"),
+    ("macos", "aarch64", "PinShot-mac.zip", "15.0", "mac-zip"),
+    ("windows", "x86_64", "pinshot.exe", "10.0.19041", "binary"),
 )
 
 
@@ -101,7 +101,7 @@ def publish_feeds(publisher, assets, tag, env):
         keys[hashlib.sha256(key).hexdigest()[:16]] = key
 
 
-    for _, _, name, _ in PLATFORMS:
+    for _, _, name, _, _ in PLATFORMS:
         if not (assets / name).is_file():
             raise ValueError(f"Missing release asset {name}")
 
@@ -109,7 +109,7 @@ def publish_feeds(publisher, assets, tag, env):
         config_path = Path(directory) / "release.json"
         config_path.write_text(json.dumps(config), encoding="utf-8")
         metadata = Path(directory) / "build.json"
-        for os_name, arch, name, min_os in PLATFORMS:
+        for os_name, arch, name, min_os, delta_mode in PLATFORMS:
             platform = f"{os_name}-{arch}"
             archive = assets / name
             try:
@@ -141,6 +141,8 @@ def publish_feeds(publisher, assets, tag, env):
                 command.extend(["--prev-pubkey", previous])
             if body is None:
                 command.append("--initial")
+            else:
+                command.extend(["--delta-mode", delta_mode, "--delta-deadline-sec", "15"])
             try:
                 subprocess.run(command, env=env, check=True)
             except subprocess.CalledProcessError as error:

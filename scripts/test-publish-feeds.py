@@ -45,12 +45,14 @@ class PublishFeedsTest(unittest.TestCase):
         der = subprocess.check_output(["openssl", "pkey", "-in", path, "-pubout", "-outform", "DER"])
         return base64.b64encode(der[-32:]).decode()
 
-    def manifest(self, archive, *, build=BUILD, artifact=None, key_name="current"):
+    def manifest(self, archive, *, version=VERSION, build=BUILD, artifact=None, key_name="current", extra_signed=None, extra_outer=None):
         artifact = archive.read_bytes() if artifact is None else artifact
         platform = "macos-aarch64" if archive.name == MAC else "windows-x86_64"
-        signed = dict(kind="pinshot", channel="stable", version=VERSION, build=build,
+        signed = dict(kind="pinshot", channel="stable", version=version, build=build,
                       file=f"{platform}-{build}-{archive.name}", size=len(artifact),
                       sha256=hashlib.sha256(artifact).hexdigest())
+        if extra_signed:
+            signed.update(extra_signed)
         payload = json.dumps(signed, separators=(",", ":"), sort_keys=True).encode()
         payload_path = self.root / "payload"
         payload_path.write_bytes(payload)
@@ -64,6 +66,8 @@ class PublishFeedsTest(unittest.TestCase):
             "release": base64.b64encode(payload).decode(),
             "signature": base64.b64encode(signature).decode(),
         })
+        if extra_outer:
+            manifest.update(extra_outer)
         return json.dumps(manifest).encode()
 
     def archive(self, name):
@@ -119,6 +123,7 @@ class PublishFeedsTest(unittest.TestCase):
                 return real_run(command, **kwargs)
             platform = f"{command[3]}-{command[4]}"
             self.assertIn("--initial", command)
+            self.assertNotIn("--delta-mode", command)
             self.assertNotIn("--prev-pubkey", command)
             metadata = json.loads(Path(command[5]).read_text())
             self.assertEqual(metadata["build"], BUILD)
@@ -184,9 +189,13 @@ class PublishFeedsTest(unittest.TestCase):
                 self.env["PION_RELEASE_PREV_PUBKEY"] = self.previous_key
                 self.publish()
         self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[0][-2:], ["--prev-pubkey", self.previous_key])
+        self.assertEqual(
+            calls[0][-6:],
+            ["--prev-pubkey", self.previous_key, "--delta-mode", "mac-zip", "--delta-deadline-sec", "15"],
+        )
         self.assertEqual(calls[1][-3:], ["--prev-pubkey", self.previous_key, "--initial"])
         self.assertNotIn("--initial", calls[0])
+        self.assertNotIn("--delta-mode", calls[1])
 
     def test_invalid_or_duplicate_keys(self):
         for key in (self.public_key, base64.b64encode(b"short").decode()):
@@ -208,6 +217,125 @@ class PublishFeedsTest(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "HTTP 503"):
                             feeds.read_manifest(url)
                     self.assertEqual(open_manifest.call_args.args[0].get_header("User-agent"), "pinshot-release/1.0")
+
+    def test_incremental_publish_enables_platform_delta_modes(self):
+        prev_version, next_version = "1.0.69", "1.0.70"
+        prev_build = feeds.release_build(prev_version)
+        next_build = feeds.release_build(next_version)
+        self.assertGreater(prev_build, 2**31 - 1)
+        self.assertGreater(next_build, prev_build)
+        self.assertEqual((prev_build, next_build), (10_000_000_069, 10_000_000_070))
+
+        live = {
+            "latest-macos-aarch64.json": self.manifest(
+                self.assets / MAC,
+                version=prev_version,
+                build=prev_build,
+                extra_signed={
+                    "raw": {"size": 100, "sha256": "a" * 64},
+                    "deltas": [{
+                        "from": prev_build - 1,
+                        "file": f"macos-aarch64-{prev_build}-from-{prev_build - 1}.sfdelta",
+                        "size": 10,
+                        "sha256": "b" * 64,
+                    }],
+                },
+                extra_outer={
+                    "raw": {"size": 100, "sha256": "a" * 64},
+                    "deltas": [{
+                        "from": prev_build - 1,
+                        "file": f"macos-aarch64-{prev_build}-from-{prev_build - 1}.sfdelta",
+                        "size": 10,
+                        "sha256": "b" * 64,
+                    }],
+                },
+            ),
+            "latest-windows-x86_64.json": self.manifest(
+                self.assets / WIN,
+                version=prev_version,
+                build=prev_build,
+                extra_signed={
+                    "raw": {"size": 100, "sha256": "a" * 64},
+                    "deltas": [{
+                        "from": prev_build - 1,
+                        "file": f"windows-x86_64-{prev_build}-from-{prev_build - 1}.sfdelta",
+                        "size": 10,
+                        "sha256": "b" * 64,
+                    }],
+                },
+                extra_outer={
+                    "raw": {"size": 100, "sha256": "a" * 64},
+                    "deltas": [{
+                        "from": prev_build - 1,
+                        "file": f"windows-x86_64-{prev_build}-from-{prev_build - 1}.sfdelta",
+                        "size": 10,
+                        "sha256": "b" * 64,
+                    }],
+                },
+            ),
+        }
+        calls = []
+        real_run = subprocess.run
+
+        def dispatch(command, **kwargs):
+            if command[0] == "pion-release":
+                calls.append(command)
+                return
+            return real_run(command, **kwargs)
+
+        with patch.object(feeds, "read_manifest", side_effect=lambda url: live[url.rsplit("/", 1)[1]]):
+            with patch.object(feeds.subprocess, "run", side_effect=dispatch):
+                feeds.publish_feeds(Path("pion-release"), self.assets, f"v{next_version}", self.env)
+
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("--initial", calls[0])
+        self.assertEqual(calls[0][-4:], ["--delta-mode", "mac-zip", "--delta-deadline-sec", "15"])
+        self.assertNotIn("--initial", calls[1])
+        self.assertEqual(calls[1][-4:], ["--delta-mode", "binary", "--delta-deadline-sec", "15"])
+
+    def test_verify_manifest_accepts_raw_and_deltas(self):
+        version = "1.0.70"
+        build = feeds.release_build(version)
+        self.assertEqual(build, 10_000_000_070)
+        self.assertGreater(build, 2**31 - 1)
+        keys = {hashlib.sha256(base64.b64decode(self.public_key)).hexdigest()[:16]: base64.b64decode(self.public_key)}
+        live = {}
+        for platform, filename in (
+            ("macos-aarch64", MAC),
+            ("windows-x86_64", WIN),
+        ):
+            extra = {
+                "raw": {"size": 100, "sha256": "a" * 64},
+                "deltas": [{
+                    "from": build - 1,
+                    "file": f"{platform}-{build}-from-{build - 1}.sfdelta",
+                    "size": 12,
+                    "sha256": "c" * 64,
+                }],
+            }
+            body = self.manifest(
+                self.assets / filename,
+                version=version,
+                build=build,
+                extra_signed=extra,
+                extra_outer=extra,
+            )
+            signed = feeds.verify_manifest(body, platform, keys)
+            self.assertEqual(signed["build"], build)
+            self.assertEqual(signed["raw"], extra["raw"])
+            self.assertEqual(signed["deltas"], extra["deltas"])
+            live[f"latest-{platform}.json"] = body
+
+        real_run = subprocess.run
+
+        def no_publish(command, **kwargs):
+            if command[0] == "pion-release":
+                raise AssertionError("should not republish")
+            return real_run(command, **kwargs)
+
+        with patch.object(feeds, "read_manifest", side_effect=lambda url: live[url.rsplit("/", 1)[1]]):
+            with patch.object(feeds.subprocess, "run", side_effect=no_publish):
+                feeds.publish_feeds(Path("pion-release"), self.assets, f"v{version}", self.env)
 
 
 if __name__ == "__main__":

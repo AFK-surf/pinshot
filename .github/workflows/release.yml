@@ -221,8 +221,8 @@ jobs:
             echo "::error::The pinned Pion release toolchain is unavailable."
             exit 1
           fi
-          git clone --depth 1 --branch pion_release-v0.1.1 https://github.com/AFK-surf/pion-native.git "$RUNNER_TEMP/pion-native"
-          test "$(git -C "$RUNNER_TEMP/pion-native" rev-parse HEAD)" = 3cffac0134a2669824eec54f591eff14a90b82d2
+          git clone --depth 1 --branch pion_release-v0.2.2 https://github.com/AFK-surf/pion-native.git "$RUNNER_TEMP/pion-native"
+          test "$(git -C "$RUNNER_TEMP/pion-native" rev-parse HEAD)" = 0c962b1ccc37572052c649026f55370f02637b3f
           "$TOOLCHAIN/bin/pionc" build --release --locked "$RUNNER_TEMP/pion-native/packages/pion_release" -o "$RUNNER_TEMP/pion-release"
       - name: Publish and verify both Ed25519 feeds
         if: steps.configured.outputs.ready == 'true'
