@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <future>
+#include <vector>
 #include <pion_rt.h>
 #ifdef _WIN32
 #include <io.h>
@@ -644,9 +645,67 @@ static void mp4_mux_tests() {
   }
 }
 
+static void nv12_pack_and_scale() {
+  /* Coded padding 192x96 -> display 166x84: UV starts at dec_h * pitch (96 * 192), not 84 * 192. */
+  const int dec_w = 192, dec_h = 96, dst_w = 166, dst_h = 84;
+  const size_t pitch = 192;
+  std::vector<uint8_t> src(pitch * (size_t)(dec_h + dec_h / 2), 0xCC);
+  for (int y = 0; y < dec_h; y++) {
+    for (int x = 0; x < dec_w; x++) {
+      src[(size_t)y * pitch + (size_t)x] = (uint8_t)((x + y * 3) & 0xFF);
+    }
+  }
+  for (int y = 0; y < dec_h / 2; y++) {
+    for (int x = 0; x < dec_w; x += 2) {
+      size_t off = (size_t)dec_h * pitch + (size_t)y * pitch + (size_t)x;
+      src[off + 0] = (uint8_t)(40 + (x / 2 + y) % 180);
+      src[off + 1] = (uint8_t)(60 + (x / 2 + y * 2) % 180);
+    }
+  }
+  std::vector<uint8_t> dst((size_t)dst_w * (size_t)dst_h * 3 / 2, 0);
+  assert(rec_pack_nv12(src.data(), pitch, dec_w, dec_h, src.size(), dst_w, dst_h, dst.data()) == 1);
+  for (int y = 0; y < dst_h; y++) {
+    for (int x = 0; x < dst_w; x++) {
+      assert(dst[(size_t)y * (size_t)dst_w + (size_t)x] == (uint8_t)((x + y * 3) & 0xFF));
+    }
+  }
+  const uint8_t *duv = dst.data() + (size_t)dst_w * (size_t)dst_h;
+  for (int y = 0; y < dst_h / 2; y++) {
+    for (int x = 0; x < dst_w; x += 2) {
+      assert(duv[(size_t)y * (size_t)dst_w + (size_t)x + 0] == (uint8_t)(40 + (x / 2 + y) % 180));
+      assert(duv[(size_t)y * (size_t)dst_w + (size_t)x + 1] == (uint8_t)(60 + (x / 2 + y * 2) % 180));
+    }
+  }
+  /* Truncated buffer must be rejected. */
+  size_t exact_need = (size_t)dec_h * pitch + (size_t)(dst_h / 2 - 1) * pitch + (size_t)dst_w;
+  assert(rec_pack_nv12(src.data(), pitch, dec_w, dec_h, exact_need, dst_w, dst_h, dst.data()) == 1);
+  assert(rec_pack_nv12(src.data(), pitch, dec_w, dec_h, exact_need - 1, dst_w, dst_h, dst.data()) == 0);
+  /* Odd dimensions or too-small pitch must be rejected. */
+  assert(rec_pack_nv12(src.data(), pitch, dec_w, dec_h, src.size(), 165, 84, dst.data()) == 0);
+  assert(rec_pack_nv12(src.data(), 100, dec_w, dec_h, src.size(), dst_w, dst_h, dst.data()) == 0);
+  /* Decoded surface smaller than dst fills remaining area with limited-range neutral (Y=16, UV=128). */
+  std::vector<uint8_t> small_src(4 * (4 + 2), 200);
+  std::vector<uint8_t> big_dst(8 * 8 * 3 / 2, 0);
+  assert(rec_pack_nv12(small_src.data(), 4, 4, 4, small_src.size(), 8, 8, big_dst.data()) == 1);
+  assert(big_dst[0] == 200 && big_dst[7] == 16 && big_dst[7 * 8 + 7] == 16);
+  assert(big_dst[64 + 0] == 200 && big_dst[64 + 6] == 128 && big_dst[64 + 3 * 8 + 7] == 128);
+  /* NV12 scaling preserves Y and interleaved UV pairs. */
+  std::vector<uint8_t> s_in(4 * 4 * 3 / 2);
+  memset(s_in.data(), 80, 16);
+  for (int i = 0; i < 4; i++) {
+    s_in[16 + (size_t)i * 2 + 0] = 90;
+    s_in[16 + (size_t)i * 2 + 1] = 170;
+  }
+  std::vector<uint8_t> s_out(2 * 2 * 3 / 2, 0);
+  assert(rec_scale_nv12(s_in.data(), 4, 4, s_out.data(), 2, 2) == 1);
+  assert(s_out[0] == 80 && s_out[3] == 80 && s_out[4] == 90 && s_out[5] == 170);
+  assert(rec_scale_nv12(s_in.data(), 4, 4, s_out.data(), 3, 2) == 0);
+}
+
 extern "C" int ps_record_shared_test() {
   dimensions();
   obus();
+  nv12_pack_and_scale();
   audio_mix_and_monitor();
   mp4_mux_tests();
   pion_enter_mt();

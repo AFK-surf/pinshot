@@ -1411,6 +1411,27 @@ struct Mp4Encoder {
     return SUCCEEDED(whr);
   }
 
+  bool write_cpu_nv12(const uint8_t *nv12, LONGLONG pts, LONGLONG dur) {
+    DWORD nv12_len = (DWORD)((size_t)out_w * out_h * 3 / 2);
+    ComPtr<IMFMediaBuffer> buf;
+    if (FAILED(MFCreateMemoryBuffer(nv12_len, &buf))) return false;
+    BYTE *dst = NULL;
+    if (FAILED(buf->Lock(&dst, NULL, NULL))) return false;
+    memcpy(dst, nv12, nv12_len);
+    buf->Unlock();
+    buf->SetCurrentLength(nv12_len);
+
+    ComPtr<IMFSample> sample;
+    if (FAILED(MFCreateSample(&sample))) return false;
+    sample->AddBuffer(buf.Get());
+    sample->SetSampleTime(pts);
+    sample->SetSampleDuration(dur);
+    EnterCriticalSection(&write_lock);
+    HRESULT whr = writer->WriteSample(video_stream, sample.Get());
+    LeaveCriticalSection(&write_lock);
+    return SUCCEEDED(whr);
+  }
+
   bool write_pcm_audio(const int16_t *pcm, int frames_48k, LONGLONG pts, LONGLONG dur) {
     if (!has_audio || frames_48k <= 0) return true;
     DWORD bytes = (DWORD)(frames_48k * 4);
@@ -2982,471 +3003,535 @@ static DWORD export_work(const ExportJob &job) {
   }
 
   if (fmt == 0 || fmt == 1 || fmt == 3) {
-
-    ComPtr<ID3D11Device> dev;
-    ComPtr<ID3D11DeviceContext> ctx;
-    ComPtr<IMFDXGIDeviceManager> mgr;
-    bool gpu_dec = false;
-    D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-    if (SUCCEEDED(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
-                                    D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, levels, 2,
-                                    D3D11_SDK_VERSION, &dev, NULL, &ctx))) {
-      ComPtr<ID3D10Multithread> mt;
-      if (SUCCEEDED(dev.As(&mt))) mt->SetMultithreadProtected(TRUE);
-      UINT tok = 0;
-      if (SUCCEEDED(MFCreateDXGIDeviceManager(&tok, &mgr)) && SUCCEEDED(mgr->ResetDevice(dev.Get(), tok))) {
-        gpu_dec = true;
+    // Hardware HEVC decoding (DXVA / Microsoft HEVC Video Extension) can accept SetCurrentMediaType(NV12)
+    // and then fail on the first ReadSample (e.g. E_OUTOFMEMORY for small dimensions such as height <= 128
+    // or width < 144). Retry once with CPU decoding while keeping the D3D11 device available for HW/NVENC encoding.
+    bool allow_gpu_dec = true;
+    for (int dec_pass = 0; dec_pass < 2; dec_pass++) {
+      ComPtr<ID3D11Device> dev;
+      ComPtr<ID3D11DeviceContext> ctx;
+      ComPtr<IMFDXGIDeviceManager> mgr;
+      bool has_gpu = false;
+      D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+      if (SUCCEEDED(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
+                                      D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, levels, 2,
+                                      D3D11_SDK_VERSION, &dev, NULL, &ctx))) {
+        ComPtr<ID3D10Multithread> mt;
+        if (SUCCEEDED(dev.As(&mt))) mt->SetMultithreadProtected(TRUE);
+        UINT tok = 0;
+        if (SUCCEEDED(MFCreateDXGIDeviceManager(&tok, &mgr)) && SUCCEEDED(mgr->ResetDevice(dev.Get(), tok))) {
+          has_gpu = true;
+        }
       }
-    }
 
-    ComPtr<IMFAttributes> rattr;
-    MFCreateAttributes(&rattr, 3);
-    if (gpu_dec) {
-      rattr->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
-      rattr->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
-      rattr->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, mgr.Get());
-    } else {
-      rattr->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
-    }
+      bool gpu_dec = allow_gpu_dec && has_gpu;
+      bool cpu_nv12 = false;
+      ComPtr<IMFSourceReader> reader;
 
-    ComPtr<IMFSourceReader> reader;
-    if (FAILED(MFCreateSourceReaderFromURL(src.c_str(), rattr.Get(), &reader))) {
-      InterlockedExchange(&R.exporting, 0);
-      rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "读取源视频失败");
-      return 0;
-    }
+      if (gpu_dec) {
+        ComPtr<IMFAttributes> rattr;
+        MFCreateAttributes(&rattr, 3);
+        rattr->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+        rattr->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
+        rattr->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, mgr.Get());
+        if (FAILED(MFCreateSourceReaderFromURL(src.c_str(), rattr.Get(), &reader))) {
+          InterlockedExchange(&R.exporting, 0);
+          rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "读取源视频失败");
+          return 0;
+        }
+        reader->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
+        reader->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
+        ComPtr<IMFMediaType> vdec;
+        MFCreateMediaType(&vdec);
+        vdec->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        vdec->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+        if (FAILED(reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, vdec.Get()))) {
+          gpu_dec = false;
+          reader.Reset();
+        }
+      }
 
-    reader->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
-    reader->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
+      if (!gpu_dec) {
+        ComPtr<IMFAttributes> sattr;
+        MFCreateAttributes(&sattr, 1);
+        sattr->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+        if (FAILED(MFCreateSourceReaderFromURL(src.c_str(), sattr.Get(), &reader))) {
+          InterlockedExchange(&R.exporting, 0);
+          rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst,
+                   dec_pass == 0 ? "读取源视频失败" : "解码源视频失败");
+          return 0;
+        }
+        reader->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
+        reader->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
+        ComPtr<IMFMediaType> vdec;
+        MFCreateMediaType(&vdec);
+        vdec->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        vdec->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+        if (SUCCEEDED(reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, vdec.Get()))) {
+          cpu_nv12 = true;
+        } else {
+          vdec->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+          if (FAILED(reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, vdec.Get()))) {
+            reader.Reset();
+            InterlockedExchange(&R.exporting, 0);
+            rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "解码源视频失败");
+            return 0;
+          }
+        }
+      }
 
-    ComPtr<IMFMediaType> vdec;
-    MFCreateMediaType(&vdec);
-    vdec->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    vdec->SetGUID(MF_MT_SUBTYPE, gpu_dec ? MFVideoFormat_NV12 : MFVideoFormat_RGB32);
-    if (FAILED(reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, vdec.Get()))) {
-      gpu_dec = false;
-      reader.Reset();
-      ComPtr<IMFAttributes> sattr;
-      MFCreateAttributes(&sattr, 1);
-      sattr->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
-      if (FAILED(MFCreateSourceReaderFromURL(src.c_str(), sattr.Get(), &reader))) {
+      UINT32 dec_w = (UINT32)src_w, dec_h = (UINT32)src_h;
+      LONG def_stride = cpu_nv12 ? (LONG)src_w : (LONG)(src_w * 4);
+      auto refresh_video_mt = [&]() {
+        ComPtr<IMFMediaType> cur;
+        if (SUCCEEDED(reader->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, &cur)) && cur) {
+          UINT32 fw = 0, fh = 0;
+          if (SUCCEEDED(MFGetAttributeSize(cur.Get(), MF_MT_FRAME_SIZE, &fw, &fh)) && fw > 0 && fh > 0) {
+            dec_w = fw;
+            dec_h = fh;
+          }
+          UINT32 raw_st = 0;
+          if (SUCCEEDED(cur->GetUINT32(MF_MT_DEFAULT_STRIDE, &raw_st)) && raw_st != 0) {
+            def_stride = (LONG)raw_st;
+          } else {
+            def_stride = cpu_nv12 ? (LONG)dec_w : (LONG)(dec_w * 4);
+          }
+        }
+      };
+      refresh_video_mt();
+
+      // Decode audio to 48 kHz stereo 16-bit PCM (exact ScreenReplay replay_export.cpp pattern: avoids raw AAC
+      // passthrough stalls in IMFSinkWriter).
+      bool need_sys_reader =
+          (eff_audio == REC_AUDIO_MODE_SYS_ONLY || eff_audio == REC_AUDIO_MODE_MERGE) && ((src_audio_mask & 1) != 0);
+      bool has_src_audio = false;
+      if (need_sys_reader) {
+        ComPtr<IMFMediaType> pcm_mt;
+        MFCreateMediaType(&pcm_mt);
+        pcm_mt->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+        pcm_mt->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+        pcm_mt->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+        pcm_mt->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
+        pcm_mt->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2);
+        pcm_mt->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 4);
+        pcm_mt->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 48000 * 4);
+        if (SUCCEEDED(reader->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE)) &&
+            SUCCEEDED(reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, NULL, pcm_mt.Get()))) {
+          has_src_audio = true;
+        } else {
+          reader->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, FALSE);
+        }
+      }
+
+      if ((need_sys_reader && !has_src_audio) || (eff_audio == REC_AUDIO_MODE_SYS_ONLY && (src_audio_mask & 1) == 0)) {
+        reader.Reset();
         InterlockedExchange(&R.exporting, 0);
-        rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "解码源视频失败");
+        rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "读取系统音轨失败");
         return 0;
       }
-      reader->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
-      reader->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
-      vdec->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
-      reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, vdec.Get());
-    }
 
-    // Decode audio to 48 kHz stereo 16-bit PCM (exact ScreenReplay replay_export.cpp pattern: avoids raw AAC
-    // passthrough stalls in IMFSinkWriter).
-    bool need_sys_reader =
-        (eff_audio == REC_AUDIO_MODE_SYS_ONLY || eff_audio == REC_AUDIO_MODE_MERGE) && ((src_audio_mask & 1) != 0);
-    bool has_src_audio = false;
-    if (need_sys_reader) {
-      ComPtr<IMFMediaType> pcm_mt;
-      MFCreateMediaType(&pcm_mt);
-      pcm_mt->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
-      pcm_mt->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
-      pcm_mt->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-      pcm_mt->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
-      pcm_mt->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2);
-      pcm_mt->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 4);
-      pcm_mt->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 48000 * 4);
-      if (SUCCEEDED(reader->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE)) &&
-          SUCCEEDED(reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, NULL, pcm_mt.Get()))) {
-        has_src_audio = true;
-      } else {
-        reader->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, FALSE);
+      bool need_mic_reader =
+          (eff_audio == REC_AUDIO_MODE_MERGE || eff_audio == REC_AUDIO_MODE_MIC_ONLY || eff_audio == REC_AUDIO_MODE_SEPARATE);
+      FILE *mic_fp = NULL;
+      RecMicPcmReader mic_reader;
+      bool has_mic_reader = false;
+      if (need_mic_reader && !job.mic_path.empty()) {
+        mic_fp = _wfopen(job.mic_path.c_str(), L"rb");
+        if (mic_fp && rec_mic_reader_init(&mic_reader, mic_fp, s_ms, e_ms)) {
+          has_mic_reader = true;
+        } else if (mic_fp) {
+          fclose(mic_fp);
+          mic_fp = NULL;
+        }
       }
-    }
-
-    if ((need_sys_reader && !has_src_audio) || (eff_audio == REC_AUDIO_MODE_SYS_ONLY && (src_audio_mask & 1) == 0)) {
-      reader.Reset();
-      InterlockedExchange(&R.exporting, 0);
-      rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "读取系统音轨失败");
-      return 0;
-    }
-
-    bool need_mic_reader =
-        (eff_audio == REC_AUDIO_MODE_MERGE || eff_audio == REC_AUDIO_MODE_MIC_ONLY || eff_audio == REC_AUDIO_MODE_SEPARATE);
-    FILE *mic_fp = NULL;
-    RecMicPcmReader mic_reader;
-    bool has_mic_reader = false;
-    if (need_mic_reader && !job.mic_path.empty()) {
-      mic_fp = _wfopen(job.mic_path.c_str(), L"rb");
-      if (mic_fp && rec_mic_reader_init(&mic_reader, mic_fp, s_ms, e_ms)) {
-        has_mic_reader = true;
-      } else if (mic_fp) {
-        fclose(mic_fp);
-        mic_fp = NULL;
-      }
-    }
-    if ((need_mic_reader && !has_mic_reader) || (eff_audio == REC_AUDIO_MODE_SEPARATE && (src_audio_mask & 1) == 0)) {
-      if (mic_fp) fclose(mic_fp);
-      reader.Reset();
-      InterlockedExchange(&R.exporting, 0);
-      rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "读取麦克风音轨失败");
-      return 0;
-    }
-    bool want_enc_audio = (eff_audio != REC_AUDIO_MODE_MUTE) && (has_src_audio || has_mic_reader);
-    bool is_separate = (eff_audio == REC_AUDIO_MODE_SEPARATE);
-    std::wstring enc_out_path = dst + gen_tag + L".enc.mp4";
-    std::wstring tmp_m4a_path = dst + gen_tag + L".sys.m4a";
-    std::wstring tmp_mux_path = dst + gen_tag + L".mux.mp4";
-
-    static const double kBppHevc[4]  = {0.072, 0.042, 0.024, 0.012};
-    static const double kBppH264[4]  = {0.110, 0.062, 0.036, 0.018};
-    static const double kBppAv1[4]   = {0.062, 0.038, 0.023, 0.011};
-    static const int kQualHevc[4]    = {86, 70, 54, 34};
-    static const int kQualH264[4]    = {86, 72, 58, 38};
-    static const int kQualAv1[4]     = {88, 72, 56, 30};
-    static const int kNvencCqHevc[4] = {22, 27, 33, 40};
-    static const int kNvencCqH264[4] = {21, 26, 31, 38};
-    static const int kNvencCqAv1[4]  = {28, 34, 41, 50};
-    static const double kLoHevc[4]   = {800000.0, 450000.0, 260000.0, 130000.0};
-    static const double kHiHevc[4]   = {16000000.0, 8500000.0, 4500000.0, 2000000.0};
-    static const double kLoH264[4]   = {1200000.0, 680000.0, 380000.0, 200000.0};
-    static const double kHiH264[4]   = {24000000.0, 12000000.0, 6000000.0, 2600000.0};
-    static const double kLoAv1[4]    = {650000.0, 400000.0, 240000.0, 120000.0};
-    static const double kHiAv1[4]    = {15000000.0, 8000000.0, 4200000.0, 1800000.0};
-    int qi = quality < 0 ? 2 : (quality > 3 ? 3 : quality);
-    double ef = Mp4Encoder::eff_fps(src_fps);
-    double hi_mul = src_fps > 60 ? 1.5 : 1.0;
-    double r_hevc = (double)out_w * out_h * ef * kBppHevc[qi];
-    double r_h264 = (double)out_w * out_h * ef * kBppH264[qi];
-    double r_av1  = (double)out_w * out_h * ef * kBppAv1[qi];
-
-    NvEncExporter nvenc;
-    const char *no_nvenc = getenv("PINSHOT_NO_NVENC");
-    bool allow_nvenc = gpu_dec && (!no_nvenc || !no_nvenc[0] || strcmp(no_nvenc, "0") == 0);
-    bool use_nvenc = false;
-    if (allow_nvenc && (fmt == 0 || fmt == 1 || fmt == 3)) {
-      NvEncCodec nc = (fmt == 0) ? NvEncCodec::Hevc : (fmt == 1 ? NvEncCodec::H264 : NvEncCodec::Av1);
-      int ncq = (fmt == 0) ? kNvencCqHevc[qi] : (fmt == 1 ? kNvencCqH264[qi] : kNvencCqAv1[qi]);
-      use_nvenc = nvenc.open(dev.Get(), ctx.Get(), enc_out_path, nc, src_w, src_h, out_w, out_h, src_fps, ncq, want_enc_audio);
-    }
-
-    Mp4Encoder enc;
-    if (!use_nvenc) {
-      enc.gop_secs = 5;
-      enc.export_mode = true;
-      enc.custom_bps_hevc = (UINT32)(r_hevc < kLoHevc[qi] ? kLoHevc[qi] : (r_hevc > kHiHevc[qi] * hi_mul ? kHiHevc[qi] * hi_mul : r_hevc));
-      enc.custom_bps_h264 = (UINT32)(r_h264 < kLoH264[qi] ? kLoH264[qi] : (r_h264 > kHiH264[qi] * hi_mul ? kHiH264[qi] * hi_mul : r_h264));
-      enc.custom_bps_av1  = (UINT32)(r_av1  < kLoAv1[qi]  ? kLoAv1[qi]  : (r_av1  > kHiAv1[qi]  * hi_mul ? kHiAv1[qi]  * hi_mul : r_av1));
-      enc.custom_quality  = (fmt == 0) ? kQualHevc[qi] : (fmt == 1 ? kQualH264[qi] : kQualAv1[qi]);
-
-      if (!enc.open(gpu_dec ? dev.Get() : NULL, gpu_dec ? mgr.Get() : NULL, enc_out_path, out_w, out_h, src_fps,
-                    want_enc_audio, fmt)) {
+      if ((need_mic_reader && !has_mic_reader) || (eff_audio == REC_AUDIO_MODE_SEPARATE && (src_audio_mask & 1) == 0)) {
         if (mic_fp) fclose(mic_fp);
         reader.Reset();
         InterlockedExchange(&R.exporting, 0);
-        rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "无法启动压缩编码");
+        rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "读取麦克风音轨失败");
         return 0;
       }
-    }
+      bool want_enc_audio = (eff_audio != REC_AUDIO_MODE_MUTE) && (has_src_audio || has_mic_reader);
+      bool is_separate = (eff_audio == REC_AUDIO_MODE_SEPARATE);
+      std::wstring enc_out_path = dst + gen_tag + L".enc.mp4";
+      std::wstring tmp_m4a_path = dst + gen_tag + L".sys.m4a";
+      std::wstring tmp_mux_path = dst + gen_tag + L".mux.mp4";
 
-    bool enc_has_audio = use_nvenc ? nvenc.has_audio() : enc.has_audio;
-    std::string enc_codec = use_nvenc ? std::string(nvenc.codec_name()) : enc.codec_name;
+      static const double kBppHevc[4]  = {0.072, 0.042, 0.024, 0.012};
+      static const double kBppH264[4]  = {0.110, 0.062, 0.036, 0.018};
+      static const double kBppAv1[4]   = {0.062, 0.038, 0.023, 0.011};
+      static const int kQualHevc[4]    = {86, 70, 54, 34};
+      static const int kQualH264[4]    = {86, 72, 58, 38};
+      static const int kQualAv1[4]     = {88, 72, 56, 30};
+      static const int kNvencCqHevc[4] = {22, 27, 33, 40};
+      static const int kNvencCqH264[4] = {21, 26, 31, 38};
+      static const int kNvencCqAv1[4]  = {28, 34, 41, 50};
+      static const double kLoHevc[4]   = {800000.0, 450000.0, 260000.0, 130000.0};
+      static const double kHiHevc[4]   = {16000000.0, 8500000.0, 4500000.0, 2000000.0};
+      static const double kLoH264[4]   = {1200000.0, 680000.0, 380000.0, 200000.0};
+      static const double kHiH264[4]   = {24000000.0, 12000000.0, 6000000.0, 2600000.0};
+      static const double kLoAv1[4]    = {650000.0, 400000.0, 240000.0, 120000.0};
+      static const double kHiAv1[4]    = {15000000.0, 8000000.0, 4200000.0, 1800000.0};
+      int qi = quality < 0 ? 2 : (quality > 3 ? 3 : quality);
+      double ef = Mp4Encoder::eff_fps(src_fps);
+      double hi_mul = src_fps > 60 ? 1.5 : 1.0;
+      double r_hevc = (double)out_w * out_h * ef * kBppHevc[qi];
+      double r_h264 = (double)out_w * out_h * ef * kBppH264[qi];
+      double r_av1  = (double)out_w * out_h * ef * kBppAv1[qi];
 
-    if (trimmed && start_hns > 0) {
-      PROPVARIANT pv;
-      PropVariantInit(&pv);
-      pv.vt = VT_I8;
-      pv.hVal.QuadPart = start_hns;
-      reader->SetCurrentPosition(GUID_NULL, pv);
-      PropVariantClear(&pv);
-    }
+      bool can_gpu_enc = has_gpu && (gpu_dec || cpu_nv12);
+      NvEncExporter nvenc;
+      const char *no_nvenc = getenv("PINSHOT_NO_NVENC");
+      bool allow_nvenc = can_gpu_enc && (!no_nvenc || !no_nvenc[0] || strcmp(no_nvenc, "0") == 0);
+      bool use_nvenc = false;
+      if (allow_nvenc && (fmt == 0 || fmt == 1 || fmt == 3)) {
+        NvEncCodec nc = (fmt == 0) ? NvEncCodec::Hevc : (fmt == 1 ? NvEncCodec::H264 : NvEncCodec::Av1);
+        int ncq = (fmt == 0) ? kNvencCqHevc[qi] : (fmt == 1 ? kNvencCqH264[qi] : kNvencCqAv1[qi]);
+        use_nvenc = nvenc.open(dev.Get(), ctx.Get(), enc_out_path, nc, src_w, src_h, out_w, out_h, src_fps, ncq, want_enc_audio);
+      }
 
-    int last_pct = -1;
-    std::vector<uint8_t> scaled_rgb;
-    ComPtr<ID3D11Texture2D> single_nv12;
-    UINT single_w = 0, single_h = 0;
+      Mp4Encoder enc;
+      if (!use_nvenc) {
+        enc.gop_secs = 5;
+        enc.export_mode = true;
+        enc.custom_bps_hevc = (UINT32)(r_hevc < kLoHevc[qi] ? kLoHevc[qi] : (r_hevc > kHiHevc[qi] * hi_mul ? kHiHevc[qi] * hi_mul : r_hevc));
+        enc.custom_bps_h264 = (UINT32)(r_h264 < kLoH264[qi] ? kLoH264[qi] : (r_h264 > kHiH264[qi] * hi_mul ? kHiH264[qi] * hi_mul : r_h264));
+        enc.custom_bps_av1  = (UINT32)(r_av1  < kLoAv1[qi]  ? kLoAv1[qi]  : (r_av1  > kHiAv1[qi]  * hi_mul ? kHiAv1[qi]  * hi_mul : r_av1));
+        enc.custom_quality  = (fmt == 0) ? kQualHevc[qi] : (fmt == 1 ? kQualH264[qi] : kQualAv1[qi]);
 
-    bool video_done = false;
-    bool audio_done = !(has_src_audio && enc_has_audio);
-    uint8_t stream_kind[8] = {0};
-    bool has_last_vts = false;
-    LONGLONG last_vts = 0;
-
-    bool use_pcm_mixer = enc_has_audio && (eff_audio == REC_AUDIO_MODE_MERGE || eff_audio == REC_AUDIO_MODE_MIC_ONLY ||
-                                           eff_audio == REC_AUDIO_MODE_SEPARATE);
-    int64_t total_out_audio_frames = std::max<int64_t>(0, ((e_ms - s_ms) * REC_AUDIO_RATE) / 1000);
-    int64_t audio_out_pos = 0;
-    std::vector<int16_t> sys_buf;
-    int64_t sys_buf_start = 0;
-    bool audio_write_err = false;
-    bool cancelled = false;
-
-    auto write_mixed_audio_up_to = [&](int64_t target_frame, bool flush_all) {
-      if (!use_pcm_mixer || audio_write_err || cancelled) return;
-      if (target_frame > total_out_audio_frames) target_frame = total_out_audio_frames;
-      int16_t sys_chunk[1024 * 2];
-      int16_t mic_chunk[1024];
-      int16_t mix_chunk[1024 * 2];
-      while (audio_out_pos < target_frame && !audio_write_err) {
-        if (export_called_off(job)) {
-          cancelled = true;
-          break;
+        if (!enc.open(can_gpu_enc ? dev.Get() : NULL, can_gpu_enc ? mgr.Get() : NULL, enc_out_path, out_w, out_h, src_fps,
+                      want_enc_audio, fmt)) {
+          if (mic_fp) fclose(mic_fp);
+          reader.Reset();
+          InterlockedExchange(&R.exporting, 0);
+          rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "无法启动压缩编码");
+          return 0;
         }
-        int64_t rem = target_frame - audio_out_pos;
-        int chunk = (int)(rem > 1024 ? 1024 : rem);
-        if (!flush_all && chunk < 1024) break;
-        if (eff_audio == REC_AUDIO_MODE_MERGE && has_src_audio && !audio_done) {
-          int64_t have_end = sys_buf_start + (int64_t)(sys_buf.size() / 2);
-          if (have_end < audio_out_pos + chunk) break;
-        }
-        memset(sys_chunk, 0, (size_t)chunk * 4);
-        if (eff_audio == REC_AUDIO_MODE_MERGE && !sys_buf.empty()) {
-          int64_t buf_frames = (int64_t)(sys_buf.size() / 2);
-          if (sys_buf_start < audio_out_pos) {
-            int64_t drop_f = std::min(buf_frames, audio_out_pos - sys_buf_start);
-            sys_buf.erase(sys_buf.begin(), sys_buf.begin() + (ptrdiff_t)(drop_f * 2));
-            sys_buf_start += drop_f;
-            buf_frames = (int64_t)(sys_buf.size() / 2);
+      }
+
+      bool enc_has_audio = use_nvenc ? nvenc.has_audio() : enc.has_audio;
+      std::string enc_codec = use_nvenc ? std::string(nvenc.codec_name()) : enc.codec_name;
+
+      if (trimmed && start_hns > 0) {
+        PROPVARIANT pv;
+        PropVariantInit(&pv);
+        pv.vt = VT_I8;
+        pv.hVal.QuadPart = start_hns;
+        reader->SetCurrentPosition(GUID_NULL, pv);
+        PropVariantClear(&pv);
+      }
+
+      int last_pct = -1;
+      std::vector<uint8_t> scaled_rgb;
+      std::vector<uint8_t> packed_nv12;
+      std::vector<uint8_t> scaled_nv12;
+      ComPtr<ID3D11Texture2D> cpu_nv12_tex;
+      ComPtr<ID3D11Texture2D> single_nv12;
+      UINT single_w = 0, single_h = 0;
+
+      bool video_done = false;
+      bool audio_done = !(has_src_audio && enc_has_audio);
+      uint8_t stream_kind[8] = {0};
+      bool has_last_vts = false;
+      LONGLONG last_vts = 0;
+      bool wrote_any_video = false;
+      bool gpu_dec_early_fail = false;
+
+      bool use_pcm_mixer = enc_has_audio && (eff_audio == REC_AUDIO_MODE_MERGE || eff_audio == REC_AUDIO_MODE_MIC_ONLY ||
+                                             eff_audio == REC_AUDIO_MODE_SEPARATE);
+      int64_t total_out_audio_frames = std::max<int64_t>(0, ((e_ms - s_ms) * REC_AUDIO_RATE) / 1000);
+      int64_t audio_out_pos = 0;
+      std::vector<int16_t> sys_buf;
+      int64_t sys_buf_start = 0;
+      bool audio_write_err = false;
+      bool cancelled = false;
+
+      auto write_mixed_audio_up_to = [&](int64_t target_frame, bool flush_all) {
+        if (!use_pcm_mixer || audio_write_err || cancelled) return;
+        if (target_frame > total_out_audio_frames) target_frame = total_out_audio_frames;
+        int16_t sys_chunk[1024 * 2];
+        int16_t mic_chunk[1024];
+        int16_t mix_chunk[1024 * 2];
+        while (audio_out_pos < target_frame && !audio_write_err) {
+          if (export_called_off(job)) {
+            cancelled = true;
+            break;
           }
-          int64_t ov_start = std::max(audio_out_pos, sys_buf_start);
-          int64_t ov_end = std::min(audio_out_pos + chunk, sys_buf_start + buf_frames);
-          if (ov_end > ov_start) {
-            size_t dst_off = (size_t)(ov_start - audio_out_pos);
-            size_t src_off = (size_t)(ov_start - sys_buf_start);
-            size_t copy_f = (size_t)(ov_end - ov_start);
-            memcpy(sys_chunk + dst_off * 2, sys_buf.data() + src_off * 2, copy_f * 4);
-            int64_t consumed = ov_end - sys_buf_start;
-            sys_buf.erase(sys_buf.begin(), sys_buf.begin() + (ptrdiff_t)(consumed * 2));
-            sys_buf_start += consumed;
+          int64_t rem = target_frame - audio_out_pos;
+          int chunk = (int)(rem > 1024 ? 1024 : rem);
+          if (!flush_all && chunk < 1024) break;
+          if (eff_audio == REC_AUDIO_MODE_MERGE && has_src_audio && !audio_done) {
+            int64_t have_end = sys_buf_start + (int64_t)(sys_buf.size() / 2);
+            if (have_end < audio_out_pos + chunk) break;
           }
-        }
-        size_t got_mic = 0;
-        if (has_mic_reader) {
-          got_mic = rec_mic_reader_read(&mic_reader, mic_chunk, (size_t)chunk);
-          if (mic_reader.failed) {
+          memset(sys_chunk, 0, (size_t)chunk * 4);
+          if (eff_audio == REC_AUDIO_MODE_MERGE && !sys_buf.empty()) {
+            int64_t buf_frames = (int64_t)(sys_buf.size() / 2);
+            if (sys_buf_start < audio_out_pos) {
+              int64_t drop_f = std::min(buf_frames, audio_out_pos - sys_buf_start);
+              sys_buf.erase(sys_buf.begin(), sys_buf.begin() + (ptrdiff_t)(drop_f * 2));
+              sys_buf_start += drop_f;
+              buf_frames = (int64_t)(sys_buf.size() / 2);
+            }
+            int64_t ov_start = std::max(audio_out_pos, sys_buf_start);
+            int64_t ov_end = std::min(audio_out_pos + chunk, sys_buf_start + buf_frames);
+            if (ov_end > ov_start) {
+              size_t dst_off = (size_t)(ov_start - audio_out_pos);
+              size_t src_off = (size_t)(ov_start - sys_buf_start);
+              size_t copy_f = (size_t)(ov_end - ov_start);
+              memcpy(sys_chunk + dst_off * 2, sys_buf.data() + src_off * 2, copy_f * 4);
+              int64_t consumed = ov_end - sys_buf_start;
+              sys_buf.erase(sys_buf.begin(), sys_buf.begin() + (ptrdiff_t)(consumed * 2));
+              sys_buf_start += consumed;
+            }
+          }
+          size_t got_mic = 0;
+          if (has_mic_reader) {
+            got_mic = rec_mic_reader_read(&mic_reader, mic_chunk, (size_t)chunk);
+            if (mic_reader.failed) {
+              audio_write_err = true;
+              break;
+            }
+          }
+          rec_mix_stereo_s16(mix_chunk, (size_t)chunk, sys_chunk, (size_t)chunk, mic_chunk, got_mic, eff_audio);
+          LONGLONG pts_hns = (audio_out_pos * 10000000LL) / REC_AUDIO_RATE;
+          ComPtr<IMFSample> out_s = make_stereo_pcm_sample(mix_chunk, chunk, pts_hns);
+          if (!out_s || !(use_nvenc ? nvenc.write_audio_sample(out_s.Get()) : enc.write_audio_sample(out_s.Get()))) {
             audio_write_err = true;
             break;
           }
+          audio_out_pos += chunk;
         }
-        rec_mix_stereo_s16(mix_chunk, (size_t)chunk, sys_chunk, (size_t)chunk, mic_chunk, got_mic, eff_audio);
-        LONGLONG pts_hns = (audio_out_pos * 10000000LL) / REC_AUDIO_RATE;
-        ComPtr<IMFSample> out_s = make_stereo_pcm_sample(mix_chunk, chunk, pts_hns);
-        if (!out_s || !(use_nvenc ? nvenc.write_audio_sample(out_s.Get()) : enc.write_audio_sample(out_s.Get()))) {
-          audio_write_err = true;
+      };
+
+      auto write_d3d_nv12_frame = [&](ID3D11Texture2D *dtex, UINT sub, LONGLONG out_ts, LONGLONG dur) -> bool {
+        if (use_nvenc) {
+          return nvenc.write_nv12(ctx.Get(), dtex, sub, src_w, src_h, out_ts, dur);
+        }
+        D3D11_TEXTURE2D_DESC sd = {};
+        dtex->GetDesc(&sd);
+        if (out_w == src_w && out_h == src_h && (int)sd.Width >= out_w && (int)sd.Height >= out_h) {
+          return enc.write_gpu_nv12_direct(dev.Get(), ctx.Get(), dtex, sub, out_ts, dur);
+        }
+        if (!single_nv12 || single_w != sd.Width || single_h != sd.Height) {
+          single_nv12.Reset();
+          D3D11_TEXTURE2D_DESC td = {};
+          td.Width = sd.Width;
+          td.Height = sd.Height;
+          td.MipLevels = 1;
+          td.ArraySize = 1;
+          td.Format = DXGI_FORMAT_NV12;
+          td.SampleDesc.Count = 1;
+          td.Usage = D3D11_USAGE_DEFAULT;
+          td.BindFlags = D3D11_BIND_DECODER;
+          if (SUCCEEDED(dev->CreateTexture2D(&td, NULL, &single_nv12))) {
+            single_w = sd.Width;
+            single_h = sd.Height;
+          }
+        }
+        if (!single_nv12) return false;
+        D3D11_BOX cbox = {0, 0, 0, sd.Width, sd.Height, 1};
+        ctx->CopySubresourceRegion(single_nv12.Get(), 0, 0, 0, 0, dtex, sub, &cbox);
+        return enc.write_gpu_frame(dev.Get(), ctx.Get(), single_nv12.Get(), 0, true, 0, 0, src_w, src_h, out_ts, dur, true);
+      };
+
+      while (!(video_done && audio_done) && !export_called_off(job)) {
+        DWORD sidx = 0, flags = 0;
+        LONGLONG ts = 0;
+        ComPtr<IMFSample> sample;
+        HRESULT hr = reader->ReadSample((DWORD)MF_SOURCE_READER_ANY_STREAM, 0, &sidx, &flags, &ts, &sample);
+        if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR)) {
+          if (gpu_dec && !wrote_any_video) gpu_dec_early_fail = true;
           break;
         }
-        audio_out_pos += chunk;
-      }
-    };
 
-    while (!(video_done && audio_done) && !export_called_off(job)) {
-      DWORD sidx = 0, flags = 0;
-      LONGLONG ts = 0;
-      ComPtr<IMFSample> sample;
-      HRESULT hr = reader->ReadSample((DWORD)MF_SOURCE_READER_ANY_STREAM, 0, &sidx, &flags, &ts, &sample);
-      if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR)) break;
+        if (sidx >= 8) continue;
+        if (!stream_kind[sidx]) {
+          ComPtr<IMFMediaType> cur_mt;
+          reader->GetCurrentMediaType(sidx, &cur_mt);
+          GUID major = GUID_NULL;
+          if (cur_mt) cur_mt->GetGUID(MF_MT_MAJOR_TYPE, &major);
+          stream_kind[sidx] = major == MFMediaType_Video ? 1 : 2;
+        }
+        bool is_video = stream_kind[sidx] == 1;
 
-      if (sidx >= 8) continue;
-      if (!stream_kind[sidx]) {
-        ComPtr<IMFMediaType> cur_mt;
-        reader->GetCurrentMediaType(sidx, &cur_mt);
-        GUID major = GUID_NULL;
-        if (cur_mt) cur_mt->GetGUID(MF_MT_MAJOR_TYPE, &major);
-        stream_kind[sidx] = major == MFMediaType_Video ? 1 : 2;
-      }
-      bool is_video = stream_kind[sidx] == 1;
+        if (is_video && (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)) {
+          refresh_video_mt();
+        }
 
-      if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
-        if (is_video) video_done = true;
-        else audio_done = true;
-        continue;
-      }
-      if (!sample) continue;
-
-      if (is_video) {
-        if (video_done) continue;
-        LONGLONG dur = 10000000LL / src_fps;
-        sample->GetSampleDuration(&dur);
-        if (dur <= 0) dur = 10000000LL / src_fps;
-        if (trimmed && ts + dur <= start_hns) continue;
-        if (trimmed && ts >= end_hns) {
-          video_done = true;
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+          if (is_video) video_done = true;
+          else audio_done = true;
           continue;
         }
-        LONGLONG out_ts = trimmed ? (ts > start_hns ? ts - start_hns : 0) : ts;
-        if (has_last_vts && out_ts <= last_vts) out_ts = last_vts + 10000LL;
-        has_last_vts = true;
-        last_vts = out_ts;
+        if (!sample) continue;
 
-        bool wrote = false;
-        if (use_nvenc) {
-          ComPtr<IMFMediaBuffer> buf;
-          ComPtr<IMFDXGIBuffer> dxgi_buf;
-          ComPtr<ID3D11Texture2D> dtex;
-          UINT sub = 0;
-          if (SUCCEEDED(sample->GetBufferByIndex(0, &buf)) && SUCCEEDED(buf.As(&dxgi_buf)) &&
-              SUCCEEDED(dxgi_buf->GetResource(IID_PPV_ARGS(&dtex)))) {
-            if (FAILED(dxgi_buf->GetSubresourceIndex(&sub))) break;
-            wrote = nvenc.write_nv12(ctx.Get(), dtex.Get(), sub, src_w, src_h, out_ts, dur);
-          }
-        } else if (gpu_dec && enc.gpu_path) {
-          ComPtr<IMFMediaBuffer> buf;
-          ComPtr<IMFDXGIBuffer> dxgi_buf;
-          ComPtr<ID3D11Texture2D> dtex;
-          UINT sub = 0;
-          if (SUCCEEDED(sample->GetBufferByIndex(0, &buf)) && SUCCEEDED(buf.As(&dxgi_buf)) &&
-              SUCCEEDED(dxgi_buf->GetResource(IID_PPV_ARGS(&dtex)))) {
-            if (FAILED(dxgi_buf->GetSubresourceIndex(&sub))) break;
-            D3D11_TEXTURE2D_DESC sd = {};
-            dtex->GetDesc(&sd);
-            if (out_w == src_w && out_h == src_h && (int)sd.Width >= out_w && (int)sd.Height >= out_h) {
-              wrote = enc.write_gpu_nv12_direct(dev.Get(), ctx.Get(), dtex.Get(), sub, out_ts, dur);
-            } else {
-              if (!single_nv12 || single_w != sd.Width || single_h != sd.Height) {
-                single_nv12.Reset();
-                D3D11_TEXTURE2D_DESC td = {};
-                td.Width = sd.Width;
-                td.Height = sd.Height;
-                td.MipLevels = 1;
-                td.ArraySize = 1;
-                td.Format = DXGI_FORMAT_NV12;
-                td.SampleDesc.Count = 1;
-                td.Usage = D3D11_USAGE_DEFAULT;
-                td.BindFlags = D3D11_BIND_DECODER;
-                if (SUCCEEDED(dev->CreateTexture2D(&td, NULL, &single_nv12))) {
-                  single_w = sd.Width;
-                  single_h = sd.Height;
-                }
-              }
-              if (single_nv12) {
-                D3D11_BOX cbox = {0, 0, 0, sd.Width, sd.Height, 1};
-                ctx->CopySubresourceRegion(single_nv12.Get(), 0, 0, 0, 0, dtex.Get(), sub, &cbox);
-                wrote = enc.write_gpu_frame(dev.Get(), ctx.Get(), single_nv12.Get(), 0, true, 0, 0, src_w, src_h, out_ts, dur, true);
-              }
-            }
-          }
-        } else {
-          ComPtr<IMFMediaBuffer> buf;
-          ComPtr<IMF2DBuffer> buf2d;
-          BYTE *scan0 = NULL;
-          LONG pitch = 0;
-          bool locked_2d = false, locked_1d = false;
-          DWORD bufs = 0;
-          if (SUCCEEDED(sample->GetBufferCount(&bufs)) && bufs == 1 && SUCCEEDED(sample->GetBufferByIndex(0, &buf)) &&
-              SUCCEEDED(buf.As(&buf2d)) && SUCCEEDED(buf2d->Lock2D(&scan0, &pitch))) {
-            locked_2d = true;
-            if ((pitch < 0 ? -pitch : pitch) < (LONG)src_w * 4) {
-              buf2d->Unlock2D();
-              locked_2d = false;
-            }
-          }
-          if (!locked_2d) {
-            buf.Reset();
-            BYTE *p = NULL;
-            DWORD len = 0;
-            if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buf)) && SUCCEEDED(buf->Lock(&p, NULL, &len))) {
-              if (len >= (DWORD)((size_t)src_w * src_h * 4)) {
-                scan0 = p;
-                pitch = (LONG)src_w * 4;
-                locked_1d = true;
-              } else {
-                buf->Unlock();
-              }
-            }
-          }
-          if (locked_2d || locked_1d) {
-            if (out_w == src_w && out_h == src_h && pitch > 0) {
-              wrote = enc.write_cpu_frame(scan0, (int)pitch, true, out_ts, dur);
-            } else {
-              scaled_rgb.resize((size_t)out_w * out_h * 4);
-              for (int y = 0; y < out_h; y++) {
-                int sy = y * src_h / out_h;
-                const uint8_t *sr = scan0 + (ptrdiff_t)sy * pitch;
-                uint8_t *dr = scaled_rgb.data() + (size_t)y * out_w * 4;
-                for (int x = 0; x < out_w; x++) {
-                  int sx = x * src_w / out_w;
-                  memcpy(dr + (size_t)x * 4, sr + (size_t)sx * 4, 4);
-                }
-              }
-              wrote = enc.write_cpu_frame(scaled_rgb.data(), out_w * 4, true, out_ts, dur);
-            }
-            if (locked_2d) buf2d->Unlock2D();
-            else buf->Unlock();
-          }
-        }
-
-        if (!wrote) break;
-        if (use_pcm_mixer && (eff_audio != REC_AUDIO_MODE_MERGE || !has_src_audio)) {
-          int64_t vid_af = ((out_ts + dur) * REC_AUDIO_RATE) / 10000000LL;
-          write_mixed_audio_up_to(vid_af, false);
-          if (audio_write_err) break;
-        }
-        int pct = (int)((out_ts * 98LL) / span_hns);
-        if (pct > 98) pct = 98;
-        if (pct < 0) pct = 0;
-        if (pct - last_pct >= 5) {
-          last_pct = pct;
-          rec_post("exporting", total_ms, 0, 0, orig_bytes, pct, enc_has_audio ? 1 : 0, enc_codec.c_str(), dst, "");
-        }
-      } else if (enc_has_audio && !audio_done) {
-        if (use_pcm_mixer && eff_audio == REC_AUDIO_MODE_MERGE) {
+        if (is_video) {
+          if (video_done) continue;
+          LONGLONG dur = 10000000LL / src_fps;
+          sample->GetSampleDuration(&dur);
+          if (dur <= 0) dur = 10000000LL / src_fps;
+          if (trimmed && ts + dur <= start_hns) continue;
           if (trimmed && ts >= end_hns) {
-            audio_done = true;
+            video_done = true;
             continue;
           }
-          ComPtr<IMFMediaBuffer> abuf;
-          BYTE *ap = NULL;
-          DWORD alen = 0;
-          if (FAILED(sample->ConvertToContiguousBuffer(&abuf)) || FAILED(abuf->Lock(&ap, NULL, &alen))) {
-            audio_write_err = true;
-            break;
-          }
-          int64_t total_f = (int64_t)(alen / 4);
-          int64_t skip_f = 0, keep_f = total_f, rel_ts = ts;
-          bool in_range = true;
-          if (trimmed) {
-            in_range = rec_trim_stereo_pcm_hns(total_f, ts, start_hns, end_hns, &skip_f, &keep_f, &rel_ts) != 0;
-          }
-          if (in_range && keep_f > 0) {
-            int64_t sb_start = (rel_ts * REC_AUDIO_RATE) / 10000000LL;
-            size_t sb_frames = (size_t)keep_f;
-            const int16_t *sp = (const int16_t *)(ap + skip_f * 4);
-            int64_t sb_end = sb_start + (int64_t)sb_frames;
-            if (sb_end > audio_out_pos && sb_frames > 0) {
-              if (sys_buf.empty()) {
-                if (sb_start < audio_out_pos) {
-                  size_t skip = (size_t)(audio_out_pos - sb_start);
-                  if (skip < sb_frames) {
-                    sys_buf.insert(sys_buf.end(), sp + skip * 2, sp + sb_frames * 2);
-                    sys_buf_start = audio_out_pos;
-                  }
-                } else {
-                  sys_buf.insert(sys_buf.end(), sp, sp + sb_frames * 2);
-                  sys_buf_start = sb_start;
+          LONGLONG out_ts = trimmed ? (ts > start_hns ? ts - start_hns : 0) : ts;
+          if (has_last_vts && out_ts <= last_vts) out_ts = last_vts + 10000LL;
+          has_last_vts = true;
+          last_vts = out_ts;
+
+          bool wrote = false;
+          if (gpu_dec && (use_nvenc || enc.gpu_path)) {
+            ComPtr<IMFMediaBuffer> buf;
+            ComPtr<IMFDXGIBuffer> dxgi_buf;
+            ComPtr<ID3D11Texture2D> dtex;
+            UINT sub = 0;
+            if (SUCCEEDED(sample->GetBufferByIndex(0, &buf)) && SUCCEEDED(buf.As(&dxgi_buf)) &&
+                SUCCEEDED(dxgi_buf->GetResource(IID_PPV_ARGS(&dtex))) &&
+                SUCCEEDED(dxgi_buf->GetSubresourceIndex(&sub))) {
+              wrote = write_d3d_nv12_frame(dtex.Get(), sub, out_ts, dur);
+            } else if (!wrote_any_video) {
+              gpu_dec_early_fail = true;
+            }
+          } else if (gpu_dec || cpu_nv12) {
+            ComPtr<IMFMediaBuffer> buf;
+            ComPtr<IMF2DBuffer> buf2d;
+            ComPtr<IMF2DBuffer2> buf2d2;
+            BYTE *scan0 = NULL;
+            LONG pitch = 0;
+            size_t avail = 0;
+            bool locked_2d2 = false, locked_2d = false, locked_1d = false;
+            DWORD bufs = 0;
+            if (SUCCEEDED(sample->GetBufferCount(&bufs)) && bufs == 1 && SUCCEEDED(sample->GetBufferByIndex(0, &buf))) {
+              BYTE *bstart = NULL;
+              DWORD blen = 0;
+              if (SUCCEEDED(buf.As(&buf2d2)) &&
+                  SUCCEEDED(buf2d2->Lock2DSize(MF2DBuffer_LockFlags_Read, &scan0, &pitch, &bstart, &blen))) {
+                locked_2d2 = true;
+                if (bstart && scan0 >= bstart && (size_t)(scan0 - bstart) <= (size_t)blen) {
+                  avail = (size_t)blen - (size_t)(scan0 - bstart);
                 }
-              } else {
-                int64_t cur_end = sys_buf_start + (int64_t)(sys_buf.size() / 2);
-                if (sb_start > cur_end + REC_AUDIO_SNAP_FRAMES) {
-                  sys_buf.resize(sys_buf.size() + (size_t)(sb_start - cur_end) * 2, 0);
-                  sys_buf.insert(sys_buf.end(), sp, sp + sb_frames * 2);
-                } else if (sb_start < cur_end - REC_AUDIO_SNAP_FRAMES) {
-                  size_t drop = (size_t)(cur_end - sb_start);
-                  if (drop < sb_frames) {
-                    sys_buf.insert(sys_buf.end(), sp + drop * 2, sp + sb_frames * 2);
+              } else if (SUCCEEDED(buf.As(&buf2d)) && SUCCEEDED(buf2d->Lock2D(&scan0, &pitch))) {
+                locked_2d = true;
+              }
+            }
+            if (!locked_2d2 && !locked_2d) {
+              buf.Reset();
+              DWORD len = 0;
+              if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buf)) && SUCCEEDED(buf->Lock(&scan0, NULL, &len))) {
+                pitch = def_stride > 0 ? def_stride : (LONG)dec_w;
+                avail = (size_t)len;
+                locked_1d = true;
+              }
+            }
+            if (locked_2d2 || locked_2d || locked_1d) {
+              packed_nv12.resize((size_t)src_w * (size_t)src_h * 3 / 2);
+              bool packed_ok = pitch > 0 &&
+                               rec_pack_nv12(scan0, (size_t)pitch, (int)dec_w, (int)dec_h, avail,
+                                             src_w, src_h, packed_nv12.data()) != 0;
+              if (locked_2d2) buf2d2->Unlock2D();
+              else if (locked_2d) buf2d->Unlock2D();
+              else buf->Unlock();
+
+              if (packed_ok) {
+                if (use_nvenc || enc.gpu_path) {
+                  if (!cpu_nv12_tex) {
+                    D3D11_TEXTURE2D_DESC utd = {};
+                    utd.Width = (UINT)src_w;
+                    utd.Height = (UINT)src_h;
+                    utd.MipLevels = 1;
+                    utd.ArraySize = 1;
+                    utd.Format = DXGI_FORMAT_NV12;
+                    utd.SampleDesc.Count = 1;
+                    utd.Usage = D3D11_USAGE_DEFAULT;
+                    utd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                    if (FAILED(dev->CreateTexture2D(&utd, NULL, &cpu_nv12_tex))) {
+                      utd.BindFlags = 0;
+                      dev->CreateTexture2D(&utd, NULL, &cpu_nv12_tex);
+                    }
                   }
+                  if (cpu_nv12_tex) {
+                    ctx->UpdateSubresource(cpu_nv12_tex.Get(), 0, NULL, packed_nv12.data(), (UINT)src_w, 0);
+                    wrote = write_d3d_nv12_frame(cpu_nv12_tex.Get(), 0, out_ts, dur);
+                  }
+                } else if (out_w == src_w && out_h == src_h) {
+                  wrote = enc.write_cpu_nv12(packed_nv12.data(), out_ts, dur);
                 } else {
-                  sys_buf.insert(sys_buf.end(), sp, sp + sb_frames * 2);
+                  scaled_nv12.resize((size_t)out_w * (size_t)out_h * 3 / 2);
+                  if (rec_scale_nv12(packed_nv12.data(), src_w, src_h, scaled_nv12.data(), out_w, out_h)) {
+                    wrote = enc.write_cpu_nv12(scaled_nv12.data(), out_ts, dur);
+                  }
                 }
               }
             }
+          } else {
+            ComPtr<IMFMediaBuffer> buf;
+            ComPtr<IMF2DBuffer> buf2d;
+            BYTE *scan0 = NULL;
+            LONG pitch = 0;
+            bool locked_2d = false, locked_1d = false;
+            DWORD bufs = 0;
+            if (SUCCEEDED(sample->GetBufferCount(&bufs)) && bufs == 1 && SUCCEEDED(sample->GetBufferByIndex(0, &buf)) &&
+                SUCCEEDED(buf.As(&buf2d)) && SUCCEEDED(buf2d->Lock2D(&scan0, &pitch))) {
+              locked_2d = true;
+              if ((pitch < 0 ? -pitch : pitch) < (LONG)src_w * 4) {
+                buf2d->Unlock2D();
+                locked_2d = false;
+              }
+            }
+            if (!locked_2d) {
+              buf.Reset();
+              BYTE *p = NULL;
+              DWORD len = 0;
+              if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buf)) && SUCCEEDED(buf->Lock(&p, NULL, &len))) {
+                if (len >= (DWORD)((size_t)src_w * src_h * 4)) {
+                  scan0 = p;
+                  pitch = (LONG)src_w * 4;
+                  locked_1d = true;
+                } else {
+                  buf->Unlock();
+                }
+              }
+            }
+            if (locked_2d || locked_1d) {
+              if (out_w == src_w && out_h == src_h && pitch > 0) {
+                wrote = enc.write_cpu_frame(scan0, (int)pitch, true, out_ts, dur);
+              } else {
+                scaled_rgb.resize((size_t)out_w * out_h * 4);
+                for (int y = 0; y < out_h; y++) {
+                  int sy = y * src_h / out_h;
+                  const uint8_t *sr = scan0 + (ptrdiff_t)sy * pitch;
+                  uint8_t *dr = scaled_rgb.data() + (size_t)y * out_w * 4;
+                  for (int x = 0; x < out_w; x++) {
+                    int sx = x * src_w / out_w;
+                    memcpy(dr + (size_t)x * 4, sr + (size_t)sx * 4, 4);
+                  }
+                }
+                wrote = enc.write_cpu_frame(scaled_rgb.data(), out_w * 4, true, out_ts, dur);
+              }
+              if (locked_2d) buf2d->Unlock2D();
+              else buf->Unlock();
+            }
           }
-          abuf->Unlock();
-          int64_t have_end = sys_buf_start + (int64_t)(sys_buf.size() / 2);
-          write_mixed_audio_up_to(have_end, false);
-          if (audio_write_err || cancelled) break;
-        } else {
-          ComPtr<IMFSample> out_sample = sample;
-          if (trimmed) {
-            if (ts >= end_hns) {
+
+          if (!wrote) break;
+          wrote_any_video = true;
+          if (use_pcm_mixer && (eff_audio != REC_AUDIO_MODE_MERGE || !has_src_audio)) {
+            int64_t vid_af = ((out_ts + dur) * REC_AUDIO_RATE) / 10000000LL;
+            write_mixed_audio_up_to(vid_af, false);
+            if (audio_write_err) break;
+          }
+          int pct = (int)((out_ts * 98LL) / span_hns);
+          if (pct > 98) pct = 98;
+          if (pct < 0) pct = 0;
+          if (pct - last_pct >= 5) {
+            last_pct = pct;
+            rec_post("exporting", total_ms, 0, 0, orig_bytes, pct, enc_has_audio ? 1 : 0, enc_codec.c_str(), dst, "");
+          }
+        } else if (enc_has_audio && !audio_done) {
+          if (use_pcm_mixer && eff_audio == REC_AUDIO_MODE_MERGE) {
+            if (trimmed && ts >= end_hns) {
               audio_done = true;
               continue;
             }
@@ -3458,116 +3543,196 @@ static DWORD export_work(const ExportJob &job) {
               break;
             }
             int64_t total_f = (int64_t)(alen / 4);
-            int64_t skip_f = 0, keep_f = 0, rel_ts = 0;
-            if (!rec_trim_stereo_pcm_hns(total_f, ts, start_hns, end_hns, &skip_f, &keep_f, &rel_ts)) {
-              abuf->Unlock();
-              continue;
+            int64_t skip_f = 0, keep_f = total_f, rel_ts = ts;
+            bool in_range = true;
+            if (trimmed) {
+              in_range = rec_trim_stereo_pcm_hns(total_f, ts, start_hns, end_hns, &skip_f, &keep_f, &rel_ts) != 0;
             }
-            out_sample = make_stereo_pcm_sample((const int16_t *)(ap + skip_f * 4), (int)keep_f, rel_ts);
+            if (in_range && keep_f > 0) {
+              int64_t sb_start = (rel_ts * REC_AUDIO_RATE) / 10000000LL;
+              size_t sb_frames = (size_t)keep_f;
+              const int16_t *sp = (const int16_t *)(ap + skip_f * 4);
+              int64_t sb_end = sb_start + (int64_t)sb_frames;
+              if (sb_end > audio_out_pos && sb_frames > 0) {
+                if (sys_buf.empty()) {
+                  if (sb_start < audio_out_pos) {
+                    size_t skip = (size_t)(audio_out_pos - sb_start);
+                    if (skip < sb_frames) {
+                      sys_buf.insert(sys_buf.end(), sp + skip * 2, sp + sb_frames * 2);
+                      sys_buf_start = audio_out_pos;
+                    }
+                  } else {
+                    sys_buf.insert(sys_buf.end(), sp, sp + sb_frames * 2);
+                    sys_buf_start = sb_start;
+                  }
+                } else {
+                  int64_t cur_end = sys_buf_start + (int64_t)(sys_buf.size() / 2);
+                  if (sb_start > cur_end + REC_AUDIO_SNAP_FRAMES) {
+                    sys_buf.resize(sys_buf.size() + (size_t)(sb_start - cur_end) * 2, 0);
+                    sys_buf.insert(sys_buf.end(), sp, sp + sb_frames * 2);
+                  } else if (sb_start < cur_end - REC_AUDIO_SNAP_FRAMES) {
+                    size_t drop = (size_t)(cur_end - sb_start);
+                    if (drop < sb_frames) {
+                      sys_buf.insert(sys_buf.end(), sp + drop * 2, sp + sb_frames * 2);
+                    }
+                  } else {
+                    sys_buf.insert(sys_buf.end(), sp, sp + sb_frames * 2);
+                  }
+                }
+              }
+            }
             abuf->Unlock();
-            if (!out_sample) {
+            int64_t have_end = sys_buf_start + (int64_t)(sys_buf.size() / 2);
+            write_mixed_audio_up_to(have_end, false);
+            if (audio_write_err || cancelled) break;
+          } else {
+            ComPtr<IMFSample> out_sample = sample;
+            if (trimmed) {
+              if (ts >= end_hns) {
+                audio_done = true;
+                continue;
+              }
+              ComPtr<IMFMediaBuffer> abuf;
+              BYTE *ap = NULL;
+              DWORD alen = 0;
+              if (FAILED(sample->ConvertToContiguousBuffer(&abuf)) || FAILED(abuf->Lock(&ap, NULL, &alen))) {
+                audio_write_err = true;
+                break;
+              }
+              int64_t total_f = (int64_t)(alen / 4);
+              int64_t skip_f = 0, keep_f = 0, rel_ts = 0;
+              if (!rec_trim_stereo_pcm_hns(total_f, ts, start_hns, end_hns, &skip_f, &keep_f, &rel_ts)) {
+                abuf->Unlock();
+                continue;
+              }
+              out_sample = make_stereo_pcm_sample((const int16_t *)(ap + skip_f * 4), (int)keep_f, rel_ts);
+              abuf->Unlock();
+              if (!out_sample) {
+                audio_write_err = true;
+                break;
+              }
+            }
+            if (!(use_nvenc ? nvenc.write_audio_sample(out_sample.Get()) : enc.write_audio_sample(out_sample.Get()))) {
               audio_write_err = true;
               break;
             }
           }
-          if (!(use_nvenc ? nvenc.write_audio_sample(out_sample.Get()) : enc.write_audio_sample(out_sample.Get()))) {
-            audio_write_err = true;
-            break;
-          }
         }
       }
-    }
-    single_nv12.Reset();
+      cpu_nv12_tex.Reset();
+      single_nv12.Reset();
 
-    cancelled = cancelled || export_called_off(job);
-    if (!cancelled && !audio_write_err && use_pcm_mixer) {
-      write_mixed_audio_up_to(total_out_audio_frames, true);
-    }
-    if (mic_fp) {
-      fclose(mic_fp);
-      mic_fp = NULL;
-    }
-    cancelled = cancelled || export_called_off(job);
-    bool abort = cancelled || audio_write_err || !video_done || !audio_done || !has_last_vts ||
-                 (want_enc_audio && !enc_has_audio);
-    LONGLONG audio_pts_offset = use_nvenc ? nvenc.pts_offset() : 0;
-    uint64_t out_bytes = use_nvenc ? nvenc.finish(abort) : enc.finish(abort);
-    reader.Reset();
-    mgr.Reset();
-    if (ctx) {
-      ctx->ClearState();
-      ctx->Flush();
-    }
-    if (dev) {
-      ComPtr<IDXGIDevice3> d3;
-      if (SUCCEEDED(dev.As(&d3))) d3->Trim();
-    }
-    ctx.Reset();
-    dev.Reset();
-    rec_trace_vram("exp_after_trim", NULL);
-
-    auto mux_cancel = [](void *p) -> bool { return export_called_off(*(const ExportJob *)p); };
-
-    if (!cancelled && export_called_off(job)) cancelled = true;
-    if (!cancelled && out_bytes > 0) {
-      if (is_separate) {
-        bool sep_ok = false;
-        bool mux_cancelled = false;
-        if (!export_called_off(job) &&
-            encode_sys_audio_to_m4a(src, tmp_m4a_path, s_ms, e_ms, trimmed, audio_pts_offset, job) &&
-            !export_called_off(job)) {
-          FILE *f_main = _wfopen(enc_out_path.c_str(), L"rb");
-          FILE *f_m4a = _wfopen(tmp_m4a_path.c_str(), L"rb");
-          FILE *f_out = _wfopen(tmp_mux_path.c_str(), L"wb");
-          if (f_main && f_m4a && f_out) {
-            sep_ok = mp4mux::mp4_mux_append_audio_track_fp(f_main, f_m4a, f_out, mux_cancel, (void *)&job,
-                                                           &mux_cancelled);
-          }
-          if (f_main) fclose(f_main);
-          if (f_m4a) fclose(f_m4a);
-          if (f_out && fclose(f_out) != 0) sep_ok = false;
+      cancelled = cancelled || export_called_off(job);
+      if (dec_pass == 0 && gpu_dec_early_fail && !cancelled) {
+        if (mic_fp) {
+          fclose(mic_fp);
+          mic_fp = NULL;
         }
+        if (use_nvenc) nvenc.finish(true);
+        else enc.finish(true);
         DeleteFileW(enc_out_path.c_str());
-        DeleteFileW(tmp_m4a_path.c_str());
-        if (mux_cancelled || export_called_off(job)) {
-          cancelled = true;
-          DeleteFileW(tmp_mux_path.c_str());
-          out_bytes = 0;
-        } else if (sep_ok && MoveFileExW(tmp_mux_path.c_str(), dst.c_str(), MOVEFILE_COPY_ALLOWED)) {
-          out_bytes = file_size_of(dst);
+        reader.Reset();
+        mgr.Reset();
+        if (ctx) {
+          ctx->ClearState();
+          ctx->Flush();
+        }
+        ctx.Reset();
+        dev.Reset();
+        allow_gpu_dec = false;
+        continue;
+      }
+
+      if (!cancelled && !audio_write_err && use_pcm_mixer) {
+        write_mixed_audio_up_to(total_out_audio_frames, true);
+      }
+      if (mic_fp) {
+        fclose(mic_fp);
+        mic_fp = NULL;
+      }
+      cancelled = cancelled || export_called_off(job);
+      bool abort = cancelled || audio_write_err || !video_done || !audio_done || !has_last_vts ||
+                   (want_enc_audio && !enc_has_audio);
+      LONGLONG audio_pts_offset = use_nvenc ? nvenc.pts_offset() : 0;
+      uint64_t out_bytes = use_nvenc ? nvenc.finish(abort) : enc.finish(abort);
+      reader.Reset();
+      mgr.Reset();
+      if (ctx) {
+        ctx->ClearState();
+        ctx->Flush();
+      }
+      if (dev) {
+        ComPtr<IDXGIDevice3> d3;
+        if (SUCCEEDED(dev.As(&d3))) d3->Trim();
+      }
+      ctx.Reset();
+      dev.Reset();
+      rec_trace_vram("exp_after_trim", NULL);
+
+      auto mux_cancel = [](void *p) -> bool { return export_called_off(*(const ExportJob *)p); };
+
+      if (!cancelled && export_called_off(job)) cancelled = true;
+      if (!cancelled && out_bytes > 0) {
+        if (is_separate) {
+          bool sep_ok = false;
+          bool mux_cancelled = false;
+          if (!export_called_off(job) &&
+              encode_sys_audio_to_m4a(src, tmp_m4a_path, s_ms, e_ms, trimmed, audio_pts_offset, job) &&
+              !export_called_off(job)) {
+            FILE *f_main = _wfopen(enc_out_path.c_str(), L"rb");
+            FILE *f_m4a = _wfopen(tmp_m4a_path.c_str(), L"rb");
+            FILE *f_out = _wfopen(tmp_mux_path.c_str(), L"wb");
+            if (f_main && f_m4a && f_out) {
+              sep_ok = mp4mux::mp4_mux_append_audio_track_fp(f_main, f_m4a, f_out, mux_cancel, (void *)&job,
+                                                             &mux_cancelled);
+            }
+            if (f_main) fclose(f_main);
+            if (f_m4a) fclose(f_m4a);
+            if (f_out && fclose(f_out) != 0) sep_ok = false;
+          }
+          DeleteFileW(enc_out_path.c_str());
+          DeleteFileW(tmp_m4a_path.c_str());
+          if (mux_cancelled || export_called_off(job)) {
+            cancelled = true;
+            DeleteFileW(tmp_mux_path.c_str());
+            out_bytes = 0;
+          } else if (sep_ok && MoveFileExW(tmp_mux_path.c_str(), dst.c_str(), MOVEFILE_COPY_ALLOWED)) {
+            out_bytes = file_size_of(dst);
+          } else {
+            DeleteFileW(tmp_mux_path.c_str());
+            out_bytes = 0;
+          }
         } else {
-          DeleteFileW(tmp_mux_path.c_str());
-          out_bytes = 0;
+          if (export_called_off(job)) {
+            cancelled = true;
+            DeleteFileW(enc_out_path.c_str());
+            out_bytes = 0;
+          } else if (MoveFileExW(enc_out_path.c_str(), dst.c_str(), MOVEFILE_COPY_ALLOWED)) {
+            out_bytes = file_size_of(dst);
+          } else {
+            DeleteFileW(enc_out_path.c_str());
+            out_bytes = 0;
+          }
         }
       } else {
-        if (export_called_off(job)) {
-          cancelled = true;
-          DeleteFileW(enc_out_path.c_str());
-          out_bytes = 0;
-        } else if (MoveFileExW(enc_out_path.c_str(), dst.c_str(), MOVEFILE_COPY_ALLOWED)) {
-          out_bytes = file_size_of(dst);
-        } else {
-          DeleteFileW(enc_out_path.c_str());
-          out_bytes = 0;
-        }
+        DeleteFileW(enc_out_path.c_str());
+        DeleteFileW(tmp_m4a_path.c_str());
+        DeleteFileW(tmp_mux_path.c_str());
+        out_bytes = 0;
       }
-    } else {
-      DeleteFileW(enc_out_path.c_str());
-      DeleteFileW(tmp_m4a_path.c_str());
-      DeleteFileW(tmp_mux_path.c_str());
-      out_bytes = 0;
-    }
 
-    InterlockedExchange(&R.exporting, 0);
+      InterlockedExchange(&R.exporting, 0);
 
-    if (cancelled) {
-      rec_post("export-cancelled", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "");
+      if (cancelled) {
+        rec_post("export-cancelled", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "");
+        return 0;
+      }
+      if (out_bytes > 0) {
+        rec_post("exported", total_ms, 0, out_bytes, orig_bytes, 100, enc_has_audio ? 1 : 0, enc_codec.c_str(), dst, "");
+      } else {
+        rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "压缩编码失败");
+      }
       return 0;
-    }
-    if (out_bytes > 0) {
-      rec_post("exported", total_ms, 0, out_bytes, orig_bytes, 100, enc_has_audio ? 1 : 0, enc_codec.c_str(), dst, "");
-    } else {
-      rec_post("export-error", total_ms, 0, 0, orig_bytes, 0, 0, "", dst, "压缩编码失败");
     }
     return 0;
   }

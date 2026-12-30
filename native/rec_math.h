@@ -122,3 +122,70 @@ static inline void ps_bmp_header(uint8_t h[54], int32_t w, int32_t hh) {
   uint32_t img = (uint32_t)((size_t)w * (size_t)hh * 4);
   memcpy(h + 34, &img, 4);
 }
+
+/* Pack a strided NV12 surface (Y plane followed by interleaved UV plane at dec_h * src_pitch)
+ * into a tight dst_w * dst_h * 3 / 2 buffer (even dimensions).
+ * If buf_len > 0, verifies every read byte lies within [0, buf_len).
+ * Returns 1 on success, 0 on invalid arguments or truncated buffer.
+ */
+static inline int rec_pack_nv12(const uint8_t *src, size_t src_pitch, int dec_w, int dec_h,
+                                size_t buf_len, int dst_w, int dst_h, uint8_t *dst) {
+  if (!src || !dst || dst_w <= 0 || dst_h <= 0 || (dst_w & 1) || (dst_h & 1)) return 0;
+  if (dec_w <= 0 || dec_h <= 0 || dec_h > 32768 || src_pitch > 1048576 || src_pitch < (size_t)dec_w) return 0;
+  int copy_w = dst_w < dec_w ? dst_w : dec_w;
+  int copy_h = dst_h < dec_h ? dst_h : dec_h;
+  copy_w &= ~1;
+  copy_h &= ~1;
+  if (copy_w <= 0 || copy_h <= 0) return 0;
+  size_t uv_off = (size_t)dec_h * src_pitch;
+  size_t uv_rows = (size_t)(copy_h / 2);
+  if (buf_len > 0) {
+    size_t need = uv_off + (uv_rows - 1) * src_pitch + (size_t)copy_w;
+    if (need > buf_len) return 0;
+  }
+  size_t y_size = (size_t)dst_w * (size_t)dst_h;
+  if (copy_w < dst_w || copy_h < dst_h) {
+    memset(dst, 16, y_size);
+    memset(dst + y_size, 128, y_size / 2);
+  }
+  for (int y = 0; y < copy_h; y++) {
+    memcpy(dst + (size_t)y * (size_t)dst_w, src + (size_t)y * src_pitch, (size_t)copy_w);
+  }
+  const uint8_t *src_uv = src + uv_off;
+  uint8_t *dst_uv = dst + y_size;
+  for (int y = 0; y < copy_h / 2; y++) {
+    memcpy(dst_uv + (size_t)y * (size_t)dst_w, src_uv + (size_t)y * src_pitch, (size_t)copy_w);
+  }
+  return 1;
+}
+
+/* Nearest-neighbor scale of tight NV12 (sw x sh) into tight NV12 (ow x oh), even dimensions. */
+static inline int rec_scale_nv12(const uint8_t *src, int sw, int sh, uint8_t *dst, int ow, int oh) {
+  if (!src || !dst || sw <= 0 || sh <= 0 || ow <= 0 || oh <= 0) return 0;
+  if ((sw & 1) || (sh & 1) || (ow & 1) || (oh & 1)) return 0;
+  size_t sy_sz = (size_t)sw * (size_t)sh;
+  size_t dy_sz = (size_t)ow * (size_t)oh;
+  for (int y = 0; y < oh; y++) {
+    int sy = (int)(((int64_t)y * sh) / oh);
+    const uint8_t *sr = src + (size_t)sy * (size_t)sw;
+    uint8_t *dr = dst + (size_t)y * (size_t)ow;
+    for (int x = 0; x < ow; x++) {
+      int sx = (int)(((int64_t)x * sw) / ow);
+      dr[x] = sr[sx];
+    }
+  }
+  const uint8_t *suv = src + sy_sz;
+  uint8_t *duv = dst + dy_sz;
+  int sw2 = sw / 2, sh2 = sh / 2, ow2 = ow / 2, oh2 = oh / 2;
+  for (int y = 0; y < oh2; y++) {
+    int sy = (int)(((int64_t)y * sh2) / oh2);
+    const uint8_t *sr = suv + (size_t)sy * (size_t)sw;
+    uint8_t *dr = duv + (size_t)y * (size_t)ow;
+    for (int x = 0; x < ow2; x++) {
+      int sx = (int)(((int64_t)x * sw2) / ow2);
+      dr[(size_t)x * 2 + 0] = sr[(size_t)sx * 2 + 0];
+      dr[(size_t)x * 2 + 1] = sr[(size_t)sx * 2 + 1];
+    }
+  }
+  return 1;
+}
