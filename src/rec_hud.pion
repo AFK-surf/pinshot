@@ -1113,7 +1113,7 @@ fn rec_mic_menu_view(dd_wrap : view::View, focus_idx : signals::Signal[Int]) -> 
         let did = rec.mic_default_id.get()
         let dnm = rec.mic_default_name.get()
         let en = if english.get() { "1" } else { "0" }
-        "\(ver)|\(sid)|\(did)|\(dnm)|\(en)"
+        "\{ver}|\{sid}|\{did}|\{dnm}|\{en}"
       }, fn(slot, _) {
         let items = rec_mic_menu_items()
         for idx, it in items {
