@@ -703,73 +703,36 @@ static void nv12_pack_and_scale() {
   assert(rec_scale_nv12(s_in.data(), 4, 4, s_out.data(), 3, 2) == 0);
 }
 
-static void click_glass_fx() {
-  RecClickEvent expired = {100.0f, 100.0f, REC_CLICK_DUR_S, 0};
-  int dx0 = -1, dy0 = -1, dx1 = -1, dy1 = -1;
-  assert(rec_click_dirty_rect(&expired, 1, 1.0f, 320, 240, &dx0, &dy0, &dx1, &dy1) == 0);
+static void click_ring_fx() {
+  RecClickRingFrame f;
+  assert(rec_click_ring_eval(-0.01f, 1.0f, 0, &f) == 0);
+  assert(rec_click_ring_eval(1.0f, 1.0f, 0, &f) == 0);
 
-  RecClickEvent active = {120.0f, 110.0f, 0.14f, 0};
-  assert(rec_click_dirty_rect(&active, 1, 1.5f, 320, 240, &dx0, &dy0, &dx1, &dy1) == 1);
-  assert((dx0 & 1) == 0 && (dy0 & 1) == 0 && (dx1 & 1) == 0 && (dy1 & 1) == 0);
-  assert(dx0 >= 0 && dy0 >= 0 && dx1 <= 320 && dy1 <= 240 && dx1 > dx0 && dy1 > dy0);
+  RecClickRingFrame early, mid, late;
+  assert(rec_click_ring_eval(0.08f, 1.0f, 0, &early) == 1);
+  assert(rec_click_ring_eval(0.40f, 1.0f, 0, &mid) == 1);
+  assert(rec_click_ring_eval(0.80f, 1.0f, 0, &late) == 1);
+  assert(early.radius < mid.radius && mid.radius < late.radius);
+  assert(early.stroke_w > mid.stroke_w && mid.stroke_w > late.stroke_w);
+  assert(early.halo_w > early.rim_w && early.rim_w > early.stroke_w);
+  assert(early.alpha > late.alpha && late.alpha > 0.0f);
+  assert(early.dot_alpha > 0.0f && early.dot_radius > 0.0f);
+  assert(mid.dot_alpha == 0.0f && mid.dot_radius == 0.0f);
 
-  const int rw = 240, rh = 200, pitch = rw * 4;
-  std::vector<uint8_t> src((size_t)pitch * rh, 255);
-  for (int y = 0; y < rh; y++) {
-    for (int x = 0; x < rw; x++) {
-      uint8_t *p = src.data() + (size_t)y * pitch + (size_t)x * 4;
-      bool stripe = ((x / 8) % 2) == 0;
-      p[0] = stripe ? 235 : 30;
-      p[1] = stripe ? 130 : 35;
-      p[2] = stripe ? 45 : 42;
-      p[3] = 255;
-    }
-  }
-  std::vector<uint8_t> dst = src;
-  RecClickEvent left = {120.0f, 100.0f, 0.15f, 0};
-  assert(rec_click_apply_rgba_cpu(src.data(), dst.data(), pitch, rw, rh, 1, &left, 1, 1.0f) == 1);
-  assert(memcmp(src.data(), dst.data(), 4 * 4) == 0);
-  int diff_px = 0, disp_px = 0;
-  for (int y = 60; y < 140; y++) {
-    for (int x = 80; x < 160; x++) {
-      const uint8_t *a = src.data() + (size_t)y * pitch + (size_t)x * 4;
-      const uint8_t *b = dst.data() + (size_t)y * pitch + (size_t)x * 4;
-      if (a[0] != b[0] || a[1] != b[1] || a[2] != b[2]) diff_px++;
-      if (abs((int)b[2] - (int)b[0]) != abs((int)a[2] - (int)a[0])) disp_px++;
-    }
-  }
-  assert(diff_px > 200 && disp_px > 50);
-
-  std::vector<uint8_t> dst_r = src;
-  RecClickEvent right = {120.0f, 100.0f, 0.15f, 2};
-  assert(rec_click_apply_rgba_cpu(src.data(), dst_r.data(), pitch, rw, rh, 1, &right, 1, 1.0f) == 1);
-  assert(memcmp(dst.data(), dst_r.data(), dst.size()) != 0);
-
-  std::vector<uint8_t> ny((size_t)rw * rh, 120);
-  std::vector<uint8_t> nuv((size_t)rw * (rh / 2), 128);
-  for (int y = 0; y < rh; y++) {
-    for (int x = 0; x < rw; x++) ny[(size_t)y * rw + (size_t)x] = ((x / 8) % 2) ? 210 : 40;
-  }
-  std::vector<uint8_t> oy = ny, ouv = nuv;
-  assert(rec_click_apply_nv12_cpu(ny.data(), rw, nuv.data(), rw, oy.data(), rw, ouv.data(), rw, rw, rh, &right, 1, 1.0f) == 1);
-  assert(oy[0] == ny[0] && ouv[0] == nuv[0]);
-  int y_diff = 0, uv_diff = 0;
-  for (size_t i = 0; i < ny.size(); i++) {
-    assert(oy[i] >= 16 && oy[i] <= 235);
-    if (oy[i] != ny[i]) y_diff++;
-  }
-  for (size_t i = 0; i < nuv.size(); i++) {
-    assert(ouv[i] >= 16 && ouv[i] <= 240);
-    if (ouv[i] != nuv[i]) uv_diff++;
-  }
-  assert(y_diff > 200 && uv_diff > 50);
+  RecClickRingFrame hidpi;
+  assert(rec_click_ring_eval(0.40f, 2.0f, 2, &hidpi) == 1);
+  assert(fabsf(hidpi.radius - mid.radius * 2.0f) < 0.01f);
+  assert(fabsf(hidpi.stroke_w - mid.stroke_w * 2.0f) < 0.01f);
+  assert(hidpi.rgb != mid.rgb);
+  assert(rec_click_ring_color(1) != rec_click_ring_color(0) && rec_click_ring_color(1) != rec_click_ring_color(2));
+  assert(rec_click_ring_reach(2.0f) > hidpi.radius + hidpi.halo_w);
 }
 
 extern "C" int ps_record_shared_test() {
   dimensions();
   obus();
   nv12_pack_and_scale();
-  click_glass_fx();
+  click_ring_fx();
   audio_mix_and_monitor();
   mp4_mux_tests();
   pion_enter_mt();
