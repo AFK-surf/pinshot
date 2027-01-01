@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <dwmapi.h>
+#include <shellscalingapi.h>
 #include <objidl.h>
 #include <gdiplus.h>
 #include <stdint.h>
@@ -18,10 +19,10 @@
 
 namespace {
 
-struct ClickRaw {
+struct ClickRipple {
   float x, y;
-  int64_t qpc;
   int button;
+  ULONGLONG start_ms;
 };
 
 static const UINT_PTR ANIM_TIMER_ID = 0x5244;
@@ -29,12 +30,9 @@ static const UINT WM_RD_DRAW = WM_APP + 0x52;
 static const DWORD KEY_HOLD_MS = 1100;
 static const DWORD KEY_FADE_MS = 350;
 
-static SRWLOCK G_click_lock = SRWLOCK_INIT;
-static ClickRaw G_clicks[REC_CLICK_MAX];
-static int G_click_count = 0;
-
 struct DrawState {
   int x = 0, y = 0, w = 0, h = 0;
+  float dpi_scale = 1.0f;
   bool have_rect = false;
   bool input_show = false;
   bool cursor_show = false;
@@ -58,6 +56,7 @@ struct DrawState {
   int dib_w = 0, dib_h = 0;
   bool shown = false;
 
+  std::vector<ClickRipple> ripples;
   std::vector<std::wstring> caps;
   std::vector<float> cap_ws;
   bool caps_measured = false;
@@ -65,22 +64,10 @@ struct DrawState {
   bool key_active = false;
 } D;
 
-static void clear_clicks(void) {
-  AcquireSRWLockExclusive(&G_click_lock);
-  G_click_count = 0;
-  ReleaseSRWLockExclusive(&G_click_lock);
-}
-
-static void push_click(float x, float y, int button) {
-  LARGE_INTEGER qpc;
-  QueryPerformanceCounter(&qpc);
-  AcquireSRWLockExclusive(&G_click_lock);
-  if (G_click_count >= REC_CLICK_MAX) {
-    memmove(G_clicks, G_clicks + 1, sizeof(ClickRaw) * (REC_CLICK_MAX - 1));
-    G_click_count = REC_CLICK_MAX - 1;
-  }
-  G_clicks[G_click_count++] = {x, y, qpc.QuadPart, button};
-  ReleaseSRWLockExclusive(&G_click_lock);
+static Gdiplus::Color gdip_rgba(uint32_t rgb, float alpha) {
+  float a = rec_click_clampf(alpha, 0.0f, 1.0f);
+  return Gdiplus::Color((BYTE)lroundf(a * 255.0f), (BYTE)((rgb >> 16) & 0xFF), (BYTE)((rgb >> 8) & 0xFF),
+                        (BYTE)(rgb & 0xFF));
 }
 
 static void add_round_rect(Gdiplus::GraphicsPath &path, float x, float y, float w, float h, float r) {
@@ -146,6 +133,9 @@ static bool ensure_dib(int w, int h) {
 }
 
 static void prune(ULONGLONG now) {
+  D.ripples.erase(std::remove_if(D.ripples.begin(), D.ripples.end(),
+                                 [now](const ClickRipple &r) { return now >= r.start_ms + REC_CLICK_RING_MS; }),
+                  D.ripples.end());
   if (D.key_active && now >= D.key_start_ms + KEY_HOLD_MS + KEY_FADE_MS) {
     D.key_active = false;
     D.caps.clear();
@@ -192,7 +182,7 @@ static void test_note(ULONGLONG now, int x, int y, int w, int h) {
   if (!path[0]) return;
   FILE *f = NULL;
   if (fopen_s(&f, path, "a") == 0 && f) {
-    fprintf(f, "%llu %d,%d %dx%d clicks=%d key=%d\n", (unsigned long long)now, x, y, w, h, G_click_count,
+    fprintf(f, "%llu %d,%d %dx%d ripples=%d key=%d\n", (unsigned long long)now, x, y, w, h, (int)D.ripples.size(),
             D.key_active ? 1 : 0);
     fclose(f);
   }
@@ -227,7 +217,9 @@ static void hide_layer(void) {
 
 static void schedule(ULONGLONG now) {
   UINT next = 0;
-  if (D.key_active) {
+  if (!D.ripples.empty()) {
+    next = 16;
+  } else if (D.key_active) {
     ULONGLONG fade_at = D.key_start_ms + KEY_HOLD_MS;
     next = now >= fade_at ? 16 : (UINT)std::max<ULONGLONG>(1, fade_at - now);
   }
@@ -245,12 +237,20 @@ static void redraw_layer(void) {
   if (!D.hwnd || !D.gdip_ok || D.w <= 0 || D.h <= 0) return;
   ULONGLONG now = GetTickCount64();
   prune(now);
-  if (!D.key_active) {
+  if (D.ripples.empty() && !D.key_active) {
     hide_layer();
     return;
   }
 
-  if (!D.caps_measured) {
+  float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+  float reach = rec_click_ring_reach(D.dpi_scale);
+  for (const auto &rp : D.ripples) {
+    x0 = std::min(x0, rp.x - reach);
+    y0 = std::min(y0, rp.y - reach);
+    x1 = std::max(x1, rp.x + reach);
+    y1 = std::max(y1, rp.y + reach);
+  }
+  if (D.key_active && !D.caps_measured) {
     HDC screen = GetDC(NULL);
     {
       Gdiplus::Graphics mg(screen);
@@ -258,14 +258,16 @@ static void redraw_layer(void) {
     }
     ReleaseDC(NULL, screen);
   }
-  float kx, ky, kw, kh;
+  float kx = 0.0f, ky = 0.0f, kw = 0.0f, kh = 0.0f;
   caps_box(kx, ky, kw, kh);
-  if (kw <= 0.0f) {
-    hide_layer();
-    return;
+  if (kw > 0.0f) {
+    x0 = std::min(x0, kx - 2.0f);
+    y0 = std::min(y0, ky - 2.0f);
+    x1 = std::max(x1, kx + kw + 2.0f);
+    y1 = std::max(y1, ky + kh + 2.0f);
   }
-  int bx0 = std::max(0, (int)floorf(kx - 2.0f)), by0 = std::max(0, (int)floorf(ky - 2.0f));
-  int bx1 = std::min(D.w, (int)ceilf(kx + kw + 2.0f)), by1 = std::min(D.h, (int)ceilf(ky + kh + 2.0f));
+  int bx0 = std::max(0, (int)floorf(x0)), by0 = std::max(0, (int)floorf(y0));
+  int bx1 = std::min(D.w, (int)ceilf(x1)), by1 = std::min(D.h, (int)ceilf(y1));
   int bw = bx1 - bx0, bh = by1 - by0;
   if (bw <= 0 || bh <= 0 || !ensure_dib(bw, bh)) {
     hide_layer();
@@ -277,26 +279,49 @@ static void redraw_layer(void) {
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
     g.TranslateTransform((float)-bx0, (float)-by0);
-    ULONGLONG age = now - D.key_start_ms;
-    float alpha = age > KEY_HOLD_MS ? 1.0f - (float)(age - KEY_HOLD_MS) / (float)KEY_FADE_MS : 1.0f;
-    if (alpha > 0.01f) {
-      float ch = cap_height(), cx = kx;
-      Gdiplus::SolidBrush sh_br(Gdiplus::Color((BYTE)(95.0f * alpha), 0, 0, 0));
-      Gdiplus::SolidBrush bg_br(Gdiplus::Color((BYTE)(230.0f * alpha), 24, 26, 31));
-      Gdiplus::Pen rim(Gdiplus::Color((BYTE)(56.0f * alpha), 255, 255, 255), 1.2f);
-      Gdiplus::SolidBrush ink(Gdiplus::Color((BYTE)(245.0f * alpha), 255, 255, 255));
-      for (size_t i = 0; i < D.caps.size() && i < D.cap_ws.size(); i++) {
-        float cw = D.cap_ws[i];
-        Gdiplus::GraphicsPath sh_path;
-        add_round_rect(sh_path, cx, ky + 2.5f, cw, ch, 8.0f);
-        g.FillPath(&sh_br, &sh_path);
-        Gdiplus::GraphicsPath bg_path;
-        add_round_rect(bg_path, cx, ky, cw, ch, 8.0f);
-        g.FillPath(&bg_br, &bg_path);
-        g.DrawPath(&rim, &bg_path);
-        Gdiplus::RectF box(cx, ky + 0.5f, cw, ch);
-        g.DrawString(D.caps[i].c_str(), -1, D.font, box, D.centred, &ink);
-        cx += cw + 6.0f;
+    for (const auto &rp : D.ripples) {
+      if (now < rp.start_ms) continue;
+      float t = (float)(now - rp.start_ms) / (float)REC_CLICK_RING_MS;
+      RecClickRingFrame f;
+      if (!rec_click_ring_eval(t, D.dpi_scale, rp.button, &f)) continue;
+      float d = f.radius * 2.0f;
+      float rx = rp.x - f.radius, ry = rp.y - f.radius;
+      Gdiplus::Pen halo(gdip_rgba(0x000000u, f.halo_alpha), f.halo_w);
+      g.DrawEllipse(&halo, rx, ry, d, d);
+      Gdiplus::Pen rim(gdip_rgba(0xFFFFFFu, f.rim_alpha), f.rim_w);
+      g.DrawEllipse(&rim, rx, ry, d, d);
+      Gdiplus::Pen ring(gdip_rgba(f.rgb, f.alpha), f.stroke_w);
+      g.DrawEllipse(&ring, rx, ry, d, d);
+      if (f.dot_alpha > 0.005f) {
+        float hr = f.dot_radius + 0.7f * D.dpi_scale;
+        Gdiplus::SolidBrush dot_rim(gdip_rgba(0xFFFFFFu, f.dot_alpha * 0.60f));
+        g.FillEllipse(&dot_rim, rp.x - hr, rp.y - hr, hr * 2.0f, hr * 2.0f);
+        Gdiplus::SolidBrush dot(gdip_rgba(f.rgb, f.dot_alpha));
+        g.FillEllipse(&dot, rp.x - f.dot_radius, rp.y - f.dot_radius, f.dot_radius * 2.0f, f.dot_radius * 2.0f);
+      }
+    }
+    if (kw > 0.0f) {
+      ULONGLONG age = now - D.key_start_ms;
+      float alpha = age > KEY_HOLD_MS ? 1.0f - (float)(age - KEY_HOLD_MS) / (float)KEY_FADE_MS : 1.0f;
+      if (alpha > 0.01f) {
+        float ch = cap_height(), cx = kx;
+        Gdiplus::SolidBrush sh_br(Gdiplus::Color((BYTE)(95.0f * alpha), 0, 0, 0));
+        Gdiplus::SolidBrush bg_br(Gdiplus::Color((BYTE)(230.0f * alpha), 24, 26, 31));
+        Gdiplus::Pen rim(Gdiplus::Color((BYTE)(56.0f * alpha), 255, 255, 255), 1.2f);
+        Gdiplus::SolidBrush ink(Gdiplus::Color((BYTE)(245.0f * alpha), 255, 255, 255));
+        for (size_t i = 0; i < D.caps.size() && i < D.cap_ws.size(); i++) {
+          float cw = D.cap_ws[i];
+          Gdiplus::GraphicsPath sh_path;
+          add_round_rect(sh_path, cx, ky + 2.5f, cw, ch, 8.0f);
+          g.FillPath(&sh_br, &sh_path);
+          Gdiplus::GraphicsPath bg_path;
+          add_round_rect(bg_path, cx, ky, cw, ch, 8.0f);
+          g.FillPath(&bg_br, &bg_path);
+          g.DrawPath(&rim, &bg_path);
+          Gdiplus::RectF box(cx, ky + 0.5f, cw, ch);
+          g.DrawString(D.caps[i].c_str(), -1, D.font, box, D.centred, &ink);
+          cx += cw + 6.0f;
+        }
       }
     }
   }
@@ -362,13 +387,18 @@ static bool is_modifier_vk(DWORD vk) {
 }
 
 static LRESULT CALLBACK ll_mouse_proc(int code, WPARAM wp, LPARAM lp) {
-  if (code == HC_ACTION && D.rec_active && D.input_show && D.cursor_show &&
+  if (code == HC_ACTION && D.hwnd && D.rec_active && D.input_show && D.cursor_show &&
       (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN)) {
     const MSLLHOOKSTRUCT *ms = (const MSLLHOOKSTRUCT *)lp;
     if (ms->pt.x >= D.x && ms->pt.x < D.x + D.w && ms->pt.y >= D.y && ms->pt.y < D.y + D.h) {
-      int btn = (wp == WM_RBUTTONDOWN) ? 2 : (wp == WM_MBUTTONDOWN ? 1 : 0);
-      push_click((float)(ms->pt.x - D.x), (float)(ms->pt.y - D.y), btn);
-      test_note(GetTickCount64(), ms->pt.x - D.x, ms->pt.y - D.y, 0, 0);
+      ClickRipple rp;
+      rp.x = (float)(ms->pt.x - D.x);
+      rp.y = (float)(ms->pt.y - D.y);
+      rp.button = (wp == WM_RBUTTONDOWN) ? 2 : (wp == WM_MBUTTONDOWN ? 1 : 0);
+      rp.start_ms = GetTickCount64();
+      D.ripples.push_back(rp);
+      if (D.ripples.size() > REC_CLICK_MAX) D.ripples.erase(D.ripples.begin());
+      ask_draw();
     }
   }
   return CallNextHookEx(NULL, code, wp, lp);
@@ -435,16 +465,6 @@ static void sync_overlay(void) {
   bool want_keys = D.have_rect && D.rec_active && D.input_show;
   bool want_clicks = want_keys && D.cursor_show;
 
-  if (want_clicks && !D.mouse_hook) {
-    D.mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, ll_mouse_proc, GetModuleHandleW(NULL), 0);
-  } else if (!want_clicks && D.mouse_hook) {
-    UnhookWindowsHookEx(D.mouse_hook);
-    D.mouse_hook = NULL;
-    clear_clicks();
-  } else if (!want_clicks) {
-    clear_clicks();
-  }
-
   if (want_keys && !D.hwnd) {
     Gdiplus::GdiplusStartupInput in;
     if (Gdiplus::GdiplusStartup(&D.gdip_token, &in, NULL) != Gdiplus::Ok) return;
@@ -476,12 +496,15 @@ static void sync_overlay(void) {
       D.key_hook = SetWindowsHookExW(WH_KEYBOARD_LL, ll_key_proc, GetModuleHandleW(NULL), 0);
     }
   } else if (!want_keys && (D.hwnd || D.gdip_ok)) {
+    if (D.mouse_hook) UnhookWindowsHookEx(D.mouse_hook);
     if (D.key_hook) UnhookWindowsHookEx(D.key_hook);
-    D.key_hook = NULL;
+    D.mouse_hook = D.key_hook = NULL;
     hide_layer();
     if (D.hwnd) DestroyWindow(D.hwnd);
     D.hwnd = NULL;
     D.draw_posted = false;
+    D.ripples.clear();
+    D.ripples.shrink_to_fit();
     D.caps.clear();
     D.cap_ws.clear();
     D.caps_measured = false;
@@ -496,6 +519,19 @@ static void sync_overlay(void) {
     D.gdip_ok = false;
     D.gdip_token = 0;
   }
+
+  if (want_clicks && D.hwnd && !D.mouse_hook) {
+    D.mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, ll_mouse_proc, GetModuleHandleW(NULL), 0);
+  } else if (!want_clicks) {
+    if (D.mouse_hook) {
+      UnhookWindowsHookEx(D.mouse_hook);
+      D.mouse_hook = NULL;
+    }
+    if (!D.ripples.empty()) {
+      D.ripples.clear();
+      if (D.hwnd) ask_draw();
+    }
+  }
 }
 
 }
@@ -507,6 +543,15 @@ void rec_draw_open(int x, int y, int w, int h) {
   D.y = y;
   D.w = w;
   D.h = h;
+  D.dpi_scale = 1.0f;
+  POINT mid = {x + w / 2, y + h / 2};
+  HMONITOR mon = MonitorFromPoint(mid, MONITOR_DEFAULTTONEAREST);
+  if (mon) {
+    UINT dx = 96, dy = 96;
+    if (SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) && dx >= 48 && dx <= 480) {
+      D.dpi_scale = rec_click_clampf((float)dx / 96.0f, 1.0f, 3.0f);
+    }
+  }
   D.have_rect = w > 0 && h > 0;
 }
 
@@ -521,25 +566,6 @@ void rec_draw_close(void) {
   D.cursor_show = false;
   D.have_rect = false;
   sync_overlay();
-}
-
-int rec_draw_sample_clicks(int64_t now_qpc, int64_t qpc_freq, RecClickEvent out[REC_CLICK_MAX]) {
-  if (!out || qpc_freq <= 0) return 0;
-  AcquireSRWLockShared(&G_click_lock);
-  int n = 0;
-  double inv_freq = 1.0 / (double)qpc_freq;
-  for (int i = 0; i < G_click_count; i++) {
-    double age = (double)(now_qpc - G_clicks[i].qpc) * inv_freq;
-    if (age >= 0.0 && age < (double)REC_CLICK_DUR_S) {
-      out[n].x = G_clicks[i].x;
-      out[n].y = G_clicks[i].y;
-      out[n].age_s = (float)age;
-      out[n].button = G_clicks[i].button;
-      n++;
-    }
-  }
-  ReleaseSRWLockShared(&G_click_lock);
-  return n;
 }
 
 extern "C" {

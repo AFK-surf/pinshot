@@ -1,7 +1,6 @@
 #include "gif_writer.h"
 #include "rec_audio_mix.h"
 #include "rec_click_fx.h"
-#include <os/lock.h>
 #include <pion_rt.h>
 #include "test_mode.h"
 #import "mac_platform.h"
@@ -706,50 +705,10 @@ static void frameHide(void) {
 }
 
 typedef struct {
-  float x, y;
-  double start_host;
+  NSPoint at;
   int button;
-} MacClickRaw;
-
-static os_unfair_lock gClickLock = OS_UNFAIR_LOCK_INIT;
-static MacClickRaw gMacClicks[REC_CLICK_MAX];
-static int gMacClickCount = 0;
-
-static void macClearClicks(void) {
-  os_unfair_lock_lock(&gClickLock);
-  gMacClickCount = 0;
-  os_unfair_lock_unlock(&gClickLock);
-}
-
-static void macPushClick(float x, float y, double host_s, int button) {
-  os_unfair_lock_lock(&gClickLock);
-  if (gMacClickCount >= REC_CLICK_MAX) {
-    memmove(gMacClicks, gMacClicks + 1, sizeof(MacClickRaw) * (REC_CLICK_MAX - 1));
-    gMacClickCount = REC_CLICK_MAX - 1;
-  }
-  gMacClicks[gMacClickCount++] = (MacClickRaw){x, y, host_s, button};
-  os_unfair_lock_unlock(&gClickLock);
-}
-
-static int macSampleClicks(double host_s, RecClickEvent out[REC_CLICK_MAX]) {
-  os_unfair_lock_lock(&gClickLock);
-  int n = 0;
-  for (int i = 0; i < gMacClickCount; i++) {
-    double age = host_s - gMacClicks[i].start_host;
-    if (age >= 0.0 && age < (double)REC_CLICK_DUR_S) {
-      out[n].x = gMacClicks[i].x;
-      out[n].y = gMacClicks[i].y;
-      out[n].age_s = (float)age;
-      out[n].button = gMacClicks[i].button;
-      n++;
-    }
-  }
-  os_unfair_lock_unlock(&gClickLock);
-  return n;
-}
-
-static double hostSeconds(void);
-static void macWakeClickPump(void);
+  double start;
+} Ripple;
 
 @interface PSRecDrawView : NSView
 @end
@@ -760,12 +719,14 @@ static id mouseMonitor, keyMonitor;
 static NSTimer *drawTimer;
 static BOOL drawRecording;
 static BOOL drawCursor;
+static Ripple ripples[REC_CLICK_MAX];
+static int rippleCount;
 static NSArray<NSString *> *caps;
 static double capsStart;
 static const double keyHoldMs = 1100, keyFadeMs = 350;
 
 static BOOL drawBusy(double now) {
-  return caps && now < capsStart + keyHoldMs + keyFadeMs;
+  return rippleCount > 0 || (caps && now < capsStart + keyHoldMs + keyFadeMs);
 }
 
 @implementation PSRecDrawView
@@ -778,6 +739,35 @@ static BOOL drawBusy(double now) {
 - (void)drawRect:(NSRect)dirty {
   (void)dirty;
   double now = ps_now_ms();
+  for (int i = 0; i < rippleCount; i++) {
+    float t = (float)((now - ripples[i].start) / (double)REC_CLICK_RING_MS);
+    RecClickRingFrame f;
+    if (!rec_click_ring_eval(t, 1.0f, ripples[i].button, &f))
+      continue;
+    NSRect box = NSMakeRect(ripples[i].at.x - f.radius, ripples[i].at.y - f.radius, f.radius * 2.0, f.radius * 2.0);
+    NSBezierPath *c = [NSBezierPath bezierPathWithOvalInRect:box];
+    c.lineWidth = f.halo_w;
+    [[NSColor colorWithWhite:0 alpha:f.halo_alpha] setStroke];
+    [c stroke];
+    c.lineWidth = f.rim_w;
+    [[NSColor colorWithWhite:1 alpha:f.rim_alpha] setStroke];
+    [c stroke];
+    c.lineWidth = f.stroke_w;
+    [[rgb((int)f.rgb) colorWithAlphaComponent:f.alpha] setStroke];
+    [c stroke];
+    if (f.dot_alpha > 0.005f) {
+      CGFloat hr = f.dot_radius + 0.7;
+      NSBezierPath *dr = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(ripples[i].at.x - hr, ripples[i].at.y - hr,
+                                                                           hr * 2.0, hr * 2.0)];
+      [[NSColor colorWithWhite:1 alpha:f.dot_alpha * 0.60] setFill];
+      [dr fill];
+      NSBezierPath *d = [NSBezierPath
+          bezierPathWithOvalInRect:NSMakeRect(ripples[i].at.x - f.dot_radius, ripples[i].at.y - f.dot_radius,
+                                              f.dot_radius * 2.0, f.dot_radius * 2.0)];
+      [[rgb((int)f.rgb) colorWithAlphaComponent:f.dot_alpha] setFill];
+      [d fill];
+    }
+  }
   if (!caps.count)
     return;
   double age = now - capsStart;
@@ -828,6 +818,11 @@ static void drawTick(void) {
   [drawTimer invalidate];
   drawTimer = nil;
   double now = ps_now_ms();
+  int n = 0;
+  for (int i = 0; i < rippleCount; i++)
+    if (now < ripples[i].start + REC_CLICK_RING_MS)
+      ripples[n++] = ripples[i];
+  rippleCount = n;
   if (caps && now >= capsStart + keyHoldMs + keyFadeMs)
     caps = nil;
   if (!drawBusy(now)) {
@@ -849,7 +844,9 @@ static void drawSchedule(double now) {
   [drawTimer invalidate];
   drawTimer = nil;
   double delaySec = 0;
-  if (caps) {
+  if (rippleCount > 0) {
+    delaySec = 1.0 / 60.0;
+  } else if (caps) {
     double fadeAt = capsStart + keyHoldMs;
     delaySec = now >= fadeAt ? (1.0 / 60.0) : MAX(0.004, (fadeAt - now) / 1000.0);
   }
@@ -924,7 +921,9 @@ static void drawSync(void) {
       [NSEvent removeMonitor:mouseMonitor];
       mouseMonitor = nil;
     }
-    macClearClicks();
+    rippleCount = 0;
+    if (drawShown)
+      drawView.needsDisplay = YES;
   }
   if (!wantKeys) {
     if (keyMonitor)
@@ -932,6 +931,7 @@ static void drawSync(void) {
     keyMonitor = nil;
     [drawTimer invalidate];
     drawTimer = nil;
+    rippleCount = 0;
     caps = nil;
     [drawWin orderOut:nil];
     [drawWin close];
@@ -969,13 +969,16 @@ static void drawSync(void) {
                                         NSRect r = regionPoints();
                                         if (!NSPointInRect(p, r))
                                           return;
-                                        CGFloat k = recScreen ? recScreen.backingScaleFactor : 1.0;
                                         int btn = e.type == NSEventTypeRightMouseDown   ? 2
                                                   : e.type == NSEventTypeOtherMouseDown ? 1
                                                                                         : 0;
-                                        macPushClick((float)((p.x - NSMinX(r)) * k), (float)((NSMaxY(r) - p.y) * k),
-                                                     hostSeconds(), btn);
-                                        macWakeClickPump();
+                                        if (rippleCount >= REC_CLICK_MAX) {
+                                          memmove(ripples, ripples + 1, sizeof(Ripple) * (REC_CLICK_MAX - 1));
+                                          rippleCount = REC_CLICK_MAX - 1;
+                                        }
+                                        ripples[rippleCount++] =
+                                            (Ripple){NSMakePoint(p.x - NSMinX(r), NSMaxY(r) - p.y), btn, ps_now_ms()};
+                                        drawWake();
                                       }];
   if (!keyMonitor && AXIsProcessTrusted())
     keyMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskKeyDown
@@ -1071,100 +1074,9 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
   BOOL wasPaused;
   CMTime lastPts;
   CVPixelBufferRef lastFrame;
-  CVPixelBufferPoolRef fxPool;
-  dispatch_source_t clickPump;
-  double lastFrameHost;
-  float dpiScale;
   int frames;
   double startedAt;
   dispatch_source_t ticker;
-}
-
-- (void)stopClickPump {
-  if (clickPump) {
-    dispatch_source_cancel(clickPump);
-    clickPump = nil;
-  }
-}
-
-- (void)freeFxPool {
-  if (fxPool) {
-    CVPixelBufferPoolRelease(fxPool);
-    fxPool = NULL;
-  }
-}
-
-- (CVPixelBufferRef)refractFrame:(CVPixelBufferRef)src clicks:(const RecClickEvent *)clicks count:(int)n {
-  if (!src || n <= 0) return NULL;
-  if (CVPixelBufferGetPixelFormatType(src) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) return NULL;
-  if (!fxPool) {
-    NSDictionary *attrs = @{
-      (id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
-      (id)kCVPixelBufferWidthKey : @(w),
-      (id)kCVPixelBufferHeightKey : @(h),
-      (id)kCVPixelBufferIOSurfacePropertiesKey : @{}
-    };
-    CVPixelBufferPoolCreate(kCFAllocatorDefault, NULL, (__bridge CFDictionaryRef)attrs, &fxPool);
-  }
-  if (!fxPool) return NULL;
-  CVPixelBufferRef dst = NULL;
-  if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, fxPool, &dst) != kCVReturnSuccess || !dst) return NULL;
-  CVPixelBufferLockBaseAddress(src, kCVPixelBufferLock_ReadOnly);
-  CVPixelBufferLockBaseAddress(dst, 0);
-  int sw = (int)CVPixelBufferGetWidth(src);
-  int sh = (int)CVPixelBufferGetHeight(src);
-  int dw = (int)CVPixelBufferGetWidth(dst);
-  int dh = (int)CVPixelBufferGetHeight(dst);
-  if (sw == dw && sh == dh && CVPixelBufferGetPlaneCount(src) >= 2 && CVPixelBufferGetPlaneCount(dst) >= 2) {
-    const uint8_t *sy = (const uint8_t *)CVPixelBufferGetBaseAddressOfPlane(src, 0);
-    const uint8_t *suv = (const uint8_t *)CVPixelBufferGetBaseAddressOfPlane(src, 1);
-    uint8_t *dy = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(dst, 0);
-    uint8_t *duv = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(dst, 1);
-    size_t sy_p = CVPixelBufferGetBytesPerRowOfPlane(src, 0);
-    size_t suv_p = CVPixelBufferGetBytesPerRowOfPlane(src, 1);
-    size_t dy_p = CVPixelBufferGetBytesPerRowOfPlane(dst, 0);
-    size_t duv_p = CVPixelBufferGetBytesPerRowOfPlane(dst, 1);
-    size_t y_copy = MIN(sy_p, dy_p);
-    size_t uv_copy = MIN(suv_p, duv_p);
-    for (int y = 0; y < sh; y++) memcpy(dy + (size_t)y * dy_p, sy + (size_t)y * sy_p, y_copy);
-    for (int y = 0; y < sh / 2; y++) memcpy(duv + (size_t)y * duv_p, suv + (size_t)y * suv_p, uv_copy);
-    rec_click_apply_nv12_cpu(sy, sy_p, suv, suv_p, dy, dy_p, duv, duv_p, sw, sh, clicks, n, dpiScale);
-  }
-  CVPixelBufferUnlockBaseAddress(dst, 0);
-  CVPixelBufferUnlockBaseAddress(src, kCVPixelBufferLock_ReadOnly);
-  return dst;
-}
-
-- (void)ensureClickPump {
-  if (stopping || clickPump) return;
-  clickPump = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
-  uint64_t stepNs = (uint64_t)(NSEC_PER_SEC / MAX(fps, 10));
-  dispatch_source_set_timer(clickPump, dispatch_time(DISPATCH_TIME_NOW, (int64_t)stepNs), stepNs, NSEC_PER_MSEC * 2);
-  __weak PSRecorder *weak = self;
-  dispatch_source_set_event_handler(clickPump, ^{
-    PSRecorder *s = weak;
-    if (!s || s->stopping) return;
-    double now = hostSeconds();
-    RecClickEvent clicks[REC_CLICK_MAX];
-    int n = macSampleClicks(now, clicks);
-    if (n == 0 || [s pausedNow]) {
-      [s stopClickPump];
-      return;
-    }
-    if (!s->started || !s->lastFrame || !s->vin.readyForMoreMediaData) return;
-    if (now - s->lastFrameHost < 0.85 / (double)MAX(s->fps, 10)) return;
-    CMTime t = [s recTime:CMTimeMakeWithSeconds(now, 1000000)];
-    if (s->frames > 0 && CMTimeCompare(t, s->lastPts) <= 0) return;
-    CVPixelBufferRef fx = [s refractFrame:s->lastFrame clicks:clicks count:n];
-    CVPixelBufferRef outPb = fx ? fx : s->lastFrame;
-    if ([s->adaptor appendPixelBuffer:outPb withPresentationTime:t]) {
-      s->lastPts = t;
-      s->lastFrameHost = now;
-      s->frames++;
-    }
-    if (fx) CVPixelBufferRelease(fx);
-  });
-  dispatch_resume(clickPump);
 }
 
 - (int64_t)elapsedMs {
@@ -1445,8 +1357,6 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
     self->adaptor = nil;
     [self closeMicSidecar:YES];
     [NSFileManager.defaultManager removeItemAtPath:self->path error:nil];
-    [self stopClickPump];
-    [self freeFxPool];
     if (self->lastFrame)
       CVPixelBufferRelease(self->lastFrame);
     self->lastFrame = NULL;
@@ -1529,22 +1439,14 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
     if (lastFrame)
       CVPixelBufferRelease(lastFrame);
     lastFrame = CVPixelBufferRetain(pb);
-    double nowHost = hostSeconds();
-    RecClickEvent clicks[REC_CLICK_MAX];
-    int nClicks = macSampleClicks(nowHost, clicks);
-    CVPixelBufferRef fxPb = nClicks > 0 ? [self refractFrame:pb clicks:clicks count:nClicks] : NULL;
-    CVPixelBufferRef encPb = fxPb ? fxPb : pb;
-    if (vin.readyForMoreMediaData && [adaptor appendPixelBuffer:encPb withPresentationTime:t]) {
+    if (vin.readyForMoreMediaData && [adaptor appendPixelBuffer:pb withPresentationTime:t]) {
       lastPts = t;
-      lastFrameHost = nowHost;
       frames++;
     } else if (writer.status == AVAssetWriterStatusFailed) {
       NSLog(@"PinShot rec writer: %@", writer.error);
-      if (fxPb) CVPixelBufferRelease(fxPb);
       [self fail:@"无法初始化视频编码器"];
       return;
     }
-    if (fxPb) CVPixelBufferRelease(fxPb);
   } else if (type == SCStreamOutputTypeAudio && ain) {
     if (!started || [self pausedNow])
       return;
@@ -1709,8 +1611,6 @@ static double hostSeconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClock
 }
 
 - (void)written:(BOOL)cancel ms:(int64_t)ms {
-  [self stopClickPump];
-  [self freeFxPool];
   if (cancel || self->frames == 0) {
     self->stream = nil;
     [writer cancelWriting];
@@ -1930,7 +1830,6 @@ int32_t ps_rec_start_mic(int32_t fps, int32_t cursor, int32_t audio_mask, const 
   r->micId = (mic_id && mic_id_len > 0) ? ps_nsstr(mic_id, mic_id_len) : @"";
   r->w = R.w;
   r->h = R.h;
-  r->dpiScale = recScreen ? (float)recScreen.backingScaleFactor : 1.0f;
   r->path = tempPath();
   r->q = dispatch_queue_create("pinshot.rec", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
                                                                                    QOS_CLASS_USER_INTERACTIVE, 0));
@@ -1977,12 +1876,6 @@ int32_t ps_rec_start_mic(int32_t fps, int32_t cursor, int32_t audio_mask, const 
   drawCursor = r->cursor;
   drawSync();
   return 1;
-}
-
-static void macWakeClickPump(void) {
-  PSRecorder *r = recorder;
-  if (!r || !r->q) return;
-  dispatch_async(r->q, ^{ [r ensureClickPump]; });
 }
 
 int32_t ps_rec_start(int32_t fps, int32_t cursor, int32_t audio) {
