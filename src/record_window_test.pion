@@ -236,3 +236,28 @@ test "record: dragging the video or the editor's gaps moves the window, a click 
   drag(cx, cy, 2700.0, true)
   rec_window_test_done(t, saved)
 }
+
+test "record: input overlay toggle reports keys-only when cursor recording is off" {
+  let saved = rec_window_test_setup()
+  let keep_cursor = rec.cursor.untracked()
+  let keep_input = rec.input.untracked()
+  rec.phase.set(RecPhase::Ready)
+  rec.cursor.set(true)
+  rec.input.set(true)
+  let t = ui::Tester::tree(rec_window, w=1400.0, h=900.0)
+  t.frames_unjudged(true)
+  t.frame(ms=16.0)
+  assert_true(t.query(view::Role::Button, label=tr("按键与点击显示：开")).is_some())
+  rec.cursor.set(false)
+  t.frame(ms=16.0)
+  assert_true(t.query(view::Role::Button, label=tr("仅按键显示：开（光标已关）")).is_some())
+  english.set(true)
+  t.frame(ms=16.0)
+  assert_true(t.query(view::Role::Button, label="Keys overlay: On (cursor off)").is_some())
+  rec.input.set(false)
+  t.frame(ms=16.0)
+  assert_true(t.query(view::Role::Button, label="Clicks & keys overlay: Off").is_some())
+  rec.cursor.set(keep_cursor)
+  rec.input.set(keep_input)
+  rec_window_test_done(t, saved)
+}

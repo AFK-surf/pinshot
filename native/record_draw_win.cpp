@@ -1,6 +1,3 @@
-// Mouse-click ripples and the keys pressed, shown over the region being recorded (Windows): a transparent,
-// click-through, per-pixel-alpha layered window (UpdateLayeredWindow + GDI+), deliberately NOT excluded from capture so
-// the recording's WGC session takes them with their anti-aliased alpha.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -14,29 +11,33 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include "rec_click_fx.h"
 
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "dwmapi.lib")
 
 namespace {
 
-struct ClickRipple {
+struct ClickRaw {
   float x, y;
-  uint32_t rgb;
-  ULONGLONG start_ms;
+  int64_t qpc;
+  int button;
 };
 
 static const UINT_PTR ANIM_TIMER_ID = 0x5244;
 static const UINT WM_RD_DRAW = WM_APP + 0x52;
-static const DWORD RIPPLE_DURATION_MS = 400;
-static const float RIPPLE_REACH = 36.0f;
 static const DWORD KEY_HOLD_MS = 1100;
 static const DWORD KEY_FADE_MS = 350;
+
+static SRWLOCK G_click_lock = SRWLOCK_INIT;
+static ClickRaw G_clicks[REC_CLICK_MAX];
+static int G_click_count = 0;
 
 struct DrawState {
   int x = 0, y = 0, w = 0, h = 0;
   bool have_rect = false;
   bool input_show = false;
+  bool cursor_show = false;
   bool rec_active = false;
 
   HWND hwnd = NULL;
@@ -57,7 +58,6 @@ struct DrawState {
   int dib_w = 0, dib_h = 0;
   bool shown = false;
 
-  std::vector<ClickRipple> ripples;
   std::vector<std::wstring> caps;
   std::vector<float> cap_ws;
   bool caps_measured = false;
@@ -65,8 +65,22 @@ struct DrawState {
   bool key_active = false;
 } D;
 
-static Gdiplus::Color gdip_color(uint32_t rgb, BYTE a) {
-  return Gdiplus::Color(a, (BYTE)((rgb >> 16) & 0xFF), (BYTE)((rgb >> 8) & 0xFF), (BYTE)(rgb & 0xFF));
+static void clear_clicks(void) {
+  AcquireSRWLockExclusive(&G_click_lock);
+  G_click_count = 0;
+  ReleaseSRWLockExclusive(&G_click_lock);
+}
+
+static void push_click(float x, float y, int button) {
+  LARGE_INTEGER qpc;
+  QueryPerformanceCounter(&qpc);
+  AcquireSRWLockExclusive(&G_click_lock);
+  if (G_click_count >= REC_CLICK_MAX) {
+    memmove(G_clicks, G_clicks + 1, sizeof(ClickRaw) * (REC_CLICK_MAX - 1));
+    G_click_count = REC_CLICK_MAX - 1;
+  }
+  G_clicks[G_click_count++] = {x, y, qpc.QuadPart, button};
+  ReleaseSRWLockExclusive(&G_click_lock);
 }
 
 static void add_round_rect(Gdiplus::GraphicsPath &path, float x, float y, float w, float h, float r) {
@@ -132,9 +146,6 @@ static bool ensure_dib(int w, int h) {
 }
 
 static void prune(ULONGLONG now) {
-  D.ripples.erase(std::remove_if(D.ripples.begin(), D.ripples.end(),
-                                 [now](const ClickRipple &r) { return now >= r.start_ms + RIPPLE_DURATION_MS; }),
-                  D.ripples.end());
   if (D.key_active && now >= D.key_start_ms + KEY_HOLD_MS + KEY_FADE_MS) {
     D.key_active = false;
     D.caps.clear();
@@ -181,10 +192,11 @@ static void test_note(ULONGLONG now, int x, int y, int w, int h) {
   if (!path[0]) return;
   FILE *f = NULL;
   if (fopen_s(&f, path, "a") == 0 && f) {
-    fprintf(f, "%llu %d,%d %dx%d ripples=%d key=%d\n", (unsigned long long)now, x, y, w, h, (int)D.ripples.size(),
+    fprintf(f, "%llu %d,%d %dx%d clicks=%d key=%d\n", (unsigned long long)now, x, y, w, h, G_click_count,
             D.key_active ? 1 : 0);
     fclose(f);
   }
+  if (w <= 0 || h <= 0 || !D.dib_bits) return;
   char bmp[MAX_PATH + 8];
   snprintf(bmp, sizeof bmp, "%s.bmp", path);
   if (fopen_s(&f, bmp, "wb") == 0 && f) {
@@ -215,9 +227,7 @@ static void hide_layer(void) {
 
 static void schedule(ULONGLONG now) {
   UINT next = 0;
-  if (!D.ripples.empty()) {
-    next = 16;
-  } else if (D.key_active) {
+  if (D.key_active) {
     ULONGLONG fade_at = D.key_start_ms + KEY_HOLD_MS;
     next = now >= fade_at ? 16 : (UINT)std::max<ULONGLONG>(1, fade_at - now);
   }
@@ -235,19 +245,12 @@ static void redraw_layer(void) {
   if (!D.hwnd || !D.gdip_ok || D.w <= 0 || D.h <= 0) return;
   ULONGLONG now = GetTickCount64();
   prune(now);
-  if (D.ripples.empty() && !D.key_active) {
+  if (!D.key_active) {
     hide_layer();
     return;
   }
 
-  float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
-  for (const auto &rp : D.ripples) {
-    x0 = std::min(x0, rp.x - RIPPLE_REACH);
-    y0 = std::min(y0, rp.y - RIPPLE_REACH);
-    x1 = std::max(x1, rp.x + RIPPLE_REACH);
-    y1 = std::max(y1, rp.y + RIPPLE_REACH);
-  }
-  if (D.key_active && !D.caps_measured) {
+  if (!D.caps_measured) {
     HDC screen = GetDC(NULL);
     {
       Gdiplus::Graphics mg(screen);
@@ -257,14 +260,12 @@ static void redraw_layer(void) {
   }
   float kx, ky, kw, kh;
   caps_box(kx, ky, kw, kh);
-  if (kw > 0.0f) {
-    x0 = std::min(x0, kx - 2.0f);
-    y0 = std::min(y0, ky - 2.0f);
-    x1 = std::max(x1, kx + kw + 2.0f);
-    y1 = std::max(y1, ky + kh + 2.0f);
+  if (kw <= 0.0f) {
+    hide_layer();
+    return;
   }
-  int bx0 = std::max(0, (int)floorf(x0)), by0 = std::max(0, (int)floorf(y0));
-  int bx1 = std::min(D.w, (int)ceilf(x1)), by1 = std::min(D.h, (int)ceilf(y1));
+  int bx0 = std::max(0, (int)floorf(kx - 2.0f)), by0 = std::max(0, (int)floorf(ky - 2.0f));
+  int bx1 = std::min(D.w, (int)ceilf(kx + kw + 2.0f)), by1 = std::min(D.h, (int)ceilf(ky + kh + 2.0f));
   int bw = bx1 - bx0, bh = by1 - by0;
   if (bw <= 0 || bh <= 0 || !ensure_dib(bw, bh)) {
     hide_layer();
@@ -276,39 +277,26 @@ static void redraw_layer(void) {
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
     g.TranslateTransform((float)-bx0, (float)-by0);
-    for (const auto &rp : D.ripples) {
-      if (now < rp.start_ms) continue;
-      float t = (float)(now - rp.start_ms) / (float)RIPPLE_DURATION_MS;
-      if (t >= 1.0f) continue;
-      float ease = 1.0f - (1.0f - t) * (1.0f - t);
-      float rad = 8.0f + 24.0f * ease;
-      Gdiplus::SolidBrush fill(gdip_color(rp.rgb, (BYTE)((1.0f - t) * 60.0f)));
-      g.FillEllipse(&fill, rp.x - rad, rp.y - rad, rad * 2.0f, rad * 2.0f);
-      Gdiplus::Pen pen(gdip_color(rp.rgb, (BYTE)((1.0f - t) * 220.0f)), 2.5f);
-      g.DrawEllipse(&pen, rp.x - rad, rp.y - rad, rad * 2.0f, rad * 2.0f);
-    }
-    if (kw > 0.0f) {
-      ULONGLONG age = now - D.key_start_ms;
-      float alpha = age > KEY_HOLD_MS ? 1.0f - (float)(age - KEY_HOLD_MS) / (float)KEY_FADE_MS : 1.0f;
-      if (alpha > 0.01f) {
-        float ch = cap_height(), cx = kx;
-        Gdiplus::SolidBrush sh_br(Gdiplus::Color((BYTE)(95.0f * alpha), 0, 0, 0));
-        Gdiplus::SolidBrush bg_br(Gdiplus::Color((BYTE)(230.0f * alpha), 24, 26, 31));
-        Gdiplus::Pen rim(Gdiplus::Color((BYTE)(56.0f * alpha), 255, 255, 255), 1.2f);
-        Gdiplus::SolidBrush ink(Gdiplus::Color((BYTE)(245.0f * alpha), 255, 255, 255));
-        for (size_t i = 0; i < D.caps.size() && i < D.cap_ws.size(); i++) {
-          float cw = D.cap_ws[i];
-          Gdiplus::GraphicsPath sh_path;
-          add_round_rect(sh_path, cx, ky + 2.5f, cw, ch, 8.0f);
-          g.FillPath(&sh_br, &sh_path);
-          Gdiplus::GraphicsPath bg_path;
-          add_round_rect(bg_path, cx, ky, cw, ch, 8.0f);
-          g.FillPath(&bg_br, &bg_path);
-          g.DrawPath(&rim, &bg_path);
-          Gdiplus::RectF box(cx, ky + 0.5f, cw, ch);
-          g.DrawString(D.caps[i].c_str(), -1, D.font, box, D.centred, &ink);
-          cx += cw + 6.0f;
-        }
+    ULONGLONG age = now - D.key_start_ms;
+    float alpha = age > KEY_HOLD_MS ? 1.0f - (float)(age - KEY_HOLD_MS) / (float)KEY_FADE_MS : 1.0f;
+    if (alpha > 0.01f) {
+      float ch = cap_height(), cx = kx;
+      Gdiplus::SolidBrush sh_br(Gdiplus::Color((BYTE)(95.0f * alpha), 0, 0, 0));
+      Gdiplus::SolidBrush bg_br(Gdiplus::Color((BYTE)(230.0f * alpha), 24, 26, 31));
+      Gdiplus::Pen rim(Gdiplus::Color((BYTE)(56.0f * alpha), 255, 255, 255), 1.2f);
+      Gdiplus::SolidBrush ink(Gdiplus::Color((BYTE)(245.0f * alpha), 255, 255, 255));
+      for (size_t i = 0; i < D.caps.size() && i < D.cap_ws.size(); i++) {
+        float cw = D.cap_ws[i];
+        Gdiplus::GraphicsPath sh_path;
+        add_round_rect(sh_path, cx, ky + 2.5f, cw, ch, 8.0f);
+        g.FillPath(&sh_br, &sh_path);
+        Gdiplus::GraphicsPath bg_path;
+        add_round_rect(bg_path, cx, ky, cw, ch, 8.0f);
+        g.FillPath(&bg_br, &bg_path);
+        g.DrawPath(&rim, &bg_path);
+        Gdiplus::RectF box(cx, ky + 0.5f, cw, ch);
+        g.DrawString(D.caps[i].c_str(), -1, D.font, box, D.centred, &ink);
+        cx += cw + 6.0f;
       }
     }
   }
@@ -374,17 +362,13 @@ static bool is_modifier_vk(DWORD vk) {
 }
 
 static LRESULT CALLBACK ll_mouse_proc(int code, WPARAM wp, LPARAM lp) {
-  if (code == HC_ACTION && D.hwnd && (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN)) {
+  if (code == HC_ACTION && D.rec_active && D.input_show && D.cursor_show &&
+      (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN)) {
     const MSLLHOOKSTRUCT *ms = (const MSLLHOOKSTRUCT *)lp;
     if (ms->pt.x >= D.x && ms->pt.x < D.x + D.w && ms->pt.y >= D.y && ms->pt.y < D.y + D.h) {
-      ClickRipple rp;
-      rp.x = (float)(ms->pt.x - D.x);
-      rp.y = (float)(ms->pt.y - D.y);
-      rp.rgb = (wp == WM_RBUTTONDOWN) ? 0xF5A524u : (wp == WM_MBUTTONDOWN ? 0x4CC38Au : 0x2F9BFFu);
-      rp.start_ms = GetTickCount64();
-      D.ripples.push_back(rp);
-      if (D.ripples.size() > 8) D.ripples.erase(D.ripples.begin());
-      ask_draw();
+      int btn = (wp == WM_RBUTTONDOWN) ? 2 : (wp == WM_MBUTTONDOWN ? 1 : 0);
+      push_click((float)(ms->pt.x - D.x), (float)(ms->pt.y - D.y), btn);
+      test_note(GetTickCount64(), ms->pt.x - D.x, ms->pt.y - D.y, 0, 0);
     }
   }
   return CallNextHookEx(NULL, code, wp, lp);
@@ -423,7 +407,8 @@ static LRESULT CALLBACK rec_draw_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           MSLLHOOKSTRUCT ms = {};
           ms.pt.x = (LONG)(short)LOWORD(lp);
           ms.pt.y = (LONG)(short)HIWORD(lp);
-          ll_mouse_proc(HC_ACTION, WM_LBUTTONDOWN, (LPARAM)&ms);
+          WPARAM btn_msg = (wp == 2) ? WM_RBUTTONDOWN : (wp == 1 ? WM_MBUTTONDOWN : WM_LBUTTONDOWN);
+          ll_mouse_proc(HC_ACTION, btn_msg, (LPARAM)&ms);
         } else {
           KBDLLHOOKSTRUCT kb = {};
           kb.vkCode = (DWORD)wp;
@@ -447,8 +432,20 @@ static LRESULT CALLBACK rec_draw_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 static void sync_overlay(void) {
-  bool want = D.have_rect && D.rec_active && D.input_show;
-  if (want && !D.hwnd) {
+  bool want_keys = D.have_rect && D.rec_active && D.input_show;
+  bool want_clicks = want_keys && D.cursor_show;
+
+  if (want_clicks && !D.mouse_hook) {
+    D.mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, ll_mouse_proc, GetModuleHandleW(NULL), 0);
+  } else if (!want_clicks && D.mouse_hook) {
+    UnhookWindowsHookEx(D.mouse_hook);
+    D.mouse_hook = NULL;
+    clear_clicks();
+  } else if (!want_clicks) {
+    clear_clicks();
+  }
+
+  if (want_keys && !D.hwnd) {
     Gdiplus::GdiplusStartupInput in;
     if (Gdiplus::GdiplusStartup(&D.gdip_token, &in, NULL) != Gdiplus::Ok) return;
     D.gdip_ok = true;
@@ -476,19 +473,15 @@ static void sync_overlay(void) {
         BOOL cloak = TRUE;
         DwmSetWindowAttribute(D.hwnd, DWMWA_CLOAK, &cloak, sizeof cloak);
       }
-      D.mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, ll_mouse_proc, GetModuleHandleW(NULL), 0);
       D.key_hook = SetWindowsHookExW(WH_KEYBOARD_LL, ll_key_proc, GetModuleHandleW(NULL), 0);
     }
-  } else if (!want && (D.hwnd || D.gdip_ok)) {
-    if (D.mouse_hook) UnhookWindowsHookEx(D.mouse_hook);
+  } else if (!want_keys && (D.hwnd || D.gdip_ok)) {
     if (D.key_hook) UnhookWindowsHookEx(D.key_hook);
-    D.mouse_hook = D.key_hook = NULL;
+    D.key_hook = NULL;
     hide_layer();
     if (D.hwnd) DestroyWindow(D.hwnd);
     D.hwnd = NULL;
     D.draw_posted = false;
-    D.ripples.clear();
-    D.ripples.shrink_to_fit();
     D.caps.clear();
     D.cap_ws.clear();
     D.caps_measured = false;
@@ -517,15 +510,36 @@ void rec_draw_open(int x, int y, int w, int h) {
   D.have_rect = w > 0 && h > 0;
 }
 
-void rec_draw_set_recording(int on) {
+void rec_draw_set_recording(int on, int cursor) {
   D.rec_active = (on != 0);
+  D.cursor_show = (cursor != 0);
   sync_overlay();
 }
 
 void rec_draw_close(void) {
   D.rec_active = false;
+  D.cursor_show = false;
   D.have_rect = false;
   sync_overlay();
+}
+
+int rec_draw_sample_clicks(int64_t now_qpc, int64_t qpc_freq, RecClickEvent out[REC_CLICK_MAX]) {
+  if (!out || qpc_freq <= 0) return 0;
+  AcquireSRWLockShared(&G_click_lock);
+  int n = 0;
+  double inv_freq = 1.0 / (double)qpc_freq;
+  for (int i = 0; i < G_click_count; i++) {
+    double age = (double)(now_qpc - G_clicks[i].qpc) * inv_freq;
+    if (age >= 0.0 && age < (double)REC_CLICK_DUR_S) {
+      out[n].x = G_clicks[i].x;
+      out[n].y = G_clicks[i].y;
+      out[n].age_s = (float)age;
+      out[n].button = G_clicks[i].button;
+      n++;
+    }
+  }
+  ReleaseSRWLockShared(&G_click_lock);
+  return n;
 }
 
 extern "C" {

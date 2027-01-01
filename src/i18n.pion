@@ -50,6 +50,7 @@ fn make_en_words() -> Map[String, String] {
   m["录制光标：开"] = "Record cursor: On"
   m["录制光标：关"] = "Record cursor: Off"
   m["按键与点击显示：开"] = "Clicks & keys overlay: On"
+  m["仅按键显示：开（光标已关）"] = "Keys overlay: On (cursor off)"
   m["按键与点击显示：关"] = "Clicks & keys overlay: Off"
   m["录制"] = "Record"
   m["停止"] = "Stop"

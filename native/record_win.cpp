@@ -5,10 +5,12 @@
 #include "mp4_mux_track.h"
 #include <pion_rt.h>
 #include "rec_math.h"
+#include "rec_click_fx.h"
 #include "av1_obu.h"
 #include "test_mode.h"
 #include <windows.h>
 #include <shellapi.h>
+#include <shellscalingapi.h>
 #include <shlobj.h>
 #include <dwmapi.h>
 #include "hdr_win.h"
@@ -95,8 +97,9 @@ static void rec_log(const char *msg) {
 }
 
 void rec_draw_open(int x, int y, int w, int h);
-void rec_draw_set_recording(int on);
+void rec_draw_set_recording(int on, int cursor);
 void rec_draw_close(void);
+int rec_draw_sample_clicks(int64_t now_qpc, int64_t qpc_freq, RecClickEvent out[REC_CLICK_MAX]);
 
 static uint8_t *rec_bytes_of(const void *p, size_t n) {
   return ps_buf_from_bytes(p, n);
@@ -2466,6 +2469,207 @@ static DWORD WINAPI rec_worker(LPVOID arg) {
     gdi_bits = NULL;
   };
 
+  float dpi_scale = 1.0f;
+  {
+    UINT dx = 96, dy = 96;
+    if (SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) && dx >= 48 && dx <= 480) {
+      dpi_scale = (float)dx / 96.0f;
+    }
+  }
+
+  struct ClickGlassCb {
+    uint32_t rw, rh, ox, oy;
+    uint32_t src_w, src_h, dx0, dy0;
+    uint32_t dx1, dy1, count;
+    float scale;
+    float clicks[REC_CLICK_MAX][4];
+  };
+  ComPtr<ID3D11ComputeShader> click_cs;
+  ComPtr<ID3D11Buffer> click_cb;
+  ComPtr<ID3D11SamplerState> click_lin;
+  ComPtr<ID3D11Texture2D> click_out_tex;
+  ComPtr<ID3D11UnorderedAccessView> click_out_uav;
+  ComPtr<ID3D11Texture2D> click_src_copy;
+  bool click_gpu_tried = false;
+  std::vector<uint8_t> cpu_fx_buf;
+
+  auto apply_click_glass_gpu = [&](ID3D11Texture2D *rgb_tex, int sx, int sy,
+                                   const RecClickEvent *clicks, int n_clicks) -> ID3D11Texture2D * {
+    int dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
+    if (!dev || !ctx || !rgb_tex || !rec_click_dirty_rect(clicks, n_clicks, dpi_scale, rw, rh, &dx0, &dy0, &dx1, &dy1))
+      return NULL;
+    if (!click_gpu_tried) {
+      click_gpu_tried = true;
+      static const char kClickGlassHlsl[] =
+          "Texture2D<float4> src : register(t0);"
+          "SamplerState lin : register(s0);"
+          "RWTexture2D<unorm float4> dst : register(u0);"
+          "cbuffer K : register(b0) {"
+          "  uint rw; uint rh; uint ox; uint oy;"
+          "  uint src_w; uint src_h; uint dx0; uint dy0;"
+          "  uint dx1; uint dy1; uint count; float scale;"
+          "  float4 clicks[8];"
+          "};"
+          "[numthreads(16, 16, 1)] void main(uint3 id : SV_DispatchThreadID) {"
+          "  uint gx = dx0 + id.x; uint gy = dy0 + id.y;"
+          "  if (gx >= dx1 || gy >= dy1) return;"
+          "  float2 p = float2((float)gx + 0.5, (float)gy + 0.5);"
+          "  float2 disp = float2(0.0, 0.0);"
+          "  float spec = 0.0; float trough = 0.0; float warm = 0.0; float cool = 0.0;"
+          "  for (uint i = 0; i < count; i++) {"
+          "    float4 c = clicks[i];"
+          "    float t = c.z / 0.54;"
+          "    if (t < 0.0 || t >= 1.0) continue;"
+          "    float omt = 1.0 - t;"
+          "    float ease = 1.0 - omt * omt * omt;"
+          "    float env = omt * omt * smoothstep(0.0, 0.05, t);"
+          "    float2 dv = p - c.xy;"
+          "    float d = length(dv);"
+          "    float2 dir = dv / max(d, 0.001);"
+          "    float R = (5.0 + 50.0 * ease) * scale;"
+          "    float W = (9.5 + 6.5 * ease) * scale;"
+          "    float sd = (d - R) / W;"
+          "    float crest = exp(-sd * sd * 2.6);"
+          "    float w1 = -sd * crest * env;"
+          "    float R2 = R * 0.58;"
+          "    float sd2 = (d - R2) / (W * 0.72);"
+          "    float crest2 = exp(-sd2 * sd2 * 3.0);"
+          "    float is_r = step(1.5, c.w);"
+          "    float is_m = step(0.5, c.w) * (1.0 - is_r);"
+          "    float w2 = -sd2 * crest2 * env * lerp(0.28, 0.62, is_r);"
+          "    disp += dir * (w1 + w2) * 15.0 * scale;"
+          "    float lit = dot(dir, normalize(float2(-0.62, -0.78)));"
+          "    spec += (crest + crest2 * 0.55) * env * (0.20 + 0.34 * max(0.0, lit));"
+          "    trough += (crest + crest2 * 0.40) * env * (0.12 + 0.16 * max(0.0, -lit));"
+          "    warm += (crest + crest2) * env * is_r;"
+          "    cool += (crest + crest2) * env * is_m;"
+          "  }"
+          "  float2 inv_src = 1.0 / float2((float)src_w, (float)src_h);"
+          "  float2 off = float2((float)ox, (float)oy);"
+          "  float2 lo = float2(0.5, 0.5);"
+          "  float2 hi = float2((float)rw - 0.5, (float)rh - 0.5);"
+          "  float2 qr = clamp(p + disp * 1.28, lo, hi);"
+          "  float2 qg = clamp(p + disp, lo, hi);"
+          "  float2 qb = clamp(p + disp * 0.72, lo, hi);"
+          "  float3 col;"
+          "  col.r = src.SampleLevel(lin, (qr + off) * inv_src, 0).r;"
+          "  col.g = src.SampleLevel(lin, (qg + off) * inv_src, 0).g;"
+          "  col.b = src.SampleLevel(lin, (qb + off) * inv_src, 0).b;"
+          "  float bg_l = dot(col, float3(0.299, 0.587, 0.114));"
+          "  float wm = saturate(warm * 1.4);"
+          "  float cm = saturate(cool * 1.4);"
+          "  float3 tint = lerp(float3(0.92, 0.97, 1.0), float3(1.0, 0.80, 0.42), wm);"
+          "  tint = lerp(tint, float3(0.76, 1.0, 0.88), cm * (1.0 - wm));"
+          "  col += tint * spec * lerp(0.75, 0.32, bg_l);"
+          "  col -= float3(0.18, 0.22, 0.30) * trough * lerp(0.25, 0.85, bg_l);"
+          "  dst[uint2(gx, gy)] = float4(saturate(col), 1.0);"
+          "}";
+      ComPtr<ID3DBlob> code, errs;
+      if (SUCCEEDED(D3DCompile(kClickGlassHlsl, sizeof kClickGlassHlsl - 1, "rec_click_glass", NULL, NULL, "main",
+                               "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errs))) {
+        dev->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), NULL, &click_cs);
+      }
+      D3D11_BUFFER_DESC bd = {sizeof(ClickGlassCb), D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER,
+                              D3D11_CPU_ACCESS_WRITE, 0, 0};
+      dev->CreateBuffer(&bd, NULL, &click_cb);
+      D3D11_SAMPLER_DESC sd = {};
+      sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+      sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+      dev->CreateSamplerState(&sd, &click_lin);
+      D3D11_TEXTURE2D_DESC od = {};
+      od.Width = (UINT)rw;
+      od.Height = (UINT)rh;
+      od.MipLevels = 1;
+      od.ArraySize = 1;
+      od.Format = srgb_is_bgra ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+      od.SampleDesc.Count = 1;
+      od.Usage = D3D11_USAGE_DEFAULT;
+      od.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+      if (SUCCEEDED(dev->CreateTexture2D(&od, NULL, &click_out_tex))) {
+        dev->CreateUnorderedAccessView(click_out_tex.Get(), NULL, &click_out_uav);
+      }
+    }
+    if (!click_cs || !click_cb || !click_lin || !click_out_tex || !click_out_uav) return NULL;
+
+    D3D11_TEXTURE2D_DESC rd = {};
+    rgb_tex->GetDesc(&rd);
+    DXGI_FORMAT out_fmt = srgb_is_bgra ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+    bool full_dispatch = (rd.Format != out_fmt);
+    if (!full_dispatch) {
+      D3D11_BOX box = {(UINT)sx, (UINT)sy, 0, (UINT)(sx + rw), (UINT)(sy + rh), 1};
+      ctx->CopySubresourceRegion(click_out_tex.Get(), 0, 0, 0, 0, rgb_tex, 0, &box);
+    } else {
+      dx0 = 0;
+      dy0 = 0;
+      dx1 = rw;
+      dy1 = rh;
+    }
+
+    ComPtr<ID3D11ShaderResourceView> srv;
+    uint32_t ox = (uint32_t)sx, oy = (uint32_t)sy;
+    uint32_t src_w = rd.Width, src_h = rd.Height;
+    if (FAILED(dev->CreateShaderResourceView(rgb_tex, NULL, &srv))) {
+      if (!click_src_copy) {
+        D3D11_TEXTURE2D_DESC cd = {};
+        cd.Width = (UINT)rw;
+        cd.Height = (UINT)rh;
+        cd.MipLevels = 1;
+        cd.ArraySize = 1;
+        cd.Format = rd.Format;
+        cd.SampleDesc.Count = 1;
+        cd.Usage = D3D11_USAGE_DEFAULT;
+        cd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(dev->CreateTexture2D(&cd, NULL, &click_src_copy))) return NULL;
+      }
+      D3D11_BOX box = {(UINT)sx, (UINT)sy, 0, (UINT)(sx + rw), (UINT)(sy + rh), 1};
+      ctx->CopySubresourceRegion(click_src_copy.Get(), 0, 0, 0, 0, rgb_tex, 0, &box);
+      ox = oy = 0;
+      src_w = (uint32_t)rw;
+      src_h = (uint32_t)rh;
+      if (FAILED(dev->CreateShaderResourceView(click_src_copy.Get(), NULL, &srv))) return NULL;
+    }
+
+    D3D11_MAPPED_SUBRESOURCE mp = {};
+    if (FAILED(ctx->Map(click_cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) return NULL;
+    ClickGlassCb cb = {};
+    cb.rw = (uint32_t)rw;
+    cb.rh = (uint32_t)rh;
+    cb.ox = ox;
+    cb.oy = oy;
+    cb.src_w = src_w;
+    cb.src_h = src_h;
+    cb.dx0 = (uint32_t)dx0;
+    cb.dy0 = (uint32_t)dy0;
+    cb.dx1 = (uint32_t)dx1;
+    cb.dy1 = (uint32_t)dy1;
+    cb.count = (uint32_t)n_clicks;
+    cb.scale = dpi_scale;
+    for (int i = 0; i < n_clicks && i < REC_CLICK_MAX; i++) {
+      cb.clicks[i][0] = clicks[i].x;
+      cb.clicks[i][1] = clicks[i].y;
+      cb.clicks[i][2] = clicks[i].age_s;
+      cb.clicks[i][3] = (float)clicks[i].button;
+    }
+    memcpy(mp.pData, &cb, sizeof cb);
+    ctx->Unmap(click_cb.Get(), 0);
+
+    ID3D11ShaderResourceView *srvs[1] = {srv.Get()};
+    ID3D11SamplerState *samps[1] = {click_lin.Get()};
+    ID3D11UnorderedAccessView *uavs[1] = {click_out_uav.Get()};
+    ID3D11Buffer *cbs[1] = {click_cb.Get()};
+    ctx->CSSetShader(click_cs.Get(), NULL, 0);
+    ctx->CSSetConstantBuffers(0, 1, cbs);
+    ctx->CSSetShaderResources(0, 1, srvs);
+    ctx->CSSetSamplers(0, 1, samps);
+    ctx->CSSetUnorderedAccessViews(0, 1, uavs, NULL);
+    ctx->Dispatch((UINT)((dx1 - dx0 + 15) / 16), (UINT)((dy1 - dy0 + 15) / 16), 1);
+    ID3D11ShaderResourceView *null_srv[1] = {NULL};
+    ID3D11UnorderedAccessView *null_uav[1] = {NULL};
+    ctx->CSSetShaderResources(0, 1, null_srv);
+    ctx->CSSetUnorderedAccessViews(0, 1, null_uav, NULL);
+    return click_out_tex.Get();
+  };
+
   std::vector<uint8_t> preview;
   bool preview_captured = false;
   Mp4Encoder mp4;
@@ -2599,6 +2803,11 @@ static DWORD WINAPI rec_worker(LPVOID arg) {
       }
     }
 
+    LARGE_INTEGER click_now;
+    QueryPerformanceCounter(&click_now);
+    RecClickEvent clicks[REC_CLICK_MAX];
+    int n_clicks = rec_draw_sample_clicks(click_now.QuadPart, qpf.QuadPart, clicks);
+
     LONGLONG dur_hns = 10000000LL / fps;
     bool wrote = false;
     if (mp4.gpu_path && src_tex) {
@@ -2624,8 +2833,22 @@ static DWORD WINAPI rec_worker(LPVOID arg) {
           }
           staging_tex.Reset();
         }
-        wrote = mp4.write_gpu_frame(dev.Get(), ctx.Get(), rgb_tex, 0, false, sx, sy, rw, rh, next_slot_hns, dur_hns,
-                                    is_hdr, fr_seq);
+        ID3D11Texture2D *enc_tex = rgb_tex;
+        int enc_sx = sx, enc_sy = sy;
+        bool enc_keep_view = is_hdr;
+        uint64_t enc_cache_seq = fr_seq;
+        if (n_clicks > 0) {
+          ID3D11Texture2D *fx = apply_click_glass_gpu(rgb_tex, sx, sy, clicks, n_clicks);
+          if (fx) {
+            enc_tex = fx;
+            enc_sx = 0;
+            enc_sy = 0;
+            enc_keep_view = false;
+            enc_cache_seq = 0;
+          }
+        }
+        wrote = mp4.write_gpu_frame(dev.Get(), ctx.Get(), enc_tex, 0, false, enc_sx, enc_sy, rw, rh, next_slot_hns,
+                                    dur_hns, enc_keep_view, enc_cache_seq);
       }
     } else {
       int pitch = 0;
@@ -2651,7 +2874,17 @@ static DWORD WINAPI rec_worker(LPVOID arg) {
           build_preview_bmp(px, rw, rh, pitch, is_bgra, preview);
           preview_captured = true;
         }
-        wrote = mp4.write_cpu_frame(px, pitch, is_bgra, next_slot_hns, dur_hns);
+        const uint8_t *enc_px = px;
+        if (n_clicks > 0) {
+          size_t frame_bytes = (size_t)pitch * (size_t)rh;
+          cpu_fx_buf.resize(frame_bytes);
+          memcpy(cpu_fx_buf.data(), px, frame_bytes);
+          if (rec_click_apply_rgba_cpu(px, cpu_fx_buf.data(), pitch, rw, rh, is_bgra ? 1 : 0, clicks, n_clicks,
+                                       dpi_scale)) {
+            enc_px = cpu_fx_buf.data();
+          }
+        }
+        wrote = mp4.write_cpu_frame(enc_px, pitch, is_bgra, next_slot_hns, dur_hns);
       }
     }
 
@@ -4547,7 +4780,7 @@ int32_t ps_rec_start_mic(int32_t fps, int32_t cursor, int32_t audio_mask, const 
     return 0;
   }
   rec_frame_show(RGB(0xEF, 0x44, 0x44), 0, 0);
-  rec_draw_set_recording(1);
+  rec_draw_set_recording(1, R.cursor);
   return 1;
 }
 
@@ -4560,7 +4793,7 @@ void ps_rec_pause(int32_t on) {
   int p = on ? 1 : 0;
   InterlockedExchange(&R.pause_req, p);
   if (R.wake_ev) SetEvent(R.wake_ev);
-  rec_draw_set_recording(p ? 0 : 1);
+  rec_draw_set_recording(p ? 0 : 1, R.cursor);
   rec_frame_show(p ? RGB(0xF5, 0xA5, 0x24) : RGB(0xEF, 0x44, 0x44), p, 0);
 }
 

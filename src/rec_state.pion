@@ -1067,13 +1067,14 @@ fn rec_start_now() -> Unit {
   rec.phase.set(RecPhase::Recording)
   signals::end_batch()
   rec_size_sync()
-  unsafe { ps_rec_input_show(if rec.input.untracked() { 1 } else { 0 }) }
+  let inp = if rec.input.untracked() { 1 } else { 0 }
+  unsafe { ps_rec_input_show(inp) }
   if ps_rec_start_mic(fps, cur, audio_mask, mic_id) == 0 {
     rec_fail_capture(tr("启动录屏失败"))
     log("rec: failed to start")
     return
   }
-  log("rec: started fps=\{fps} cursor=\{cur} audio_mask=\{audio_mask}")
+  log("rec: started fps=\{fps} cursor=\{cur} input=\{inp} audio_mask=\{audio_mask}")
 }
 
 fn rec_fail_capture(err : String) -> Unit {

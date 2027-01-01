@@ -33,6 +33,7 @@ fn rec_icon_btn(
   dim~ : () -> Bool = fn() { false },
   danger~ : () -> Bool = fn() { false },
   tint_lit~ : Int64 = 0xFFFFFFFFL,
+  ink_off~ : Int64 = 0xEAECEFFFL,
   bg_lit~ : Int64 = 0xFFFFFF2EL,
   bg_lit_hover~ : Int64 = 0xFFFFFF3DL,
   turn? : desktop_ui::IconTurn,
@@ -65,7 +66,7 @@ fn rec_icon_btn(
       } else if lit() {
         tint_lit
       } else {
-        mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, hov())
+        mix_rgba(ink_off, 0xFFFFFFFFL, hov())
       }
     }
     match turn {
@@ -635,7 +636,7 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
               } else if is_lit() {
                 0xFFFFFFFFL
               } else {
-                mix_rgba(0xEAECEFFFL, 0xFFFFFFFFL, hov())
+                mix_rgba(0x8A93A5FFL, 0xFFFFFFFFL, hov())
               }
             },
             done=fn() { done.get() },
@@ -657,6 +658,7 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
             rec.audio.set(!rec.audio.untracked())
             save_settings()
           },
+          ink_off=0x8A93A5FFL,
         )
         rec_icon_btn(
           opts,
@@ -668,11 +670,20 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
             rec.cursor.set(!rec.cursor.untracked())
             save_settings()
           },
+          ink_off=0x8A93A5FFL,
         )
         rec_icon_btn(
           opts,
           fn() { "keycap" },
-          fn() { if rec.input.get() { "按键与点击显示：开" } else { "按键与点击显示：关" } },
+          fn() {
+            if !rec.input.get() {
+              "按键与点击显示：关"
+            } else if rec.cursor.get() {
+              "按键与点击显示：开"
+            } else {
+              "仅按键显示：开（光标已关）"
+            }
+          },
           fn() { rec.input.get() },
           fn() {
             rec_pops_close()
@@ -681,6 +692,7 @@ fn rec_hud(shell : view::View, track_part : (view::View) -> Unit) -> Unit {
             unsafe { ps_rec_input_show(if next { 1 } else { 0 }) }
             save_settings()
           },
+          ink_off=0x8A93A5FFL,
         )
       }, at_once=true)
 
